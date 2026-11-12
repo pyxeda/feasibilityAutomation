@@ -57,7 +57,7 @@
       "scheduling_policy": "durable_object",
       "images": {
         "base": {
-          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-base@sha256:2035b388283fb6dde1cfcfde22aa31c90a1b40bf5617b64c8ce8ac81e7fbe890"
+          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-base@sha256:d4bdf420025bde216abd37f93a006578c85e1a12ce739b617ac7a9906764bb93"
         }
       }
     }

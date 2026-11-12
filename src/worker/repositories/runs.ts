@@ -4,7 +4,7 @@ export async function findRun(env:Env,id:string,owner?:string){
 }
 export async function updateRun(env:Env,id:string,status:string,error:string|null=null,result:unknown=null){
  const json=result?JSON.stringify(result):null;
- await env.DB.prepare('UPDATE feasibility_runs SET status=?,error=?,result=COALESCE(?,result),updated_at=? WHERE id=?').bind(status,error,json&&json.length>500000?JSON.stringify({artifact:'results.json',note:'Full metrics are in the results artifact (large result).'}):json,new Date().toISOString(),id).run();
+ await env.DB.prepare('UPDATE feasibility_runs SET status=?,error=?,result=COALESCE(?,result),updated_at=? WHERE id=?').bind(status,error,json&&json.length>500000?JSON.stringify({artifact:(result as {kind?:string})?.kind==='fetch'?'fetch.json':'results.json',note:'Full details are in the referenced artifact (large result).'}):json,new Date().toISOString(),id).run();
  const run=await findRun(env,id);
  if(!run?.project_id||!['running','completed','failed'].includes(status))return;
  const project=await env.DB.prepare('SELECT quality_threshold FROM dataset_projects WHERE id=? AND current_run_id=?').bind(run.project_id,id).first<{quality_threshold:number}>();
