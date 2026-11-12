@@ -128,6 +128,16 @@ def run_experiment(root: Path, output: Path, config: dict, event=None, model_fac
     torch.set_num_threads(max(1,min(4,os.cpu_count() or 1)))
     torch.use_deterministic_algorithms(True)
     rows,inspection=inspect_dataset(root)
+    source_file=root/'_feasibility_source.json'
+    if source_file.is_file() and source_file.stat().st_size<1024**2:
+        provenance=json.loads(source_file.read_text())
+        if provenance.get('originalSplits'):
+            inspection['warnings'].append('WARNING: Original source splits/folds will be ignored: '+', '.join(provenance['originalSplits']))
+        inspection['sourceProvenance']=provenance
+        mapping=provenance.get('categoryDirectoryMapping',{})
+        if isinstance(mapping,dict) and all(isinstance(v,str) and len(v)<=200 for v in mapping.values()):
+            for row in rows:row['category']=mapping.get(row['category'],row['category'])
+            inspection['originalCounts']=dict(Counter(r['category'] for r in rows))
     for warning in inspection['warnings']: emit('warning',message=warning)
     train,holdout,balance=partition(rows,seed)
     emit('dataset_inspected',**inspection); emit('downsampled',message='Dataset balanced by downsampling to smallest category',**balance)

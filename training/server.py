@@ -3,11 +3,12 @@ import json, os, re, shutil, subprocess, sys, tempfile, threading, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from runner import send_json, log_failure
-from engine import MAX_BYTES, validate_config
+from engine import validate_config
+from fetcher import HARD_BYTES, validate_fetch
 STATE={'status':'idle'}
 LOCK=threading.Lock()
 WORK=Path(tempfile.mkdtemp(prefix='feasibility-'))
-ARTIFACTS={'model.pt':'model.pt','manifest.json':'manifest.json','results.json':'results.json','log.jsonl':'events.jsonl'}
+ARTIFACTS={'model.pt':'model.pt','manifest.json':'manifest.json','results.json':'results.json','log.jsonl':'events.jsonl','dataset.zip':'dataset.zip','fetch.json':'fetch.json'}
 
 def validate_request(payload):
     run_id=payload.get('runId','')
@@ -31,10 +32,10 @@ def execute(payload):
     global STATE
     path=WORK/'request.json';path.write_text(json.dumps(payload));path.chmod(0o600)
     try:
-        process=subprocess.Popen([sys.executable,str(Path(__file__).with_name('runner.py')),str(path)],stdout=subprocess.DEVNULL)
+        process=subprocess.Popen([sys.executable,str(Path(__file__).with_name('fetch_runner.py' if payload.get('kind')=='fetch' else 'runner.py')),str(path)],stdout=subprocess.DEVNULL)
         try: code=process.wait(timeout=payload['maxRunSeconds'])
         except subprocess.TimeoutExpired:
-            process.kill();process.wait();raise TimeoutError('Training exceeded configured wall-clock limit')
+            process.kill();process.wait();raise TimeoutError('Job exceeded configured wall-clock limit')
         if (WORK/'terminal.json').exists():
             terminal=json.loads((WORK/'terminal.json').read_text())
             with LOCK: STATE=terminal
@@ -82,7 +83,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path!='/dataset': return self.respond(404,{'error':'Not found'})
         try:
             size=int(self.headers.get('Content-Length','0'))
-            if not 0<size<=MAX_BYTES: raise ValueError('Dataset ZIP must be 1 byte–100 MiB')
+            if not 0<size<=HARD_BYTES: raise ValueError('Dataset ZIP must be 1 byte–1 GiB')
             with LOCK:
                 if STATE['status'] in ('running','uploading'): return self.respond(409,{'error':'Container is busy'})
                 STATE={'status':'uploading'}
@@ -104,15 +105,22 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(400,{'error':str(exc)})
     def do_POST(self):
         global STATE
-        if self.path!='/run': return self.respond(404,{'error':'Not found'})
+        if self.path not in ('/run','/fetch'): return self.respond(404,{'error':'Not found'})
         try:
             size=int(self.headers.get('Content-Length','0'))
             if not 0<size<=65536: raise ValueError('Invalid request size')
-            payload=validate_request(json.loads(self.rfile.read(size)))
+            raw=json.loads(self.rfile.read(size))
+            fetching=self.path=='/fetch'
+            payload=validate_fetch(raw) if fetching else validate_request(raw)
             with LOCK:
                 if STATE.get('runId')==payload['runId']: return self.respond(200,STATE)
                 if STATE['status'] in ('running','uploading'): return self.respond(409,{'error':'Container is busy'})
-                if payload.get('pullMode') and STATE['status']!='staged': raise ValueError('Upload dataset first')
+                if not fetching and payload.get('pullMode') and STATE['status']!='staged': raise ValueError('Upload dataset first')
+                if fetching:
+                    for item in WORK.iterdir():
+                        if item.is_dir():shutil.rmtree(item)
+                        else:item.unlink()
+                    payload['kind']='fetch'
                 payload['workDirectory']=str(WORK)
                 STATE={'runId':payload['runId'],'status':'running'}
             threading.Thread(target=execute,args=(payload,),daemon=True).start()

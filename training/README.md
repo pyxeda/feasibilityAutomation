@@ -36,3 +36,23 @@ The full protocol test injects a tiny model for speed. A separate real ResNet152
 ### Verified implementation checks (2026-11-12)
 
 All 13 Python tests passed on Python 3.11/macOS CPU. In addition, a complete real ImageNet-V2-pretrained ResNet152 experiment ran locally on 20 synthetic RGB images (two classes, ten unique images each), one learning rate (0.001), one epoch per fold: all five folds, selection, fresh refit and untouched two-image holdout finished and model/manifest/log/result artifacts were written. Holdout accuracy was 0.5; this fixture tests execution, not real-world predictive quality. This does not establish Cloudflare deployment/runtime performance. The automated fast protocol test covers multiple learning rates; the real-model smoke used one rate to bound CPU work.
+
+## Public-source ingestion
+
+`POST /fetch` starts a separate, public-only download job using the same status/event/watchdog protocol:
+
+```json
+{"runId":"uuid","pullMode":true,"source":{"provider":"huggingface","repository":"AI-Lab-Makerere/beans","imageColumn":"image","labelColumn":"labels"},"limits":{"maxDownloadBytes":262144000,"maxImages":30,"maxSeconds":3600}}
+```
+
+`provider` is `huggingface` or `kaggle`; repository is `owner/name`. Optional Hugging Face fields are `revision`, `subset`, `imageColumn`, `labelColumn`. Only public datasets are supported. Gated/private datasets or terms/login requirements stop with an explicit error; no credentials, dataset Python scripts, arbitrary image URLs, or remote code are used. HTTPS redirects are restricted to exact official provider/CDN hosts. The coordinator enables Internet for fetching only, then persists outputs and destroys the fetch container before offline training.
+
+Defaults: 100 MiB download bytes, 2,000 images, one hour. Hard configurable limits: 1 GiB network bytes, 10,000 images, four hours; additionally 1 GiB extracted/normalized image data and 1,000 categories. Internal `PUT /dataset` accepts up to 1 GiB for provider-imported ZIPs; the browser upload limit remains 100 MiB. Exceeding a byte/time budget fails the job rather than claiming a partial source is complete. If `maxImages` binds, deterministic per-class sampling (seed 42) is logged explicitly. It requires enough budget to retain ten images per category; this is not biased first-N row selection.
+
+Hugging Face supports embedded-image Parquet with classification labels, public auto-converted Parquet, raw class-folder images, and single ZIP archives. Parquet is preferred when the same repository also has duplicate ZIP copies. Numeric labels use ClassLabel names when available. URL/path-only image references and multi-label columns are rejected. Multiple configurations require an explicit subset; multiple ambiguous ZIP archives require a specific subset containing one archive. Kaggle supports its public dataset ZIP endpoint and class-folder labels, not a separate CSV label mapping. Version/revision and source license metadata are captured; license metadata is informational, not independent verification of use rights.
+
+Fetch artifacts are `dataset.zip`, `fetch.json` and `log.jsonl`. The ZIP contains normalized PNG class directories and `_feasibility_source.json` with original class names, source splits, counts, sampling, revision/version and license metadata. Training restores original category names and re-emits a warning that original splits/folds are ignored. Output status has `result.kind="fetch"`, image/category counts, byte sizes, provenance, warnings and sampling details. Results and artifacts must be persisted before container destruction.
+
+Verified real public smoke on November 12: `AI-Lab-Makerere/beans` revision `27aa014ce09b193e1a6f58112d4a66e0eddb69c5`, 179,981,595 network bytes, 1,295 source images, three classes. With `maxImages=30`, ten images per class were retained in a 15,462,076-byte ZIP; original train/test/validation warnings and provider MIT metadata persisted. This tests ingestion, not model quality or live Cloudflare fetch execution. A real public Kaggle smoke also passed: `samuelcortinhas/cats-and-dogs-image-classification` version 4, 67,572,383 network bytes, 697 unique decodable images in two categories, sampled to ten per category; output ZIP 39,352,151 bytes. Provider CC0 metadata and original train/test warning were preserved. Public availability can still change.
+
+Auto-converted Hugging Face Parquet is marked `convertedParquet: true`; its conversion ref is mutable and is not claimed to match the source metadata SHA. Custom revisions are rejected for this fallback unless raw files are available. Multiple ambiguous ZIP archives are rejected before downloading.

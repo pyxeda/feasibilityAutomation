@@ -21,6 +21,16 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(status,202)
             self.assertEqual(self.request('/run',json.dumps(payload).encode(),'POST')[0],200)
         self.assertEqual(server.validate_request(payload)['maxRunSeconds'],120)
+    def test_fetch_starts_without_upload_and_uses_budget(self):
+        payload={'runId':'fetch-1','pullMode':True,'source':{'provider':'huggingface','repository':'owner/data'},'limits':{'maxSeconds':120}}
+        with patch.object(server,'execute') as execute:
+            status,result=self.request('/fetch',json.dumps(payload).encode(),'POST')
+            self.assertEqual(status,202)
+            for _ in range(20):
+                if execute.called:break
+                import time;time.sleep(.01)
+            called=execute.call_args.args[0]
+            self.assertEqual(called['kind'],'fetch');self.assertEqual(called['maxRunSeconds'],120)
     def test_events_cursor_and_incomplete_line(self):
         out=server.WORK/'output';out.mkdir();(out/'events.jsonl').write_text('{"event":"a"}\n{"event":"b"}\n{')
         result=self.request('/events?after=1')[1]

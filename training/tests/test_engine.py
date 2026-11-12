@@ -49,11 +49,14 @@ class EngineTests(unittest.TestCase):
             def forward(self,x):return self.net(x)
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);self.dataset(root/'data');events=[]
+            (root/'data/_feasibility_source.json').write_text(json.dumps({'originalSplits':['original-fold-1'],'categoryDirectoryMapping':{'cats':'felines','dogs':'canines'}}))
             result=run_experiment(root/'data',root/'out',{'epochs':1,'learningRates':[.001,.01],'seed':42},events.append,Tiny)
             self.assertEqual(len(result['trials']),2);self.assertTrue(all(len(t['folds'])==5 for t in result['trials']))
             self.assertEqual(len([e for e in events if e['event']=='holdout_metrics']),1)
             self.assertTrue((root/'out/model.pt').exists());self.assertTrue((root/'out/manifest.json').exists())
             self.assertEqual(result['balance']['holdoutCount'],2)
+            self.assertEqual(result['categories'],['canines','felines'])
+            self.assertTrue(any('original-fold-1' in e.get('message','') for e in events))
     def test_resnet152_forward_backward(self):
         import torch
         from torchvision.models import resnet152
