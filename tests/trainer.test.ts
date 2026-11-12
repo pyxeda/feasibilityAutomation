@@ -42,3 +42,9 @@ describe('Trainer orchestration',()=>{
   const {trainer,container}=setup({runId:'r',started:Date.now(),deadline:Date.now()+100000,cursor:0});container.running=false;await trainer.alarm();expect(container.start).not.toHaveBeenCalled();expect(updateRun).toHaveBeenCalledWith(expect.anything(),'r','failed','Training container stopped unexpectedly');
  });
 });
+
+it('does not resurrect a run when its deadline alarm finishes during startup',async()=>{
+ const {trainer,fetch,data}=setup();let release!:()=>void;let entered!:()=>void;const pending=new Promise<void>(resolve=>{release=resolve});const entering=new Promise<void>(resolve=>{entered=resolve});
+ fetch.mockImplementation(async(url:string)=>{if(url.endsWith('/run')){entered();await pending;}return new Response('{}');});
+ const startup=trainer.fetch(req('r'));await entering;data.get('active').deadline=0;await trainer.alarm();release();expect((await startup).status).toBe(409);expect(vi.mocked(updateRun).mock.calls.some(call=>call[2]==='running')).toBe(false);
+});

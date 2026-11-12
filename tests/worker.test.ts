@@ -50,3 +50,10 @@ it('blocks replacement uploads and start while dataset bytes are still streaming
  expect((await f.request(`/api/feasibility/runs/${id}/dataset`,{method:'PUT',headers:{'Content-Length':'4'},body:'PKyy'})).status).toBe(409);
  release();expect((await uploading).status).toBe(200);expect((await f.request(`/api/feasibility/runs/${id}/start`,{method:'POST'})).status).toBe(202);
 });
+
+it('marks an exhausted busy queue message failed rather than abandoning queued state',async()=>{
+ const f=fixture(),id=await f.create();f.sqlite.prepare("UPDATE feasibility_runs SET status='queued' WHERE id=?").run(id);f.env.TRAINER={idFromName:()=>id,get:()=>({fetch:async()=>new Response('',{status:409})})} as any;const ack=vi.fn(),retry=vi.fn();await worker.queue({messages:[{body:{runId:id},attempts:100,ack,retry}]} as any,f.env);expect(ack).toHaveBeenCalledOnce();expect(retry).not.toHaveBeenCalled();expect(f.sqlite.prepare('SELECT status FROM feasibility_runs WHERE id=?').get(id)).toMatchObject({status:'failed'});
+});
+it('keeps oversized metrics and event payloads out of D1 rows without losing R2 event data',async()=>{
+ const f=fixture(),id=await f.create();const {updateRun,logEvent}=await import('../src/worker/repositories/runs');const payload={metrics:'x'.repeat(600000)};await updateRun(f.env,id,'completed',null,payload);await logEvent(f.env,id,1,payload);const run=f.sqlite.prepare('SELECT result FROM feasibility_runs WHERE id=?').get(id) as any;expect(JSON.parse(run.result).artifact).toBe('results.json');const event=f.sqlite.prepare('SELECT payload FROM feasibility_events WHERE run_id=?').get(id) as any;expect(JSON.parse(event.payload).event).toBe('large_event');expect(f.objects.get(`runs/${id}/events/00000001.json`)!.length).toBeGreaterThan(600000);
+});

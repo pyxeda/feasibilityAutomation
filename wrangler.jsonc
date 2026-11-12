@@ -1,14 +1,93 @@
 {
- "$schema":"node_modules/wrangler/config-schema.json",
- "name":"feasibility-automation","account_id":"e6509cce4a31d37176be9884f4598aca","main":"src/worker/index.ts","compatibility_date":"2026-11-12","compatibility_flags":["nodejs_compat"],"workers_dev":false,"preview_urls":false,
- "routes":[{"pattern":"feasibility.schovia.work","custom_domain":true}],
- "assets":{"directory":"./dist/client","binding":"ASSETS","run_worker_first":true,"not_found_handling":"single-page-application"},
- "d1_databases":[{"binding":"DB","database_name":"feasibility-db","database_id":"afdc6006-11b7-407b-944f-e14359bbaed6","migrations_dir":"migrations"}],
- "r2_buckets":[{"binding":"ARTIFACTS","bucket_name":"feasibility-artifacts"}],
- "queues":{"producers":[{"binding":"JOBS","queue":"feasibility-jobs"}],"consumers":[{"queue":"feasibility-jobs","max_batch_size":1,"max_concurrency":1,"max_retries":100}]},
- "containers":[{"class_name":"Trainer","scheduling_policy":"durable_object","images":{"base":{"dockerfile":"./training/Dockerfile"}}}],
- "durable_objects":{"bindings":[{"name":"TRAINER","class_name":"Trainer"}]},
- "exports":{"Trainer":{"type":"durable-object","storage":"sqlite"}},
- "observability":{"enabled":true,"head_sampling_rate":1},
- "vars":{"APP_URL":"https://feasibility.schovia.work","APP_RELEASE_VERSION":"0.1.0","WORKSPACE_ID":"schovia-feasibility","ENVIRONMENT":"production","ALLOW_DEV_AUTH":"false","CF_ACCESS_TEAM_DOMAIN":"schovia.cloudflareaccess.com","CF_ACCESS_AUD":"7831a5fc2b246c3170e30ce4e0913041fec582c7b9c9606cd911063a09506d5d","TRAINING_ENABLED":"true"}
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "feasibility-automation",
+  "account_id": "e6509cce4a31d37176be9884f4598aca",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-11-12",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    {
+      "pattern": "feasibility.schovia.work",
+      "custom_domain": true
+    }
+  ],
+  "assets": {
+    "directory": "./dist/client",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "not_found_handling": "single-page-application"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "feasibility-db",
+      "database_id": "afdc6006-11b7-407b-944f-e14359bbaed6",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "ARTIFACTS",
+      "bucket_name": "feasibility-artifacts"
+    }
+  ],
+  "queues": {
+    "producers": [
+      {
+        "binding": "JOBS",
+        "queue": "feasibility-jobs"
+      }
+    ],
+    "consumers": [
+      {
+        "queue": "feasibility-jobs",
+        "max_batch_size": 1,
+        "max_concurrency": 1,
+        "max_retries": 100
+      }
+    ]
+  },
+  "containers": [
+    {
+      "class_name": "Trainer",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "base": {
+          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-base@sha256:2035b388283fb6dde1cfcfde22aa31c90a1b40bf5617b64c8ce8ac81e7fbe890"
+        }
+      }
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "TRAINER",
+        "class_name": "Trainer"
+      }
+    ]
+  },
+  "exports": {
+    "Trainer": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    }
+  },
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1
+  },
+  "vars": {
+    "APP_URL": "https://feasibility.schovia.work",
+    "APP_RELEASE_VERSION": "0.1.0",
+    "WORKSPACE_ID": "schovia-feasibility",
+    "ENVIRONMENT": "production",
+    "ALLOW_DEV_AUTH": "false",
+    "CF_ACCESS_TEAM_DOMAIN": "schovia.cloudflareaccess.com",
+    "CF_ACCESS_AUD": "7831a5fc2b246c3170e30ce4e0913041fec582c7b9c9606cd911063a09506d5d",
+    "TRAINING_ENABLED": "true"
+  }
 }
