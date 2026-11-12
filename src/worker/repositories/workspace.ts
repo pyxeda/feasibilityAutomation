@@ -85,6 +85,7 @@ export class WorkspaceRepository {
  async queueUpload(run:Row,p:Row){const now=timestamp();await this.env.DB.batch([this.statement("UPDATE feasibility_runs SET status='queued',updated_at=? WHERE id=? AND status='uploading'",now,run.id),this.statement("UPDATE dataset_projects SET stage='analysis_queued',updated_at=? WHERE id=? AND current_run_id=? AND EXISTS(SELECT 1 FROM feasibility_runs WHERE id=? AND status='queued')",now,p.id,run.id,run.id),this.audit(p.id,run.owner,'analysis_queued',{runId:run.id},run.id+'-queued')]);}
  async ruleExecution(rule:string,date:string){return this.first('SELECT * FROM automation_executions WHERE rule_id=? AND local_date=?',rule,date);}
  executions(){return this.all('SELECT * FROM automation_executions ORDER BY created_at DESC LIMIT 50');}
+ execution(id:string){return this.first('SELECT * FROM automation_executions WHERE id=?',id);}
  async saveExecution(id:string,rule:string,date:string,actor:string,plan:unknown){await this.run("INSERT INTO automation_executions(id,rule_id,local_date,actor,plan,status,created_at) VALUES(?,?,?,?,?,'pending',?)",id,rule,date,actor,JSON.stringify(plan),timestamp());}
  pendingExecutions(){return this.all("SELECT * FROM automation_executions WHERE status='pending' ORDER BY created_at LIMIT 10");}
  completeExecution(id:string){return this.run("UPDATE automation_executions SET status='dispatched' WHERE id=?",id);}

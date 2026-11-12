@@ -30,5 +30,6 @@ workspace.get('/activity',async c=>c.json({items:await new WorkspaceService(c.en
 workspace.get('/overview',async c=>c.json({groups:await new WorkspaceService(c.env).repo.overview(c.req.query('archived')==='all')}));
 workspace.post('/automation/preview',async c=>{const service=new WorkspaceService(c.env),rule=ruleConfig.parse(await c.req.json());return c.json({...await service.preview(rule),nextRun:nextRun(rule)});});
 workspace.get('/automation/executions',async c=>c.json({items:await new WorkspaceService(c.env).repo.executions()}));
-workspace.post('/automation/rules/:id/run',async c=>c.json(await new WorkspaceService(c.env).executeRule(c.req.param('id'),c.get('identity').email),202));
+workspace.get('/automation/executions/:id',async c=>{const execution=await new WorkspaceService(c.env).repo.execution(c.req.param('id'));if(!execution)return fail('Execution not found',404);return c.json(execution);});
+workspace.post('/automation/rules/:id/run',async c=>{const execution=await new WorkspaceService(c.env).executeRule(c.req.param('id'),c.get('identity').email);return c.json({...execution,statusUrl:'/api/automation/executions/'+execution.id},202);});
 workspace.post('/workspace/initialize',async c=>{await new WorkspaceService(c.env).seed();return c.json({ok:true});});

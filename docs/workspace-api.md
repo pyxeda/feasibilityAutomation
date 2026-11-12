@@ -27,7 +27,7 @@ The UI, external callers, and daily rules use the same services. Every HTTP endp
 | PUT `/api/automation/rules/:id` | Replace settings and enable/pause |
 | POST `/api/automation/preview` | Rule body → counts, planned actions and next local execution |
 | POST `/api/automation/rules/:id/run` | Run today's rule once, including if paused; same daily allowance |
-| GET `/api/automation/executions` | Recent persisted daily decisions |
+| GET `/api/automation/executions[/:id]` | Recent persisted daily decisions / operation status |
 | POST `/api/workspace/initialize` | Idempotent legacy registry/upload/snapshot reconciliation |
 
 Dataset list query: `search`, exact `subject`, `filter=needs|running|good|poor|failed|unassigned`, `archived=no|yes|all`, `page=1`, `pageSize=25` (maximum 100), `sort=created_at|fetched_at|name|updated_at|subject_area`, `direction=asc|desc`. Returns `datasets,total,page,pageSize`. Selection actions accept up to 30 explicit IDs. Existing `/api/projects` and `/api/feasibility` routes remain available. The deprecated start endpoint is idempotent; new uploads automatically request analysis.

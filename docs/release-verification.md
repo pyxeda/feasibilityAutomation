@@ -26,3 +26,19 @@
 - External alert delivery is not configured. Structured logs and authenticated production checks are available; no alert recipient invented.
 - V1 supports directory-labelled image ZIP/local-directory uploads up to 100 MiB (1 GiB extracted). CPU-only, no GPU. Large datasets/epochs may exhaust the approved four-hour cap. No subject-level or near-duplicate detection; inspect leakage and statistical uncertainty before relying on metrics.
 - Trainer image is immutable and separate from Worker build. Trainer source changes require a new tested image digest, as documented in README.
+
+
+## Dataset workspace release 0.3 · 2026-11-12
+
+- Production migration 0012 preserved existing projects and runs. No jobs were queued/running at rollout. D1 Time Travel recovery bookmark was recorded without exporting production contents.
+- Published and tested trainer image digest: `sha256:dad4593c2c4ea26cc6bd89495339105e0f9889b0be0672d3e8d823517c5aaa33`.
+- Validation: 79 Worker/workspace tests, 51 catalog tests, 31 Python tests, populated migration/FK checks, TypeScript and production build. Local keyboard/mobile checks covered navigation, assignment, archive/restore, interest/rule editing and rule preview.
+- Production Kaggle smoke: existing test project `da5e9e2b-4962-46d1-bc55-1d43a3242215` explicitly re-fetched with 100 MiB/20 images/15 minutes. Fetch `279f8517e797e1cf1360cd0ac143b2b7f5eff8a2b4e6123182c249e7569b83c5` completed and automatically created exactly one visible analysis child. The analysis completed with one learning rate, one epoch per fold and a 30-minute bound. Its two-image holdout accuracy was 0.5, displayed as Poor under the existing 80% threshold; this small smoke validates workflow, not predictive quality.
+- Both old and new immutable snapshots remained visible. The new 40,524,995-byte ZIP was downloaded through authenticated R2 tooling, passed archive integrity checks, contained 20 images, and matched provenance SHA-256 `2f9c1e55ddb6553bdedbb6996b61c4252468c7a313fe45d42dc928b5627d1313`.
+- The local runner ZIP downloaded from the local app and ran the actual Python engine through five-fold selection/refit/holdout on the smoke fixture. The production browser initially blocked a direct download navigation, so the stored artifact was independently verified through R2; download links now explicitly declare download behavior.
+- Rules remain disabled until configured by a user. The minute tick reconciles dispatch and shared upload/snapshot migration. External machine authentication is implemented and tested but needs an app-specific Access service credential/policy before external clients can use it.
+- Migration 0013 adds ten editable interests requested by Amit, with image-oriented terms, Kaggle/Hugging Face sources and linked AIClub examples. It creates no fetch jobs or automation rules and does not reclassify existing datasets.
+
+### Basis for the ten interests
+
+The grouping is editorial, not an AIClub ranking. It uses [AIClub's interdisciplinary research examples](https://corp.aiclub.world/post/interdisciplinary-by-design-what-high-school-student-ai-research-really-looks-like), [SPIE project examples](https://corp.aiclub.world/post/100-acceptance-to-spie), [COMPSAC projects](https://corp.aiclub.world/post/congratulations-100-acceptance-to-ieee-compsac), [science-fair examples](https://corp.aiclub.world/post/congratulations-to-our-2022-science-fair-winners) and [climate-impact discussion](https://corp.aiclub.world/post/beyond-the-publication-student-submission-shortlisted-for-best-impact-award-at-neurips-climate-2026). Search terms and research directions are our image-classification adaptations. Topic selection and a Good feasibility label do not establish novelty or publication readiness; the blog emphasizes original questions, sound methodology and student ownership.
