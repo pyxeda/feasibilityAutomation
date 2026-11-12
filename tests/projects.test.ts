@@ -51,3 +51,13 @@ it('validates discovery parameters before any provider request and routes before
  const f=fixture(),fetcher=vi.fn(async()=>new Response('[]',{headers:{'Content-Type':'application/json'}}));vi.stubGlobal('fetch',fetcher);
  try{for(const path of ['/discover?provider=other&query=flowers','/discover?provider=kaggle&query=','/discover?provider=kaggle&query='+('a'.repeat(151)),'/discover?provider=kaggle&query=flowers&limit=51'])expect((await f.request(path)).status).toBe(400);expect(fetcher).not.toHaveBeenCalled();const response=await f.request('/discover?provider=kaggle&query=flowers');expect(response.status).toBe(200);expect(await response.json()).toMatchObject({candidates:[]});}finally{vi.unstubAllGlobals();}
 });
+
+it('preserves completed results for identical full settings and reclassifies full-form threshold edits',async()=>{
+ const f=fixture(),p=await f.create();f.sqlite.prepare("INSERT INTO feasibility_runs(id,owner,name,status,config,created_at,updated_at,project_id,result) VALUES('fullform','alice@example.com','x','completed','{}','now','now',?,?)").run(p.id,JSON.stringify({holdoutMetrics:{accuracy:.75}}));
+ f.sqlite.prepare("UPDATE dataset_projects SET stage='completed',feasibility='poor',current_run_id='fullform',dataset_key='runs/fetch/dataset.zip',fetched_at='2026-11-12T00:00:00.000Z',analyzed_at='2026-11-12T01:00:00.000Z' WHERE id=?").run(p.id);
+ const form={name:p.name,subjectArea:p.subject_area,source:p.source,fetchLimits:p.fetchLimits,analysisConfig:p.analysisConfig,qualityThreshold:p.quality_threshold};
+ const same=await (await f.request('/'+p.id,'PATCH',form)).json() as any;expect(same.project).toMatchObject({stage:'completed',feasibility:'poor',dataset_key:'runs/fetch/dataset.zip',analyzed_at:'2026-11-12T01:00:00.000Z'});
+ const threshold=await (await f.request('/'+p.id,'PATCH',{...form,qualityThreshold:0})).json() as any;expect(threshold.project).toMatchObject({stage:'completed',feasibility:'good',dataset_key:'runs/fetch/dataset.zip',analyzed_at:'2026-11-12T01:00:00.000Z'});
+ const budget=await (await f.request('/'+p.id,'PATCH',{fetchLimits:{...p.fetchLimits,maxDownloadBytes:2048,maxSeconds:60}})).json() as any;expect(budget.project).toMatchObject({stage:'completed',feasibility:'good',dataset_key:'runs/fetch/dataset.zip'});
+ const sample=await (await f.request('/'+p.id,'PATCH',{fetchLimits:{...p.fetchLimits,maxImages:100}})).json() as any;expect(sample.project).toMatchObject({stage:'discovered',feasibility:'unknown',dataset_key:null,fetched_at:null,analyzed_at:null});
+});
