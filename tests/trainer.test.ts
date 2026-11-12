@@ -1,0 +1,44 @@
+import {beforeEach,describe,expect,it,vi} from 'vitest';
+vi.mock('cloudflare:workers',()=>({DurableObject:class {ctx:any;env:any;constructor(ctx:any,env:any){this.ctx=ctx;this.env=env;}}}));
+vi.mock('../src/worker/repositories/runs',()=>({findRun:vi.fn(),updateRun:vi.fn(),logEvent:vi.fn()}));
+import {Trainer} from '../src/worker/services/trainer';
+import {findRun,updateRun,logEvent} from '../src/worker/repositories/runs';
+function setup(active?:any){
+ const data=new Map<string,any>();if(active)data.set('active',active);
+ const fetch=vi.fn(async(url:string)=>new Response(JSON.stringify(url.includes('/events')?{events:[]}:{status:'running'})));
+ const container={running:true,getTcpPort:()=>({fetch}),setInactivityTimeout:vi.fn(),destroy:vi.fn(),start:vi.fn(),images:{base:'image'}};
+ const storage={get:vi.fn(async(k:string)=>data.get(k)),put:vi.fn(async(k:string,v:any)=>{data.set(k,structuredClone(v));}),delete:vi.fn(async(k:string)=>data.delete(k)),setAlarm:vi.fn(),deleteAlarm:vi.fn()};
+ let lock=Promise.resolve();const ctx={container,storage,blockConcurrencyWhile:(fn:any)=>{const next=lock.then(fn);lock=next.catch(()=>{});return next;}};
+ const artifacts={get:vi.fn(async()=>({body:new ReadableStream({start(c){c.enqueue(new Uint8Array([1]));c.close();}}),size:1})),put:vi.fn()};
+ const trainer=new Trainer(ctx as any,{ARTIFACTS:artifacts} as any);
+ return {trainer,container,storage,fetch,artifacts,data};
+}
+const req=(runId:string)=>new Request('https://worker/start',{method:'POST',body:JSON.stringify({runId})});
+beforeEach(()=>{vi.clearAllMocks();vi.mocked(findRun).mockResolvedValue({status:'queued',config:JSON.stringify({maxRunSeconds:14400})} as any);});
+describe('Trainer orchestration',()=>{
+ it('rejects another job and idempotently acknowledges current one',async()=>{
+  const {trainer,fetch}=setup({runId:'first',started:Date.now(),deadline:Date.now()+100000,cursor:0});
+  expect((await trainer.fetch(req('other'))).status).toBe(409);expect((await trainer.fetch(req('first'))).status).toBe(200);expect(fetch).not.toHaveBeenCalled();
+ });
+ it('serializes parallel new starts before any container work',async()=>{
+  const {trainer,fetch}=setup();fetch.mockImplementation(async(url:string)=>new Response(url.endsWith('/health')?'{}':'{}'));
+  const [a,b]=await Promise.all([trainer.fetch(req('a')),trainer.fetch(req('b'))]);
+  expect([a.status,b.status].sort()).toEqual([200,409]);expect(fetch.mock.calls.filter(([url])=>url.endsWith('/run'))).toHaveLength(1);
+ });
+ it('drains more than one event page and final tail before completion',async()=>{
+  const {trainer,fetch,container,artifacts}=setup({runId:'r',started:Date.now(),deadline:Date.now()+100000,cursor:0});let phase=0;
+  fetch.mockImplementation(async(url:string)=>{
+   if(url.includes('/events')){const after=Number(new URL(url).searchParams.get('after'));const end=phase?102:101;return Response.json({events:Array.from({length:Math.min(100,Math.max(0,end-after))},(_,i)=>({sequence:after+i+1,event:{n:after+i+1}}))});}
+   if(url.endsWith('/status')){phase=1;return Response.json({status:'completed',result:{accuracy:1}});}
+   return new Response('artifact');
+  });
+  await trainer.alarm();expect(logEvent).toHaveBeenCalledTimes(102);expect(artifacts.put).toHaveBeenCalledTimes(4);expect(container.destroy).toHaveBeenCalledTimes(1);expect(updateRun).toHaveBeenCalledWith(expect.anything(),'r','completed',null,{accuracy:1});
+ });
+ it('persists partial log and stops after budget expires',async()=>{
+  const {trainer,container,artifacts,storage}=setup({runId:'r',started:0,deadline:0,cursor:0});await trainer.alarm();
+  expect(updateRun).toHaveBeenCalledWith(expect.anything(),'r','failed','Configured training time budget reached');expect(artifacts.put).toHaveBeenCalledWith('runs/r/log.jsonl',expect.anything());expect(container.destroy).toHaveBeenCalledOnce();expect(storage.delete).toHaveBeenCalledWith('active');
+ });
+ it('fails stopped containers instead of silently restarting training',async()=>{
+  const {trainer,container}=setup({runId:'r',started:Date.now(),deadline:Date.now()+100000,cursor:0});container.running=false;await trainer.alarm();expect(container.start).not.toHaveBeenCalled();expect(updateRun).toHaveBeenCalledWith(expect.anything(),'r','failed','Training container stopped unexpectedly');
+ });
+});
