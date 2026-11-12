@@ -6,6 +6,19 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): raise ValueError('Redirects are not allowed')
 OPENER=urllib.request.build_opener(NoRedirect)
 
+def log_failure(work, error):
+    """Keep terminal failures visible even before dataset inspection creates a log."""
+    output=Path(work)/'output';output.mkdir(parents=True,exist_ok=True)
+    log=output/'events.jsonl'
+    # A killed subprocess can leave a partial last line. Preserve complete events.
+    if log.exists():
+        data=log.read_bytes()
+        if data and not data.endswith(b'\n'):
+            log.write_bytes(data[:data.rfind(b'\n')+1])
+    entry={'timestamp':time.time(),'event':'failed','error':str(error)[:1000]}
+    with log.open('a') as stream: stream.write(json.dumps(entry,allow_nan=False)+'\n')
+    return entry
+
 def send_json(payload,data):
     if payload.get('pullMode'):
         if data.get('status') in ('completed','failed'):
@@ -58,6 +71,7 @@ def main(path):
         upload_artifact(payload,output/'events.jsonl','log.jsonl')
         send_json(payload,{'runId':payload['runId'],'status':'completed','result':result})
     except Exception as exc:
+        log_failure(work, exc)
         if (output/'events.jsonl').exists():
             try: upload_artifact(payload,output/'events.jsonl','log.jsonl')
             except Exception: pass

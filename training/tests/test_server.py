@@ -2,7 +2,7 @@ import json,os,sys,tempfile,threading,unittest,urllib.request,urllib.error
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-import server
+import server, runner, subprocess
 class ServerTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();server.WORK=Path(self.tmp.name);server.STATE={'status':'idle'}
@@ -28,6 +28,24 @@ class ServerTests(unittest.TestCase):
     def test_reject_start_without_dataset(self):
         with self.assertRaises(urllib.error.HTTPError) as ctx:self.request('/run',json.dumps({'runId':'abc','pullMode':True}).encode(),'POST')
         self.assertEqual(ctx.exception.code,400)
+    def test_extraction_failure_is_logged(self):
+        payload={'runId':'bad','pullMode':True,'workDirectory':str(server.WORK),'config':{}}
+        request=server.WORK/'request.json';request.write_text(json.dumps(payload))
+        (server.WORK/'dataset.zip').write_bytes(b'not a zip')
+        with self.assertRaises(Exception):runner.main(request)
+        event=json.loads((server.WORK/'output/events.jsonl').read_text().strip())
+        self.assertEqual(event['event'],'failed')
+        self.assertEqual(json.loads((server.WORK/'terminal.json').read_text())['status'],'failed')
+    def test_watchdog_failure_is_logged_and_partial_line_repaired(self):
+        out=server.WORK/'output';out.mkdir();(out/'events.jsonl').write_text('{"event":"prior"}\n{"incomplete":')
+        payload={'runId':'timeout','pullMode':True,'workDirectory':str(server.WORK),'maxRunSeconds':60,'config':{}}
+        with patch.object(server.subprocess,'Popen') as popen:
+            popen.return_value.wait.side_effect=[subprocess.TimeoutExpired('runner',60),0]
+            server.execute(payload)
+            popen.return_value.kill.assert_called_once()
+        events=[json.loads(x) for x in (out/'events.jsonl').read_text().splitlines()]
+        self.assertEqual([e['event'] for e in events],['prior','failed'])
+        self.assertEqual(server.STATE['status'],'failed')
     def test_reject_host(self):
         with patch.dict(os.environ,{'CALLBACK_ALLOWED_HOST':'example.com'}):
             with self.assertRaises(ValueError):server.validate_request({'runId':'a','callbackToken':'x'*32,'datasetUrl':'https://evil.com/x','callbackUrl':'https://example.com/y'})

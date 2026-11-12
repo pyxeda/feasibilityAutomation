@@ -2,7 +2,7 @@
 import json, os, re, shutil, subprocess, sys, tempfile, threading, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from runner import send_json
+from runner import send_json, log_failure
 from engine import MAX_BYTES, validate_config
 STATE={'status':'idle'}
 LOCK=threading.Lock()
@@ -42,6 +42,7 @@ def execute(payload):
         else:
             with LOCK: STATE={'runId':payload['runId'],'status':'completed'}
     except Exception as exc:
+        log_failure(WORK, exc)
         terminal={'runId':payload['runId'],'status':'failed','error':str(exc)}
         try: send_json(payload,terminal)
         except Exception: print('Failed to deliver terminal failure callback',file=sys.stderr)
