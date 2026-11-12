@@ -2,8 +2,15 @@ import {describe,it,expect} from 'vitest';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {ProjectForm} from '../src/client/projects/ProjectForm';
-import {defaults,catalogForm,formPayload,sourceFromURL,projectForm,feasibilityLabel,qualityLabel} from '../src/client/projects/model';
+import {defaults,discoveryForm,catalogForm,formPayload,sourceFromURL,projectForm,feasibilityLabel,qualityLabel} from '../src/client/projects/model';
 describe('dataset project controls',()=>{
+ it('configures provider discovery without downloading or carrying a catalog identity',()=>{
+  const candidate={name:'Plant images',provider:'kaggle' as const,repository:'team/plants',url:'https://www.kaggle.com/datasets/team/plants',description:'Images',license:'CC0',bytes:100};
+  expect(discoveryForm(candidate,'  agriculture  ')).toMatchObject({name:'Plant images',subjectArea:'agriculture',provider:'kaggle',repository:'team/plants',maxMiB:'100'});
+  expect(discoveryForm(candidate,'').subjectArea).toBe('General');
+  expect(discoveryForm(candidate,'x'.repeat(200)).subjectArea).toHaveLength(80);
+  expect(discoveryForm(candidate,'agriculture').catalogDatasetId).toBeUndefined();
+ });
  it('extracts only official HTTPS dataset repositories, including a supported grouped listing',()=>{
   expect(sourceFromURL('https://huggingface.co/datasets/team/images/tree/main')).toEqual({provider:'huggingface',repository:'team/images'});
   expect(sourceFromURL('https://www.kaggle.com/datasets/team/images')).toEqual({provider:'kaggle',repository:'team/images'});
