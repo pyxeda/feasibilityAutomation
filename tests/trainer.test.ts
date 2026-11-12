@@ -36,10 +36,10 @@ describe('Trainer orchestration',()=>{
  });
  it('persists partial log and stops after budget expires',async()=>{
   const {trainer,container,artifacts,storage}=setup({runId:'r',started:0,deadline:0,cursor:0});await trainer.alarm();
-  expect(updateRun).toHaveBeenCalledWith(expect.anything(),'r','failed','Configured training time budget reached');expect(artifacts.put).toHaveBeenCalledWith('runs/r/log.jsonl',expect.anything());expect(container.destroy).toHaveBeenCalledOnce();expect(storage.delete).toHaveBeenCalledWith('active');
+  expect(updateRun).toHaveBeenCalledWith(expect.anything(),'r','failed','Configured job time budget reached');expect(artifacts.put).toHaveBeenCalledWith('runs/r/log.jsonl',expect.anything());expect(container.destroy).toHaveBeenCalledOnce();expect(storage.delete).toHaveBeenCalledWith('active');
  });
  it('fails stopped containers instead of silently restarting training',async()=>{
-  const {trainer,container}=setup({runId:'r',started:Date.now(),deadline:Date.now()+100000,cursor:0});container.running=false;await trainer.alarm();expect(container.start).not.toHaveBeenCalled();expect(updateRun).toHaveBeenCalledWith(expect.anything(),'r','failed','Training container stopped unexpectedly');
+  const {trainer,container}=setup({runId:'r',started:Date.now(),deadline:Date.now()+100000,cursor:0});container.running=false;await trainer.alarm();expect(container.start).not.toHaveBeenCalled();expect(updateRun).toHaveBeenCalledWith(expect.anything(),'r','failed','Job container stopped unexpectedly');
  });
 });
 
@@ -47,4 +47,16 @@ it('does not resurrect a run when its deadline alarm finishes during startup',as
  const {trainer,fetch,data}=setup();let release!:()=>void;let entered!:()=>void;const pending=new Promise<void>(resolve=>{release=resolve});const entering=new Promise<void>(resolve=>{entered=resolve});
  fetch.mockImplementation(async(url:string)=>{if(url.endsWith('/run')){entered();await pending;}return new Response('{}');});
  const startup=trainer.fetch(req('r'));await entering;data.get('active').deadline=0;await trainer.alarm();release();expect((await startup).status).toBe(409);expect(vi.mocked(updateRun).mock.calls.some(call=>call[2]==='running')).toBe(false);
+});
+it('dispatches public fetch jobs with bounded source options and no input upload',async()=>{
+ vi.mocked(findRun).mockResolvedValue({status:'queued',job_kind:'fetch',config:'{}',input_spec:JSON.stringify({source:{provider:'huggingface',repository:'test/images'},limits:{maxSeconds:900,maxDownloadBytes:104857600,maxImages:2000}})} as any);
+ const {trainer,fetch,container,artifacts,data}=setup();container.running=false;fetch.mockImplementation(async()=>new Response('{}'));
+ expect((await trainer.fetch(req('fetch1'))).status).toBe(200);expect(container.start).toHaveBeenCalledWith(expect.objectContaining({enableInternet:true,instance:'standard-4'}));expect(artifacts.get).not.toHaveBeenCalled();expect(fetch.mock.calls.some(([url])=>url.endsWith('/fetch'))).toBe(true);expect(data.get('active')).toMatchObject({kind:'fetch',phase:'running'});
+});
+it('persists normalized fetched dataset and provenance before marking fetch complete',async()=>{
+ const {trainer,fetch,artifacts,container}=setup({runId:'f',kind:'fetch',phase:'running',started:Date.now(),deadline:Date.now()+100000,cursor:0});fetch.mockImplementation(async(url:string)=>url.includes('/events')?Response.json({events:[]}):url.endsWith('/status')?Response.json({status:'completed',result:{kind:'fetch'}}):new Response('artifact'));
+ await trainer.alarm();expect(artifacts.put.mock.calls.map(c=>c[0])).toEqual(['runs/f/log.jsonl','runs/f/fetch.json','runs/f/dataset.zip']);expect(updateRun).toHaveBeenCalledWith(expect.anything(),'f','completed',null,{kind:'fetch'});expect(container.destroy).toHaveBeenCalledOnce();
+});
+it('does not prematurely fail a container while bounded startup is in progress',async()=>{
+ const {trainer,container,storage}=setup({runId:'f',kind:'fetch',phase:'starting',started:Date.now(),deadline:Date.now()+100000,cursor:0});container.running=false;await trainer.alarm();expect(updateRun).not.toHaveBeenCalled();expect(container.destroy).not.toHaveBeenCalled();expect(storage.setAlarm).toHaveBeenCalled();
 });

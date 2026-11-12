@@ -1,13 +1,105 @@
 import {DurableObject} from 'cloudflare:workers';
 import type {Env} from '../types';
 import {findRun,updateRun,logEvent} from '../repositories/runs';
-type Active={runId:string;started:number;deadline:number;cursor:number};
+type Active={runId:string;started:number;deadline:number;cursor:number;kind?:'fetch'|'analysis';phase?:'starting'|'running'};
 export class Trainer extends DurableObject<Env>{
  private starting:Promise<void>|undefined;
- async ready(){const container=this.ctx.container!;if(!container.running)container.start({image:container.images.base,instance:'standard-4',enableInternet:false});await container.setInactivityTimeout(180000);const port=container.getTcpPort(8080);const until=Date.now()+180000;let error='No response';for(let i=0;Date.now()<until;i++){try{const r=await port.fetch('http://container/health',{signal:AbortSignal.timeout(3000)});await r.body?.cancel();if(r.ok)return;error=`HTTP ${r.status}`;}catch(e){error=e instanceof Error?e.message:'Connection failed';}if(i===0||i%15===0)console.warn(JSON.stringify({event:'container_waiting',attempt:i,error}));await new Promise(r=>setTimeout(r,1000));}throw new Error(`Container readiness timeout: ${error}`);}
-
- async fetch(req:Request){const {runId}=await req.json() as {runId:string};let state:Active|undefined;let run:Record<string,any>|null=null;const blocked=await this.ctx.blockConcurrencyWhile(async()=>{const active=await this.ctx.storage.get<Active>('active');if(active)return active.runId===runId?200:409;run=await findRun(this.env,runId);if(!run||run.status!=='queued')return 409;const config=JSON.parse(run.config);state={runId,started:Date.now(),deadline:Date.now()+Math.min(config.maxRunSeconds,14400)*1000,cursor:0};await this.ctx.storage.put('active',state);await this.ctx.storage.setAlarm(Date.now()+60000);return 0;});if(blocked)return new Response('',{status:blocked});try{const config=JSON.parse((run as unknown as Record<string,any>).config);this.starting??=this.ready().finally(()=>{this.starting=undefined});await this.starting;const dataset=await this.env.ARTIFACTS.get(`runs/${runId}/dataset.zip`);if(!dataset)throw new Error('Dataset missing');const port=this.ctx.container!.getTcpPort(8080);const upload=await port.fetch('http://container/dataset',{method:'PUT',body:dataset.body,signal:AbortSignal.timeout(60000),headers:{'content-length':String(dataset.size),'content-type':'application/zip'}});if(!upload.ok)throw new Error('Dataset upload failed');const response=await port.fetch('http://container/run',{method:'POST',signal:AbortSignal.timeout(15000),headers:{'content-type':'application/json'},body:JSON.stringify({runId,pullMode:true,config,maxRunSeconds:config.maxRunSeconds})});if(!response.ok)throw new Error('Training start failed');const current=await this.ctx.blockConcurrencyWhile(async()=>{const active=await this.ctx.storage.get<Active>('active');if(active?.runId!==runId||active.started!==state!.started||Date.now()>=active.deadline)return false;await updateRun(this.env,runId,'running');return true;});return new Response(current?'started':'Startup expired',{status:current?200:409});}catch(e){await this.ctx.blockConcurrencyWhile(async()=>{const active=await this.ctx.storage.get<Active>('active');if(active?.runId===runId&&active.started===state!.started){await updateRun(this.env,runId,'failed',e instanceof Error?e.message:'Start failed');await this.stop();}});return new Response('failed',{status:500});}}
- async drain(state:Active){const port=this.ctx.container!.getTcpPort(8080);for(let page=0;page<100;page++){const er=await port.fetch(`http://container/events?after=${state.cursor}`,{signal:AbortSignal.timeout(10000)});if(!er.ok)throw new Error('Log polling failed');const logs=await er.json() as {events:{sequence:number;event:unknown}[]};for(const e of logs.events){await logEvent(this.env,state.runId,e.sequence,e.event);state.cursor=e.sequence;}await this.ctx.storage.put('active',state);if(logs.events.length<100)return;}}
+ async ready(kind:'fetch'|'analysis'='analysis'){
+  const container=this.ctx.container!;
+  // Only the fixed public-source importer requires Internet. Uploaded dataset code is never executed.
+  if(!container.running)container.start({image:container.images.base,instance:'standard-4',enableInternet:kind==='fetch'});
+  await container.setInactivityTimeout(180000);
+  const port=container.getTcpPort(8080),until=Date.now()+180000;
+  let error='No response';
+  for(let i=0;Date.now()<until;i++){
+   try{const r=await port.fetch('http://container/health',{signal:AbortSignal.timeout(3000)});await r.body?.cancel();if(r.ok)return;error=`HTTP ${r.status}`;}
+   catch(e){error=e instanceof Error?e.message:'Connection failed';}
+   if(i===0||i%15===0)console.warn(JSON.stringify({event:'container_waiting',attempt:i,error}));
+   await new Promise(r=>setTimeout(r,1000));
+  }
+  throw new Error(`Container readiness timeout: ${error}`);
+ }
+ async fetch(req:Request){
+  const {runId}=await req.json() as {runId:string};let state:Active|undefined,run:Record<string,any>|null=null;
+  const blocked=await this.ctx.blockConcurrencyWhile(async()=>{
+   const active=await this.ctx.storage.get<Active>('active');
+   if(active)return active.runId===runId?200:409;
+   run=await findRun(this.env,runId);if(!run||run.status!=='queued')return 409;
+   const config=JSON.parse(run.config),input=JSON.parse(run.input_spec??'{}');
+   const kind=run.job_kind==='fetch'?'fetch':'analysis';
+   const seconds=kind==='fetch'?input.limits.maxSeconds:config.maxRunSeconds;
+   state={runId,kind,phase:'starting',started:Date.now(),deadline:Date.now()+Math.min(seconds,14400)*1000,cursor:0};
+   await this.ctx.storage.put('active',state);await this.ctx.storage.setAlarm(Date.now()+60000);return 0;
+  });
+  if(blocked)return new Response('',{status:blocked});
+  try{
+   const row=run as unknown as Record<string,any>,config=JSON.parse(row.config),input=JSON.parse(row.input_spec??'{}');
+   this.starting??=this.ready(state!.kind).finally(()=>{this.starting=undefined});await this.starting;
+   const port=this.ctx.container!.getTcpPort(8080);
+   if(state!.kind!=='fetch'){
+    const dataset=await this.env.ARTIFACTS.get(input.datasetKey??`runs/${runId}/dataset.zip`);
+    if(!dataset)throw new Error('Dataset missing');
+    const upload=await port.fetch('http://container/dataset',{method:'PUT',body:dataset.body,signal:AbortSignal.timeout(120000),headers:{'content-length':String(dataset.size),'content-type':'application/zip'}});
+    if(!upload.ok)throw new Error('Dataset upload failed');await upload.body?.cancel();
+   }
+   const stillActive=await this.ctx.storage.get<Active>('active');
+   if(stillActive?.runId!==runId||stillActive.started!==state!.started||Date.now()>=stillActive.deadline)return new Response('Startup expired',{status:409});
+   const payload=state!.kind==='fetch'?{runId,pullMode:true,source:input.source,limits:input.limits}:{runId,pullMode:true,config,maxRunSeconds:config.maxRunSeconds};
+   const response=await port.fetch(state!.kind==='fetch'?'http://container/fetch':'http://container/run',{method:'POST',signal:AbortSignal.timeout(15000),headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
+   if(!response.ok){let detail='';try{detail=(await response.text()).slice(0,500);}catch{}throw new Error(`Job start failed (${response.status}): ${detail}`);}await response.body?.cancel();
+   const current=await this.ctx.blockConcurrencyWhile(async()=>{
+    const active=await this.ctx.storage.get<Active>('active');
+    if(active?.runId!==runId||active.started!==state!.started||Date.now()>=active.deadline)return false;
+    active.phase='running';await this.ctx.storage.put('active',active);await updateRun(this.env,runId,'running');return true;
+   });
+   return new Response(current?'started':'Startup expired',{status:current?200:409});
+  }catch(e){
+   await this.ctx.blockConcurrencyWhile(async()=>{
+    const active=await this.ctx.storage.get<Active>('active');
+    if(active?.runId===runId&&active.started===state!.started){
+     const error=e instanceof Error?e.message:'Start failed';
+     await logEvent(this.env,runId,0,{event:'startup_failed',error});
+     await this.env.ARTIFACTS.put(`runs/${runId}/log.jsonl`,JSON.stringify({event:'startup_failed',error})+'\n');
+     await updateRun(this.env,runId,'failed',error);await this.stop();
+    }
+   });
+   return new Response('failed',{status:500});
+  }
+ }
+ async drain(state:Active){
+  const port=this.ctx.container!.getTcpPort(8080);
+  for(let page=0;page<100;page++){
+   const er=await port.fetch(`http://container/events?after=${state.cursor}`,{signal:AbortSignal.timeout(10000)});
+   if(!er.ok)throw new Error('Log polling failed');
+   const logs=await er.json() as {events:{sequence:number;event:unknown}[]};
+   for(const e of logs.events){await logEvent(this.env,state.runId,e.sequence,e.event);state.cursor=e.sequence;}
+   await this.ctx.storage.put('active',state);if(logs.events.length<100)return;
+  }
+ }
  async stop(){await this.ctx.container?.destroy();await this.ctx.storage.delete('active');await this.ctx.storage.deleteAlarm();}
- async alarm(){const state=await this.ctx.storage.get<Active>('active');if(!state)return;try{if(Date.now()>=state.deadline){try{await this.drain(state);const log=await this.ctx.container!.getTcpPort(8080).fetch('http://container/artifacts/log.jsonl',{signal:AbortSignal.timeout(10000)});if(log.ok)await this.env.ARTIFACTS.put(`runs/${state.runId}/log.jsonl`,log.body);}catch{}await updateRun(this.env,state.runId,'failed','Configured training time budget reached');await this.stop();return;}if(!this.ctx.container?.running){await updateRun(this.env,state.runId,'failed','Training container stopped unexpectedly');await this.stop();return;}const port=this.ctx.container.getTcpPort(8080);await this.ctx.container.setInactivityTimeout(120000);await this.drain(state);const sr=await port.fetch('http://container/status',{signal:AbortSignal.timeout(10000)});if(!sr.ok)throw new Error('Status polling failed');const status=await sr.json() as {status:string;result?:unknown;error?:string};if(['completed','failed','cancelled','timed_out'].includes(status.status)){await this.drain(state);for(const name of ['manifest.json','results.json','log.jsonl',...(status.status==='completed'?['model.pt']:[])]){const r=await port.fetch(`http://container/artifacts/${name}`,{signal:AbortSignal.timeout(60000)});if(r.ok)await this.env.ARTIFACTS.put(`runs/${state.runId}/${name}`,r.body);else if(status.status==='completed')throw new Error(`Missing ${name}`);}await updateRun(this.env,state.runId,status.status==='completed'?'completed':'failed',status.error??null,status.result);await this.stop();return;}await this.ctx.storage.setAlarm(Date.now()+15000);}catch{console.error(JSON.stringify({event:'training_poll_failed',runId:state.runId}));await this.ctx.storage.setAlarm(Date.now()+15000);}}
+ async alarm(){
+  const state=await this.ctx.storage.get<Active>('active');if(!state)return;
+  try{
+   if(Date.now()>=state.deadline){
+    try{await this.drain(state);const log=await this.ctx.container!.getTcpPort(8080).fetch('http://container/artifacts/log.jsonl',{signal:AbortSignal.timeout(10000)});if(log.ok)await this.env.ARTIFACTS.put(`runs/${state.runId}/log.jsonl`,log.body);}catch{}
+    await updateRun(this.env,state.runId,'failed','Configured job time budget reached');await this.stop();return;
+   }
+   if(state.phase==='starting'){await this.ctx.storage.setAlarm(Date.now()+15000);return;}
+   if(!this.ctx.container?.running){await updateRun(this.env,state.runId,'failed','Job container stopped unexpectedly');await this.stop();return;}
+   const port=this.ctx.container.getTcpPort(8080);await this.ctx.container.setInactivityTimeout(120000);await this.drain(state);
+   const sr=await port.fetch('http://container/status',{signal:AbortSignal.timeout(10000)});if(!sr.ok)throw new Error('Status polling failed');
+   const status=await sr.json() as {status:string;result?:unknown;error?:string};
+   if(['completed','failed','cancelled','timed_out'].includes(status.status)){
+    await this.drain(state);
+    const names=state.kind==='fetch'?['log.jsonl',...(status.status==='completed'?['fetch.json','dataset.zip']:[])]:['manifest.json','results.json','log.jsonl',...(status.status==='completed'?['model.pt']:[])];
+    for(const name of names){
+     const r=await port.fetch(`http://container/artifacts/${name}`,{signal:AbortSignal.timeout(120000)});
+     if(r.ok)await this.env.ARTIFACTS.put(`runs/${state.runId}/${name}`,r.body);
+     else if(status.status==='completed')throw new Error(`Missing ${name}`);else await r.body?.cancel();
+    }
+    await updateRun(this.env,state.runId,status.status==='completed'?'completed':'failed',status.error??null,status.result);await this.stop();return;
+   }
+   await this.ctx.storage.setAlarm(Date.now()+15000);
+  }catch(e){console.error(JSON.stringify({event:'job_poll_failed',runId:state.runId,error:e instanceof Error?e.message:'Unknown error'}));await this.ctx.storage.setAlarm(Date.now()+15000);}
+ }
 }

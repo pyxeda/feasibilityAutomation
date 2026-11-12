@@ -1,4 +1,23 @@
 import type {Env} from '../types';
-export async function findRun(env:Env,id:string,owner?:string){return env.DB.prepare(`SELECT * FROM feasibility_runs WHERE id=?${owner?' AND owner=?':''}`).bind(...(owner?[id,owner]:[id])).first<Record<string,any>>();}
-export async function updateRun(env:Env,id:string,status:string,error:string|null=null,result:unknown=null){await env.DB.prepare('UPDATE feasibility_runs SET status=?,error=?,result=COALESCE(?,result),updated_at=? WHERE id=?').bind(status,error,result?JSON.stringify(result).length>500000?JSON.stringify({artifact:'results.json',note:'Full metrics are in the results artifact (large result).'}):JSON.stringify(result):null,new Date().toISOString(),id).run();}
-export async function logEvent(env:Env,id:string,seq:number,payload:unknown){await env.ARTIFACTS.put(`runs/${id}/events/${String(seq).padStart(8,'0')}.json`,JSON.stringify(payload));await env.DB.prepare('INSERT OR IGNORE INTO feasibility_events(run_id,sequence,payload) VALUES(?,?,?)').bind(id,seq,JSON.stringify(payload).length>500000?JSON.stringify({event:'large_event',note:'Full event retained in log.jsonl and R2 event storage',sequence:seq}):JSON.stringify(payload)).run();}
+export async function findRun(env:Env,id:string,owner?:string){
+ return env.DB.prepare(`SELECT * FROM feasibility_runs WHERE id=?${owner?' AND (owner=? OR project_id IS NOT NULL)':''}`).bind(...(owner?[id,owner]:[id])).first<Record<string,any>>();
+}
+export async function updateRun(env:Env,id:string,status:string,error:string|null=null,result:unknown=null){
+ const json=result?JSON.stringify(result):null;
+ await env.DB.prepare('UPDATE feasibility_runs SET status=?,error=?,result=COALESCE(?,result),updated_at=? WHERE id=?').bind(status,error,json&&json.length>500000?JSON.stringify({artifact:'results.json',note:'Full metrics are in the results artifact (large result).'}):json,new Date().toISOString(),id).run();
+ const run=await findRun(env,id);
+ if(!run?.project_id||!['running','completed','failed'].includes(status))return;
+ const project=await env.DB.prepare('SELECT quality_threshold FROM dataset_projects WHERE id=? AND current_run_id=?').bind(run.project_id,id).first<{quality_threshold:number}>();
+ if(!project)return;
+ const fetch=run.job_kind==='fetch',now=new Date().toISOString();
+ const stage=status==='running'?(fetch?'fetching':'analyzing'):status==='failed'?'failed':fetch?'fetched':'completed';
+ const accuracy=(result as {holdoutMetrics?:{accuracy?:number}}|null)?.holdoutMetrics?.accuracy;
+ const quality=!fetch&&status==='completed'&&typeof accuracy==='number'&&Number.isFinite(accuracy)?accuracy>=project.quality_threshold?'good':'poor':'unknown';
+ await env.DB.prepare(`UPDATE dataset_projects SET stage=?,feasibility=?,error=?,updated_at=?,fetched_at=CASE WHEN ? THEN ? ELSE fetched_at END,analyzed_at=CASE WHEN ? THEN ? ELSE analyzed_at END,dataset_key=CASE WHEN ? THEN ? ELSE dataset_key END WHERE id=? AND current_run_id=?`).bind(stage,quality,error,now,fetch&&status==='completed'?1:0,now,!fetch&&status==='completed'?1:0,now,fetch&&status==='completed'?1:0,`runs/${id}/dataset.zip`,run.project_id,id).run();
+ await env.DB.prepare('INSERT INTO project_audit(id,project_id,actor,action,details,created_at) VALUES(?,?,?,?,?,?)').bind(crypto.randomUUID(),run.project_id,'system',stage,JSON.stringify({runId:id,error,feasibility:quality}),now).run();
+}
+export async function logEvent(env:Env,id:string,seq:number,payload:unknown){
+ const json=JSON.stringify(payload);
+ await env.ARTIFACTS.put(`runs/${id}/events/${String(seq).padStart(8,'0')}.json`,json);
+ await env.DB.prepare('INSERT OR IGNORE INTO feasibility_events(run_id,sequence,payload) VALUES(?,?,?)').bind(id,seq,json.length>500000?JSON.stringify({event:'large_event',note:'Full event retained in log.jsonl and R2 event storage',sequence:seq}):json).run();
+}
