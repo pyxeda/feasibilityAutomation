@@ -47,7 +47,7 @@ Never commit credentials, change existing Access policy, or enable workers.dev/p
 
 ## Operations and verification
 
-Structured request logs include request ID, method, status and latency, not uploaded data or tokens. R2 events persist incrementally, independent of transient process logs. Poll failures retry and end at runtime cap; unexpected container exit marks failure, never success. Failed runs retain whatever events were persisted. If export fails, the job is not marked completed. Current event UI retrieves first 500 entries; full log artifact retains all events.
+Structured request logs include request ID, method, status and latency, not uploaded data or tokens. R2 events persist incrementally, independent of transient process logs. Poll failures retry and end at runtime cap; unexpected container exit marks failure, never success. Failed runs retain whatever events were persisted. If export fails, the job is not marked completed. The event viewer follows sequence cursors through 500-entry pages and continues polling, showing newest progress first without truncating history at the first page. Switching runs cancels the prior request and clears its displayed history. The downloadable full log artifact retains all events.
 
 Authenticated POST /api/ops/tests runs safe Access/D1/R2 probes, retains history, emits production_test_failed on errors. GET /api/ops/tests returns history. It does not run costly training or external crawls. Comprehensive live training and browser QA are separate release checks. External alert destinations must be configured explicitly; logs alone do not establish notifications.
 
