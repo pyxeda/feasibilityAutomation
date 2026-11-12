@@ -46,3 +46,8 @@ it('bounds project listing while exposing full filtered counts and keeping opera
 });
 
 it('rejects source options the importer cannot accept before queueing paid work',async()=>{const f=fixture();for(const source of [{provider:'huggingface',repository:'_owner/data'},{provider:'huggingface',repository:'owner/data',revision:'refs/pr/1'},{provider:'huggingface',repository:'owner/data',subset:'contains spaces'},{provider:'huggingface',repository:'owner/data',imageColumn:'nested/image'}])expect((await f.request('','POST',{name:'Rejected',source})).status).toBe(400);expect(f.JOBS.send).not.toHaveBeenCalled();});
+
+it('validates discovery parameters before any provider request and routes before project ids',async()=>{
+ const f=fixture(),fetcher=vi.fn(async()=>new Response('[]',{headers:{'Content-Type':'application/json'}}));vi.stubGlobal('fetch',fetcher);
+ try{for(const path of ['/discover?provider=other&query=flowers','/discover?provider=kaggle&query=','/discover?provider=kaggle&query='+('a'.repeat(151)),'/discover?provider=kaggle&query=flowers&limit=51'])expect((await f.request(path)).status).toBe(400);expect(fetcher).not.toHaveBeenCalled();const response=await f.request('/discover?provider=kaggle&query=flowers');expect(response.status).toBe(200);expect(await response.json()).toMatchObject({candidates:[]});}finally{vi.unstubAllGlobals();}
+});
