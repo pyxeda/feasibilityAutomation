@@ -43,7 +43,9 @@ npm run cf:migrate:remote
 npm run cf:deploy
 ```
 
-Never commit credentials, change existing Access policy, or enable workers.dev/preview bypass. Deployment is authorized for this project; new credentials or broader GitHub app access still require approval. Cloudflare Workers Builds should connect private pyxeda/feasibilityAutomation main, root /, build `npm run validate`, deploy `npm run cf:deploy`, Node24. No GitHub Actions. Configuration is not proof that the integration is connected; inspect live build status. Container builds need Docker in the build environment.
+Never commit credentials, change existing Access policy, or enable workers.dev/preview bypass. Deployment is authorized for this project; new credentials or broader GitHub app access still require approval. Cloudflare Workers Builds should connect private pyxeda/feasibilityAutomation main, root /, build `npm run validate`, deploy `npm run cf:deploy`, Node24. No GitHub Actions. Configuration is not proof that the integration is connected; inspect live build status. The production trainer is pinned to an immutable image digest. Worker-only Builds do not need Docker. Training changes require a separately tested image release before updating that digest.
+
+Trainer release (Docker available): `npx wrangler containers build training -t feasibility-automation-trainer-base:<release> --push`, then pin the returned registry image digest in `containers[0].images.base.image`, commit it, and deploy. Re-run Python tests and a complete production smoke experiment for every trainer change. Initial release used an authenticated host-side Skopeo upload because Docker registry uploads repeatedly lost their network connection; no runtime credentials are baked into the image.
 
 ## Operations and verification
 
@@ -56,3 +58,5 @@ Target availability 99.9% for control-plane operations; training is best effort 
 Rollback: `wrangler rollback <previous-version-id>` after verifying schema compatibility. Schema migrations are additive. Queue failures: inspect feasibility_runs errors and logs; run a new experiment after fixing cause, never silently retry paid training. Long-running queue waits use delayed delivery; inspect Cloudflare queue backlog. Recovery requires original R2 dataset and run config; completed runs are immutable from the UI.
 
 Interrupted uploads can remain in receiving state. Create a fresh run; do not unlock an upload while its write may still be active.
+
+Large metric summaries (>500,000 JSON characters) remain in the full R2 results/log artifacts; D1 holds an artifact reference rather than exceeding its row limit. A queued job waiting through 100 deliveries is marked failed with an explicit queue-wait message instead of remaining indefinitely queued.
