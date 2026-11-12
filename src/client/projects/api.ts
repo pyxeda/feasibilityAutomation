@@ -1,0 +1,3 @@
+export async function projectAPI(path:string,init?:RequestInit):Promise<any>{const r=await fetch('/api/projects'+path,init);let body:any;try{body=await r.json();}catch{throw new Error(`Request returned an unreadable response (${r.status}).`);}if(!r.ok)throw new Error(body.error??`Request failed (${r.status})`);return body;}
+export const mutation=(method:string,body?:unknown):RequestInit=>({method,headers:{'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});
+export async function getAPI(path:string,signal?:AbortSignal){const r=await fetch(path,{signal});const data:any=await r.json();if(!r.ok)throw new Error(data.error??`Request failed (${r.status})`);return data;}
