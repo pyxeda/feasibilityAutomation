@@ -1,0 +1,17 @@
+import {z} from 'zod';
+import {fetchLimits,sourceSpec} from './projects';
+import {runConfig} from './contracts';
+export const controls=z.object({fetchLimits:fetchLimits.optional(),analysisConfig:runConfig.optional(),qualityThreshold:z.number().min(0).max(1).optional()}).strict();
+const ids=z.array(z.string().min(1).max(200)).max(30);
+export const sourceConfig=z.object({name:z.string().trim().min(1).max(150),kind:z.enum(['search','repository','zip']),provider:z.enum(['kaggle','huggingface']).optional(),query:z.string().trim().max(150).optional(),source:sourceSpec.optional(),enabled:z.boolean().default(true)}).strict().superRefine((v,c)=>{if(v.kind==='search'&&!v.provider)c.addIssue({code:'custom',message:'Choose a search provider'});if(v.kind!=='search'&&(!v.source||v.kind==='zip'&&v.source.provider!=='zip'||v.kind==='repository'&&!['kaggle','huggingface'].includes(v.source?.provider??'')))c.addIssue({code:'custom',message:'Specify a matching dataset source'});});
+export const interestConfig=z.object({name:z.string().trim().min(1).max(150),terms:z.array(z.string().trim().min(1).max(150)).min(1).max(10),sourceIds:ids.min(1),defaults:controls.default({})}).strict();
+export const batchConfig=z.object({interestIds:ids.min(1),sourceIds:ids.optional(),maxDatasets:z.number().int().min(1).max(50).default(10),maxAttempts:z.number().int().min(1).max(150).default(30),overrides:controls.default({})}).strict().refine(v=>v.maxAttempts>=v.maxDatasets,'Attempt budget must be at least the successful-download target');
+export const ruleConfig=z.object({name:z.string().trim().min(1).max(150),interestId:z.string().min(1),sourceIds:ids.min(1),enabled:z.boolean().default(false),time:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).default('08:00'),timezone:z.string().default('America/Los_Angeles').refine(v=>{try{new Intl.DateTimeFormat('en',{timeZone:v});return true;}catch{return false;}},'Choose an IANA timezone'),target:z.number().int().min(0).max(500).default(10),maxDatasets:z.number().int().min(0).max(50).default(5),maxAttempts:z.number().int().min(1).max(150).default(15),maxAnalyses:z.number().int().min(0).max(150).default(10)}).strict().refine(v=>v.maxAttempts>=v.maxDatasets,'Attempt budget must cover the download cap');
+export const bulkAction=z.object({ids:ids.min(1),action:z.enum(['analyze','archive','restore','assign']),email:z.string().email().nullable().optional()}).strict();
+export const listQuery=z.object({search:z.string().max(150).default(''),subject:z.string().max(150).default(''),filter:z.enum(['','needs','running','good','poor','failed','unassigned']).default(''),archived:z.enum(['no','yes','all']).default('no'),page:z.coerce.number().int().min(1).max(100000).default(1),pageSize:z.coerce.number().int().min(1).max(100).default(25),sort:z.enum(['created_at','fetched_at','name','updated_at','subject_area']).default('fetched_at'),direction:z.enum(['asc','desc']).default('desc')}).strict();
+export type BatchConfig=z.infer<typeof batchConfig>;
+export type RuleConfig=z.infer<typeof ruleConfig>;
+export type SourceConfig=z.infer<typeof sourceConfig>;
+export type InterestConfig=z.infer<typeof interestConfig>;
+export type Controls=z.infer<typeof controls>;
+export const parseJSON=<T=Record<string,unknown>>(text:string|null|undefined,fallback:T={} as T):T=>{try{return text?JSON.parse(text):fallback;}catch{return fallback;}};

@@ -1,0 +1,8 @@
+import {useEffect,useState} from 'react';
+export type RecordData=Record<string,any>;
+export async function request(path:string,method='GET',body?:unknown,signal?:AbortSignal):Promise<any>{const response=await fetch('/api'+path,{method,signal,headers:{'Content-Type':'application/json',...(method==='POST'?{'Idempotency-Key':crypto.randomUUID()}:{})},body:body===undefined?undefined:JSON.stringify(body)});let result:any;try{result=await response.json();}catch{}if(!response.ok)throw new Error(result?.error??`Request failed (${response.status})`);return result;}
+export function useData(path:string,refresh=0,poll=true){const [data,setData]=useState<any>(),[error,setError]=useState('');useEffect(()=>{const controller=new AbortController();let timer:ReturnType<typeof setTimeout>;setData(undefined);setError('');async function load(){try{const value=await request(path,'GET',undefined,controller.signal);if(!controller.signal.aborted){setData(value);setError('');}}catch(e){if(!controller.signal.aborted)setError(e instanceof Error?e.message:'Could not load this page');}finally{if(poll&&!controller.signal.aborted)timer=setTimeout(load,5000);}}void load();return()=>{controller.abort();clearTimeout(timer);};},[path,refresh,poll]);return {data,error};}
+export const date=(value:string|null)=>value?new Date(value).toLocaleString(): '—';
+export const title=(value:string)=>value.replaceAll('_',' ').replace(/^./,s=>s.toUpperCase());
+export const read=(value:any,fallback:any={})=>{try{return typeof value==='string'?JSON.parse(value):value??fallback;}catch{return fallback;}};
+export function clean(row:RecordData){const {id,nextRun,...rest}=row;return rest;}

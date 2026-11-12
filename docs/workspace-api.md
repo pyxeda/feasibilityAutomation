@@ -1,0 +1,79 @@
+# Dataset workspace API (0.3)
+
+The UI, external callers, and daily rules use the same services. Every HTTP endpoint requires a verified Cloudflare Access JWT. Shared uploads and artifacts are available to authenticated app staff. Source ZIPs are normalized image snapshots; nothing executes dataset-supplied code.
+
+## Endpoints
+
+| Method / path | Purpose |
+|---|---|
+| GET/POST `/api/sources` | List / create shared provider searches, repositories, or public ZIP sources |
+| PUT `/api/sources/:id` | Replace source settings; disabled sources are excluded from new requests |
+| GET/POST `/api/interests` | List / create named search terms, sources and defaults |
+| PUT `/api/interests/:id` | Replace interest settings |
+| POST `/api/fetch-batches` | Start bounded discovery/download with automatic analysis |
+| GET `/api/fetch-batches[/:id]` | Recent batches / individual attempts and outcomes |
+| GET `/api/datasets` | Paginated stored datasets; filters described below |
+| GET `/api/datasets/:id?page=1` | Dataset, immutable snapshots, and 25 historical runs per page |
+| GET `/api/datasets/:id/download` | Stream the current stored dataset ZIP |
+| GET `/api/datasets/:id/local-runner` | Download Python engine, selected settings, snapshot metadata and instructions |
+| POST `/api/datasets/:id/analyze` | Queue analysis; optional fetch/analysis controls in body |
+| POST `/api/datasets/:id/fetch` | Explicit new snapshot followed by analysis |
+| POST `/api/datasets/:id/assignment` | `{email: "signed-in-user@example.com"}` or `{email: null}` |
+| POST `/api/datasets/:id/archive` or `/restore` | Hide / restore; existing work finishes |
+| POST `/api/dataset-actions` | `{ids: [...], action: "analyze|assign|archive|restore", email?: string|null}`; per-row outcomes |
+| GET `/api/activity?before=123&dataset=id&status=failed` | 50 indexed events, newest first; use last ID for older events |
+| GET `/api/overview?archived=all` | Full-database operational groups; archived excluded by default |
+| GET/POST `/api/automation/rules` | List / create rules; paused by default |
+| PUT `/api/automation/rules/:id` | Replace settings and enable/pause |
+| POST `/api/automation/preview` | Rule body → counts, planned actions and next local execution |
+| POST `/api/automation/rules/:id/run` | Run today's rule once, including if paused; same daily allowance |
+| GET `/api/automation/executions` | Recent persisted daily decisions |
+| POST `/api/workspace/initialize` | Idempotent legacy registry/upload/snapshot reconciliation |
+
+Dataset list query: `search`, exact `subject`, `filter=needs|running|good|poor|failed|unassigned`, `archived=no|yes|all`, `page=1`, `pageSize=25` (maximum 100), `sort=created_at|fetched_at|name|updated_at|subject_area`, `direction=asc|desc`. Returns `datasets,total,page,pageSize`. Selection actions accept up to 30 explicit IDs. Existing `/api/projects` and `/api/feasibility` routes remain available. The deprecated start endpoint is idempotent; new uploads automatically request analysis.
+
+Mutating fetch, dataset and bulk actions accept `Idempotency-Key`. Reusing it with the same actor/path/body returns the original response; changing the body returns 409. Async responses contain an operation identifier and status URL. Queue wake delivery failures do not roll back accepted work: the scheduled reconciler retries dispatch from D1.
+
+## Examples
+
+Create an interest (use returned `id` below):
+
+```json
+{"name":"Plant health","terms":["plant disease","leaf images"],"sourceIds":["kaggle","huggingface"],"defaults":{}}
+```
+
+Request up to two successful downloads, at most six attempted downloads:
+
+```json
+{"interestIds":["INTEREST_ID"],"maxDatasets":2,"maxAttempts":6,"overrides":{"fetchLimits":{"maxDownloadBytes":104857600,"maxImages":100,"maxSeconds":900},"analysisConfig":{"learningRates":[0.001],"epochs":1,"seed":42,"maxRunSeconds":1800}}}
+```
+
+Sources use `{name,kind,enabled}` plus `provider` and optional `query` for search, or `source` for repositories/ZIPs:
+
+```json
+{"name":"Public labelled images","kind":"zip","enabled":true,"source":{"provider":"zip","repository":"https://example.org/images.zip"}}
+```
+
+Successful downloads count separately from analysis outcomes. Batch work uses snapshotted source/interest settings. Search is bounded to 30 metadata requests per batch, with durable candidate buffers/cursors. Provider cursors are reused across requests; once exhausted, changing the search terms or source configuration starts a fresh discovery stream. Archived and previously reserved sources are not automatically imported again. Explicit re-fetch and manual retry remain available on the dataset detail page, including failed datasets reached from Activity.
+
+## Daily rules
+
+```json
+{"name":"Plant health daily","interestId":"INTEREST_ID","sourceIds":["kaggle","huggingface"],"enabled":false,"time":"08:00","timezone":"America/Los_Angeles","target":10,"maxDatasets":5,"maxAttempts":15,"maxAnalyses":10}
+```
+
+Every minute a small scheduled handler reconciles pending work and evaluates due rules. Each rule executes at most once per local calendar date. Missed days are not replayed; a missing spring-forward clock minute executes at the next eligible tick, and fall-back repeats do not duplicate the date. Disabled rules do not run automatically. Run now consumes the same daily execution.
+
+Count outstanding non-archived, non-failed first analyses plus download reservations. Reserve automatic-analysis slots for new downloads before selecting existing unprocessed datasets oldest first. A failed analysis requires manual retry. Queue processing remains single-concurrency CPU. Per-operation limits remain 1 GiB / 10,000 images / four hours; these are runtime bounds, not an account billing cap.
+
+## Machine authentication setup
+
+Browser sign-in continues to use the existing Access audience. For unattended callers, configure an Access application scoped specifically to `feasibility.schovia.work/api/*`, retain the existing staff authorization for that path, and add a Service Auth policy for the intended client. Set `CF_ACCESS_API_AUD` to its audience and `CF_ACCESS_SERVICE_IDS` to a comma-separated list of its exact signed `common_name` client IDs. The Worker verifies issuer, signature, expiry and audience before accepting an allowlisted machine identity. Machine actors use `service:<id>` in history and never appear in assignment dropdowns.
+
+Clients send `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers; never put credentials in URLs, browser code, local runner bundles or repository files. No service credentials are generated by app migrations. Built-in daily rules run internally and do not require an external client credential.
+
+## Rollout and recovery
+
+Apply migration 0012 before deploying the Worker. It reconstructs the provider constraint and dependent tables while preserving rows and IDs; a populated SQLite foreign-key migration test covers the operation. Record a D1 Time Travel bookmark before migration. Rollback to the previous Worker remains schema-compatible, but pause rules before rollback. Existing image snapshots and run artifacts remain at their original R2 keys.
+
+Publish the trainer image containing `public_zip.py`, then pin its immutable digest in Wrangler. Do not activate ZIP sources on a Worker using the old image. New rules are paused. Verify a bounded live download-to-analysis chain and download artifacts before enabling daily rules.
