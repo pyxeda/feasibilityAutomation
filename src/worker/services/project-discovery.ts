@@ -13,7 +13,7 @@ export async function discoverProjects(provider:'kaggle'|'huggingface',query:str
  const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),15000);
  try{
   // No user-supplied host, credentials, redirects, dataset files or remote code.
-  const response=await fetch(url,{headers:{Accept:'application/json'},redirect:'error',signal:controller.signal});
+  const response=await fetch(url,{headers:{Accept:'application/json'},redirect:'manual',signal:controller.signal});
   if(!response.ok){await response.body?.cancel();throw new DiscoveryError(`Public ${provider} metadata is unavailable (HTTP ${response.status}).`);}
   if(!response.headers.get('content-type')?.toLowerCase().includes('application/json')){await response.body?.cancel();throw new DiscoveryError('Provider returned non-JSON metadata; no datasets were imported.');}
   if(Number(response.headers.get('content-length')??0)>MAX_BODY){await response.body?.cancel();throw new DiscoveryError('Provider metadata exceeded the 4 MiB response limit.');}
@@ -36,6 +36,6 @@ export async function discoverProjects(provider:'kaggle'|'huggingface',query:str
    if(candidates.length>=limit)break;
   }
   return {candidates,warning:'Public metadata only. Image classification structure, category counts, download access and license suitability have not been verified.'+(provider==='kaggle'?' Kaggle returns only its first page of search matches.':'')+(gated?' Gated/private entries were excluded.':'')};
- }catch(error){if(controller.signal.aborted)throw new DiscoveryError('Public metadata search timed out after 15 seconds.',504);if(error instanceof DiscoveryError)throw error;throw new DiscoveryError('Could not retrieve public provider metadata.');}
+ }catch(error){if(controller.signal.aborted)throw new DiscoveryError('Public metadata search timed out after 15 seconds.',504);if(error instanceof DiscoveryError)throw error;console.error(JSON.stringify({event:'project_discovery_failed',provider,type:error instanceof Error?error.name:'unknown',message:error instanceof Error?error.message.slice(0,200):'Unknown provider failure'}));throw new DiscoveryError('Could not retrieve public provider metadata.');}
  finally{clearTimeout(timer);}
 }

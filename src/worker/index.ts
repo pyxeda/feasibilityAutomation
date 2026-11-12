@@ -7,7 +7,7 @@ import {createCatalogRoutes} from './catalog/routes';
 import type {AppBindings,Env} from './types';
 import {findRun,updateRun} from './repositories/runs';
 export {Trainer} from './services/trainer';
-const app=new Hono<AppBindings>();
+const app=new Hono<AppBindings>({strict:false});
 app.use('*',async(c,next)=>{const id=crypto.randomUUID();c.set('requestId',id);c.header('X-Request-Id',id);const start=Date.now();await next();if(c.req.path.startsWith('/api')){c.header('Cache-Control','no-store');console.log(JSON.stringify({event:'http_request',requestId:id,method:c.req.method,status:c.res.status,durationMs:Date.now()-start}));}});
 app.onError((e,c)=>{const status=(e instanceof ZodError||e instanceof SyntaxError)?400:('status' in e?Number(e.status):500);console.error(JSON.stringify({event:'request_failed',requestId:c.get('requestId'),type:e.name}));return c.json({error:status===500?'Request failed':e.message,requestId:c.get('requestId')},status as 400);});
 app.get('/health',c=>c.json({ok:true,release:c.env.APP_RELEASE_VERSION}));
@@ -18,5 +18,7 @@ app.post('/api/ops/tests',async c=>{const id=crypto.randomUUID();const checks:Re
 app.route('/api/feasibility',feasibility);
 app.route('/api/projects',projects);
 app.route('/api',createCatalogRoutes());
+// API misses must never be answered by the SPA HTML fallback.
+app.all('/api/*',c=>c.json({error:'API route not found',requestId:c.get('requestId')},404));
 app.get('*',c=>c.env.ASSETS.fetch(c.req.raw));
 export default {fetch:app.fetch,async queue(batch:MessageBatch<{runId:string}>,env:Env){for(const msg of batch.messages){const id=msg.body?.runId;if(typeof id!=='string'){msg.ack();continue;}const r=await findRun(env,id);if(!r||!['queued','running'].includes(r.status)){msg.ack();continue;}try{const stub=env.TRAINER.get(env.TRAINER.idFromName('singleton'));const response=await stub.fetch('https://trainer/start',{method:'POST',body:JSON.stringify({runId:id})});if(response.status===409){if(msg.attempts>=100){await updateRun(env,id,'failed','Job queue wait budget exhausted; no job started. Submit a new run.');msg.ack();}else msg.retry({delaySeconds:240});continue;}if(!response.ok)throw new Error('start_failed');msg.ack();}catch{if(msg.attempts>=5){await updateRun(env,id,'failed','Job dispatch failed after retries');msg.ack();}else msg.retry({delaySeconds:60});}}}};

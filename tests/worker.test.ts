@@ -67,3 +67,15 @@ it('connects shared fetched projects to analysis, quality and audited assignment
  const assigned=await f.request(`/api/projects/${id}/assignment`,{method:'POST',body:JSON.stringify({email:'teammate@example.com'})});expect(assigned.status).toBe(200);expect((await assigned.json() as any).project).toMatchObject({label:'Assigned',feasibility:'poor'});
  await f.request(`/api/projects/${id}/assignment`,{method:'POST',body:'{"email":null}'});detail=await(await f.request(`/api/projects/${id}`)).json() as any;expect(detail.project.label).toBe('Poor');expect(detail.audit.some((a:any)=>a.actor==='system'&&a.action==='completed')).toBe(true);
 });
+
+it('routes public discovery through the complete app without falling through to SPA assets',async()=>{
+ const f=fixture();vi.stubGlobal('fetch',vi.fn(async()=>new Response(JSON.stringify([{id:'owner/beans',cardData:{license:'mit'}}]),{headers:{'Content-Type':'application/json'}})));
+ try{const response=await f.request('/api/projects/discover?provider=huggingface&query=beans&limit=10');expect(response.status).toBe(200);expect(response.headers.get('content-type')).toContain('application/json');expect(await response.json()).toMatchObject({candidates:[{repository:'owner/beans'}]});}finally{vi.unstubAllGlobals();}
+});
+
+it('returns JSON for filtered project lists and unknown API routes, never SPA HTML',async()=>{
+ const f=fixture();const filtered=await f.request('/api/projects?subject=Plants&stage=completed');expect(filtered.status).toBe(200);expect(await filtered.json()).toMatchObject({projects:[],total:0});
+ const trailing=await f.request('/api/projects/?subject=Plants&stage=completed');expect(trailing.status).toBe(200);expect(await trailing.json()).toMatchObject({projects:[],total:0});
+ const missing=await f.request('/api/projects/no-such-route/extra?query=beans');expect(missing.status).toBe(404);expect(await missing.json()).toMatchObject({error:'API route not found'});
+ expect(await (await f.request('/some-spa-route')).text()).toBe('app');
+});
