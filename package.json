@@ -1,0 +1,47 @@
+{
+  "name": "feasibility-automation",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5186",
+    "dev:worker": "wrangler dev --port 8796 --var ENVIRONMENT:local --var ALLOW_DEV_AUTH:true",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "lint": "tsc --noEmit",
+    "test": "vitest run",
+    "validate:migrations": "node scripts/validate-migrations.mjs",
+    "validate": "npm run typecheck && npm run validate:migrations && npm test && npm run test:catalog && npm run build",
+    "cf:types": "wrangler types --env-interface CloudflareBindings --include-runtime false",
+    "cf:deploy": "wrangler deploy",
+    "cf:deploy:dry-run": "wrangler deploy --dry-run",
+    "cf:migrate:local": "wrangler d1 migrations apply feasibility-db --local",
+    "cf:migrate:remote": "wrangler d1 migrations apply feasibility-db --remote",
+    "test:catalog": "node --experimental-strip-types --test tests/catalog/*.test.mjs",
+    "test:training": "python3 -m unittest discover -s training/tests"
+  },
+  "dependencies": {
+    "drizzle-orm": "^0.45.4",
+    "fflate": "^0.8.3",
+    "hono": "^4.8.3",
+    "jose": "^6.0.11",
+    "lucide-react": "^0.468.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261004.1",
+    "@types/node": "^22.15.17",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^5.1.0",
+    "wrangler": "^4.147.0"
+  }
+}

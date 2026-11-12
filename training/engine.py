@@ -1,0 +1,189 @@
+"""Reproducible image feasibility experiment. Holdout is never used for selection."""
+from __future__ import annotations
+import hashlib, json, math, os, random, re, shutil, stat, time, zipfile
+from collections import Counter
+from pathlib import Path
+
+IMAGE_EXTENSIONS = {'.jpg','.jpeg','.png','.webp','.bmp','.tif','.tiff','.gif','.ppm','.pgm'}
+SPLIT = re.compile(r'^(train(ing)?|test(ing)?|val(id(ation)?)?|holdout|fold[-_ ]?\d+|split[-_ ]?\d+)$', re.I)
+MAX_BYTES = 100 * 1024**2
+MAX_EXTRACTED_BYTES = 1024**3
+MAX_FILES = 100000
+
+
+def safe_extract(source: Path, target: Path):
+    """Reject traversal, symlinks, zip bombs and duplicate output paths."""
+    total, seen = 0, set()
+    with zipfile.ZipFile(source) as archive:
+        members = archive.infolist()
+        if len(members) > MAX_FILES: raise ValueError('Archive has too many files')
+        for info in members:
+            name = info.filename.replace('\\', '/')
+            parts = Path(name).parts
+            if not parts or name.startswith('/') or '..' in parts or ':' in name or '\x00' in name:
+                raise ValueError('Unsafe archive path')
+            if stat.S_ISLNK(info.external_attr >> 16): raise ValueError('Archive symlinks are not allowed')
+            if name in seen: raise ValueError('Duplicate archive path')
+            seen.add(name)
+            total += info.file_size
+            if total > MAX_EXTRACTED_BYTES or info.file_size > 100 * 1024**2: raise ValueError('Archive exceeds extraction limit')
+            if info.file_size > 1024**2 and info.file_size > max(1, info.compress_size) * 500:
+                raise ValueError('Archive compression ratio exceeds limit')
+        target.mkdir(parents=True, exist_ok=True)
+        archive.extractall(target)
+
+
+def inspect_dataset(root: Path):
+    from PIL import Image, ImageOps
+    Image.MAX_IMAGE_PIXELS = 40_000_000
+    root = root.resolve()
+    paths = sorted(p for p in root.rglob('*') if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
+                   and not any(s.startswith('.') or s == '__MACOSX' for s in p.relative_to(root).parts))
+    if len(paths) > MAX_FILES: raise ValueError('Dataset has too many images')
+    if not paths: raise ValueError('No supported images found')
+    if any(p.is_symlink() or not p.resolve().is_relative_to(root) for p in paths): raise ValueError('Dataset symlinks are not allowed')
+    # Remove only a shared wrapper directory, then split/fold directory names.
+    relatives = [list(p.relative_to(root).parts) for p in paths]
+    splits = sorted({x for rel in relatives for x in rel[:-1] if SPLIT.fullmatch(x)})
+    while all(len(x) > 2 for x in relatives) and len({x[0] for x in relatives}) == 1:
+        for x in relatives: x.pop(0)
+    rows, duplicates, rejected, hashes = [], [], [], {}
+    for path, rel in zip(paths, relatives):
+        labels = [x for x in rel[:-1] if not SPLIT.fullmatch(x)]
+        if not labels: raise ValueError(f'Cannot infer category from {path.relative_to(root)}; use category folders')
+        category = labels[0]
+        try:
+            if path.stat().st_size > 100 * 1024**2: raise ValueError('image exceeds 100 MiB')
+            with Image.open(path) as img:
+                if getattr(img, 'n_frames', 1) > 1: img.seek(0)
+                image = ImageOps.exif_transpose(img).convert('RGB')
+                if image.width * image.height > 40_000_000: raise ValueError('image pixel limit')
+                digest = hashlib.sha256(str(image.size).encode() + image.tobytes()).hexdigest()
+        except Exception as exc:
+            rejected.append({'path':str(path.relative_to(root)), 'reason':str(exc)[:200]}); continue
+        if digest in hashes:
+            previous = hashes[digest]
+            if previous['category'] != category: raise ValueError('Identical decoded image occurs under conflicting category labels')
+            duplicates.append(str(path.relative_to(root))); continue
+        row = {'path': str(path), 'relativePath': str(path.relative_to(root)), 'category':category, 'sha256':digest}
+        hashes[digest] = row; rows.append(row)
+    counts = Counter(r['category'] for r in rows)
+    if len(counts) < 2: raise ValueError('At least two image categories are required')
+    if min(counts.values()) < 10: raise ValueError(f'Each category needs at least 10 unique decodable images; found {dict(counts)}')
+    return rows, {'originalCounts':dict(counts), 'existingSplits':splits, 'duplicateCount':len(duplicates),
+                  'rejectedImages': rejected, 'warnings':(['WARNING: Existing splits/folds will be ignored: '+', '.join(splits)] if splits else [])}
+
+
+def partition(rows, seed):
+    rng = random.Random(seed)
+    groups = {c:[r for r in rows if r['category']==c] for c in sorted({r['category'] for r in rows})}
+    minimum = min(map(len, groups.values()))
+    smallest = [c for c, items in groups.items() if len(items) == minimum]
+    train, holdout = [], []
+    for category, items in groups.items():
+        rng.shuffle(items); selected=items[:minimum]
+        n = max(1, math.ceil(minimum * .1))
+        holdout.extend(selected[:n]); train.extend(selected[n:])
+    return train, holdout, {'smallestCategories':smallest, 'smallestCategoryCount':minimum,
+        'balancedImageCount':minimum*len(groups), 'trainCount':len(train), 'holdoutCount':len(holdout),
+        'holdoutFraction':len(holdout)/(len(train)+len(holdout)),
+        'rounding':'10% per class rounded up to a whole image; remainder is training', 'downsamplingApplied':True}
+
+
+def metrics(actual, predicted, categories):
+    from sklearn.metrics import accuracy_score, precision_recall_fscore_support, confusion_matrix
+    labels=list(range(len(categories)))
+    p,r,f,s=precision_recall_fscore_support(actual,predicted,labels=labels,zero_division=0)
+    result={'accuracy':float(accuracy_score(actual,predicted)), 'perClass':[
+        {'category':c,'precision':float(p[i]),'recall':float(r[i]),'f1':float(f[i]),'support':int(s[i])} for i,c in enumerate(categories)],
+        'confusionMatrix':confusion_matrix(actual,predicted,labels=labels).tolist()}
+    for average in ('macro','weighted','micro'):
+        pp,rr,ff,_=precision_recall_fscore_support(actual,predicted,labels=labels,average=average,zero_division=0)
+        result[average]={'precision':float(pp),'recall':float(rr),'f1':float(ff)}
+    result.update(precision=result['macro']['precision'],recall=result['macro']['recall'],f1=result['macro']['f1'])
+    return result
+
+
+def validate_config(config):
+    rates=config.get('learningRates',[.0001,.001,.01]); epochs=config.get('epochs',3); seed=config.get('seed',42)
+    if not isinstance(rates,list) or not 1<=len(rates)<=5 or any(isinstance(r,bool) or not isinstance(r,(int,float)) or not math.isfinite(r) or not 0<r<=1 for r in rates): raise ValueError('Provide 1–5 learning rates in (0, 1]')
+    if isinstance(epochs,bool) or not isinstance(epochs,int) or not 1<=epochs<=20: raise ValueError('epochs must be 1–20')
+    if isinstance(seed,bool) or not isinstance(seed,int) or not 0<=seed<2**32: raise ValueError('seed must be a nonnegative 32-bit integer')
+    return {'learningRates':list(dict.fromkeys(rates)), 'epochs':epochs,'seed':seed}
+
+
+def run_experiment(root: Path, output: Path, config: dict, event=None, model_factory=None):
+    import numpy as np
+    import torch
+    from torch.utils.data import Dataset,DataLoader
+    from torchvision import models, transforms
+    from PIL import Image, ImageOps
+    from sklearn.model_selection import StratifiedKFold
+    config=validate_config(config); output.mkdir(parents=True,exist_ok=True)
+    def emit(kind, **data):
+        entry={'timestamp':time.time(),'event':kind,**data}
+        with (output/'events.jsonl').open('a') as stream: stream.write(json.dumps(entry,allow_nan=False)+'\n')
+        if event: event(entry)
+    seed=config['seed']; random.seed(seed); np.random.seed(seed); torch.manual_seed(seed)
+    torch.set_num_threads(max(1,min(4,os.cpu_count() or 1)))
+    torch.use_deterministic_algorithms(True)
+    rows,inspection=inspect_dataset(root)
+    for warning in inspection['warnings']: emit('warning',message=warning)
+    train,holdout,balance=partition(rows,seed)
+    emit('dataset_inspected',**inspection); emit('downsampled',message='Dataset balanced by downsampling to smallest category',**balance)
+    categories=sorted({r['category'] for r in rows}); lookup={c:i for i,c in enumerate(categories)}
+    # Same fixed ImageNet normalization throughout; no fitted preprocessing on holdout.
+    transform=transforms.Compose([transforms.Resize(256),transforms.CenterCrop(224),transforms.ToTensor(),transforms.Normalize([.485,.456,.406],[.229,.224,.225])])
+    class Images(Dataset):
+        def __init__(self, data): self.data=data
+        def __len__(self): return len(self.data)
+        def __getitem__(self,index):
+            row=self.data[index]
+            with Image.open(row['path']) as image: x=transform(ImageOps.exif_transpose(image).convert('RGB'))
+            return x,lookup[row['category']]
+    def factory():
+        if model_factory: return model_factory(len(categories))
+        model=models.resnet152(weights=models.ResNet152_Weights.IMAGENET1K_V2)
+        model.fc=torch.nn.Linear(model.fc.in_features,len(categories))
+        return model
+    def fit(data,rate,tag):
+        torch.manual_seed(seed); model=factory().cpu(); optimizer=torch.optim.Adam(model.parameters(),lr=rate)
+        loader=DataLoader(Images(data),batch_size=min(4,len(data)),shuffle=True,generator=torch.Generator().manual_seed(seed),num_workers=0)
+        for epoch in range(config['epochs']):
+            model.train(); loss_sum=0
+            # Freeze batchnorm running statistics for tiny batches, not model parameters.
+            for module in model.modules():
+                if isinstance(module,torch.nn.modules.batchnorm._BatchNorm): module.eval()
+            for x,y in loader:
+                optimizer.zero_grad(); loss=torch.nn.functional.cross_entropy(model(x),y)
+                if not torch.isfinite(loss): raise ValueError('Non-finite training loss')
+                loss.backward(); optimizer.step(); loss_sum+=float(loss.detach())*len(y)
+            emit('epoch',phase=tag,learningRate=rate,epoch=epoch+1,loss=loss_sum/len(data))
+        return model
+    def evaluate(model,data):
+        model.eval(); actual=[]; predicted=[]
+        with torch.no_grad():
+            for x,y in DataLoader(Images(data),batch_size=4,num_workers=0):
+                predicted.extend(model(x).argmax(1).tolist());actual.extend(y.tolist())
+        return metrics(actual,predicted,categories)
+    manifest={'seed':seed,'train':[dict(r,path=r['relativePath']) for r in train], 'holdout':[dict(r,path=r['relativePath']) for r in holdout]}
+    (output/'manifest.json').write_text(json.dumps(manifest,indent=2))
+    folds=list(StratifiedKFold(5,shuffle=True,random_state=seed).split(train,[lookup[r['category']] for r in train]))
+    trials=[]
+    for rate in config['learningRates']:
+        scores=[]
+        for fold,(fit_ids,val_ids) in enumerate(folds,1):
+            model=fit([train[i] for i in fit_ids],rate,f'fold-{fold}')
+            score=evaluate(model,[train[i] for i in val_ids]); scores.append(score)
+            emit('fold_metrics',learningRate=rate,fold=fold,metrics=score)
+            del model
+        trial={'learningRate':rate,'folds':scores,'meanAccuracy':float(np.mean([s['accuracy'] for s in scores])), 'stdAccuracy':float(np.std([s['accuracy'] for s in scores]))}
+        trials.append(trial);emit('trial_completed',**trial)
+    best=max(trials,key=lambda x:(x['meanAccuracy'],-x['learningRate']))
+    emit('model_selected',learningRate=best['learningRate'],meanCVAccuracy=best['meanAccuracy'],selection='Highest mean five-fold validation accuracy; ties prefer lower learning rate')
+    final=fit(train,best['learningRate'],'refit-all-training')
+    score=evaluate(final,holdout)
+    torch.save({'state_dict':final.state_dict(),'categories':categories,'learningRate':best['learningRate'],'config':config,'architecture':'resnet152','weights':'IMAGENET1K_V2'},output/'model.pt')
+    result={'architecture':'resnet152','pretrainedWeights':'IMAGENET1K_V2','config':config,'inspection':inspection,'balance':balance,'trials':trials,'selectedLearningRate':best['learningRate'],'selectionMetric':'meanCVAccuracy','holdoutMetrics':score,'categories':categories,'caveats':['Small holdouts give uncertain accuracy estimates.','Exact decoded-image duplicates removed before splitting; near duplicates and related subjects may still leak.','Existing folds ignored as requested; original group/subject boundaries are not preserved.']}
+    (output/'results.json').write_text(json.dumps(result,indent=2,allow_nan=False)); emit('holdout_metrics',metrics=score)
+    return result

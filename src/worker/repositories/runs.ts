@@ -1,0 +1,4 @@
+import type {Env} from '../types';
+export async function findRun(env:Env,id:string,owner?:string){return env.DB.prepare(`SELECT * FROM feasibility_runs WHERE id=?${owner?' AND owner=?':''}`).bind(...(owner?[id,owner]:[id])).first<Record<string,any>>();}
+export async function updateRun(env:Env,id:string,status:string,error:string|null=null,result:unknown=null){await env.DB.prepare('UPDATE feasibility_runs SET status=?,error=?,result=COALESCE(?,result),updated_at=? WHERE id=?').bind(status,error,result?JSON.stringify(result):null,new Date().toISOString(),id).run();}
+export async function logEvent(env:Env,id:string,seq:number,payload:unknown){await env.ARTIFACTS.put(`runs/${id}/events/${String(seq).padStart(8,'0')}.json`,JSON.stringify(payload));await env.DB.prepare('INSERT OR IGNORE INTO feasibility_events(run_id,sequence,payload) VALUES(?,?,?)').bind(id,seq,JSON.stringify(payload)).run();}

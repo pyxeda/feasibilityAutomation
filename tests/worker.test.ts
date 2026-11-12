@@ -1,0 +1,52 @@
+import {beforeAll,describe,it,expect,vi} from 'vitest';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync,readdirSync} from 'node:fs';
+import {generateKeyPair,exportJWK,SignJWT} from 'jose';
+import type {Env} from '../src/worker/types';
+const keys=vi.hoisted(()=>({jwks:{keys:[] as object[]}}));
+vi.mock('jose',async importOriginal=>{const actual=await importOriginal<typeof import('jose')>();return {...actual,createRemoteJWKSet:()=>actual.createLocalJWKSet(keys.jwks as never)};});
+vi.mock('../src/worker/services/trainer',()=>({Trainer:class{}}));
+import worker from '../src/worker/index';
+import {authenticate} from '../src/worker/adapters/cloudflareAccess';
+let privateKey:CryptoKey;
+beforeAll(async()=>{const key=await generateKeyPair('RS256');privateKey=key.privateKey;keys.jwks.keys=[{...await exportJWK(key.publicKey),kid:'test',alg:'RS256',use:'sig'}];});
+const config={learningRates:[.001,.0001],epochs:1,seed:42,maxRunSeconds:60};
+function fixture(){
+ const sqlite=new DatabaseSync(':memory:');for(const p of readdirSync('migrations').filter(x=>x.endsWith('.sql')).sort())sqlite.exec(readFileSync('migrations/'+p,'utf8'));
+ const DB={prepare(query:string){const stmt=sqlite.prepare(query);let params:unknown[]=[];return {bind(...p:unknown[]){params=p;return this;},async run(){const r=stmt.run(...params as never[]);return {success:true,results:[],meta:{changes:Number(r.changes)}};},async first(){return stmt.get(...params as never[])??null;},async all(){return {success:true,results:stmt.all(...params as never[])};},async raw(){stmt.setReturnArrays(true);return stmt.all(...params as never[]);}};},async batch(statements:{all:()=>Promise<unknown>}[]){return Promise.all(statements.map(s=>s.all()));}};
+ const objects=new Map<string,Uint8Array>();
+ const ARTIFACTS={put:vi.fn(async(key:string,body:unknown)=>{const bytes=new Uint8Array(await new Response(body as BodyInit).arrayBuffer());objects.set(key,bytes);return {}; }),head:vi.fn(async(key:string)=>objects.has(key)?{size:objects.get(key)!.length}:null),get:vi.fn(async(key:string)=>{const bytes=objects.get(key);return bytes?{body:new Response(bytes as BodyInit).body,size:bytes.length,text:async()=>new TextDecoder().decode(bytes)}:null;}),delete:vi.fn(async(key:string)=>{objects.delete(key);})};
+ const JOBS={send:vi.fn(async()=>{})};
+ const env={DB,ARTIFACTS,JOBS,ENVIRONMENT:'local',ALLOW_DEV_AUTH:'true',APP_URL:'http://localhost',CF_ACCESS_TEAM_DOMAIN:'schovia.cloudflareaccess.com',CF_ACCESS_AUD:'test-audience',WORKSPACE_ID:'test',TRAINING_ENABLED:'true',APP_RELEASE_VERSION:'test',ASSETS:{fetch:async()=>new Response('app')}} as unknown as Env;
+ const request=(path:string,options:RequestInit={},email='owner@example.com')=>worker.fetch(new Request('http://localhost'+path,{...options,headers:{'X-Dev-Auth-Email':email,...options.headers}}),env);
+ const create=async(email='owner@example.com')=>{const r=await request('/api/feasibility/runs',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:'Test',config})},email);expect(r.status).toBe(201);return (await r.json() as {id:string}).id;};
+ return {env,request,create,objects,JOBS,ARTIFACTS,sqlite};
+}
+async function token(overrides:{aud?:string;iss?:string;exp?:number;email?:string}={}){return new SignJWT({email:overrides.email??'Staff@Example.com',name:'Staff'}).setProtectedHeader({alg:'RS256',kid:'test'}).setSubject('staff-id').setIssuer(overrides.iss??'https://schovia.cloudflareaccess.com').setAudience(overrides.aud??'test-audience').setExpirationTime(overrides.exp??Math.floor(Date.now()/1000)+3600).sign(privateKey);}
+describe('Access authentication',()=>{
+ it('does not permit production dev-auth even on localhost',async()=>{const {env}=fixture();env.ENVIRONMENT='production';await expect(authenticate(new Request('http://localhost/api/me',{headers:{'X-Dev-Auth-Email':'owner@example.com'}}),env)).rejects.toMatchObject({status:401});});
+ it('does not permit local dev-auth on an external hostname',async()=>{const {env}=fixture();await expect(authenticate(new Request('https://feasibility.schovia.work/api/me',{headers:{'X-Dev-Auth-Email':'owner@example.com'}}),env)).rejects.toMatchObject({status:401});});
+ it('cryptographically verifies signature, audience, issuer, expiry and identity',async()=>{const {env}=fixture();env.ENVIRONMENT='production';const req=(value:string)=>new Request('https://feasibility.schovia.work/api/me',{headers:{'Cf-Access-Jwt-Assertion':value}});expect(await authenticate(req(await token()),env)).toMatchObject({email:'staff@example.com',subject:'staff-id'});for(const value of [await token({aud:'wrong'}),await token({iss:'https://attacker.example'}),await token({exp:1}),await token({email:'invalid'}),'not-a-jwt'])await expect(authenticate(req(value),env)).rejects.toMatchObject({status:401});const valid=await token();await expect(authenticate(req(valid.slice(0,-10)+'AAAAAAAAAA'),env)).rejects.toMatchObject({status:401});});
+ it('rejects foreign origins for authenticated mutations',async()=>{const {request}=fixture();expect((await request('/api/feasibility/runs',{method:'POST',headers:{Origin:'https://attacker.example','Content-Type':'application/json'},body:JSON.stringify({name:'Test',config})})).status).toBe(403);});
+});
+describe('feasibility API isolation and lifecycle',()=>{
+ it('creates and lists only owner runs; denies details/events/artifacts/start/upload for another user',async()=>{const f=fixture(),id=await f.create();await f.create('other@example.com');const list=await f.request('/api/feasibility/runs');expect(await list.json()).toHaveLength(1);for(const [suffix,method] of [['','GET'],['/events','GET'],['/artifacts/results.json','GET'],['/start','POST'],['/dataset','PUT']]){const res=await f.request('/api/feasibility/runs/'+id+suffix,{method},'other@example.com');expect(res.status,suffix).toBe(404);}expect(f.JOBS.send).not.toHaveBeenCalled();expect(f.ARTIFACTS.put).not.toHaveBeenCalled();});
+ it('uploads dataset and enqueues once; repeat starts cannot duplicate jobs or overwrite locked dataset',async()=>{const f=fixture(),id=await f.create();expect((await f.request(`/api/feasibility/runs/${id}/start`,{method:'POST'})).status).toBe(400);expect((await f.request(`/api/feasibility/runs/${id}/dataset`,{method:'PUT',headers:{'Content-Length':'4','Content-Type':'application/zip'},body:'PKxx'})).status).toBe(200);const starts=await Promise.all([f.request(`/api/feasibility/runs/${id}/start`,{method:'POST'}),f.request(`/api/feasibility/runs/${id}/start`,{method:'POST'})]);expect(starts.map(r=>r.status).sort()).toEqual([202,409]);expect(f.JOBS.send).toHaveBeenCalledTimes(1);expect((await f.request(`/api/feasibility/runs/${id}/dataset`,{method:'PUT',headers:{'Content-Length':'4'},body:'PKxx'})).status).toBe(409);});
+ it('handles R2 upload and queue failures without silently starting training',async()=>{const f=fixture(),id=await f.create();f.ARTIFACTS.put.mockRejectedValueOnce(new Error('storage unavailable'));expect((await f.request(`/api/feasibility/runs/${id}/dataset`,{method:'PUT',headers:{'Content-Length':'4'},body:'PKxx'})).status).toBe(500);expect(f.JOBS.send).not.toHaveBeenCalled();f.objects.set(`runs/${id}/dataset.zip`,new TextEncoder().encode('PKxx'));f.JOBS.send.mockRejectedValueOnce(new Error('queue unavailable'));expect((await f.request(`/api/feasibility/runs/${id}/start`,{method:'POST'})).status).toBe(503);expect(f.sqlite.prepare('SELECT status FROM feasibility_runs WHERE id=?').get(id)).toMatchObject({status:'uploading'});expect((await f.request(`/api/feasibility/runs/${id}/start`,{method:'POST'})).status).toBe(202);});
+ it('rejects invalid config and missing or oversized upload length',async()=>{const f=fixture();for(const invalid of [{...config,epochs:0},{...config,learningRates:[]},{...config,learningRates:[2]},{...config,maxRunSeconds:14401}])expect((await f.request('/api/feasibility/runs',{method:'POST',body:JSON.stringify({name:'Test',config:invalid})})).status).toBe(400);const id=await f.create();for(const headers of [{},{'Content-Length':String(101*1024*1024)}] as Record<string,string>[])expect((await f.request(`/api/feasibility/runs/${id}/dataset`,{method:'PUT',headers,body:'PKxx'})).status).toBe(413);});
+ it('will not dispatch when training is disabled',async()=>{const f=fixture(),id=await f.create();f.env.TRAINING_ENABLED='false';expect((await f.request(`/api/feasibility/runs/${id}/start`,{method:'POST'})).status).toBe(503);expect(f.JOBS.send).not.toHaveBeenCalled();});
+});
+describe('feasibility boundary regression cases',()=>{
+ it('rejects negative upload length before storage',async()=>{const f=fixture(),id=await f.create();const response=await f.request(`/api/feasibility/runs/${id}/dataset`,{method:'PUT',headers:{'Content-Length':'-1'},body:'PKxx'});expect(response.status).toBe(413);expect(f.ARTIFACTS.put).not.toHaveBeenCalled();});
+ it('rejects malformed create JSON as a client error',async()=>{const f=fixture();expect((await f.request('/api/feasibility/runs',{method:'POST',headers:{'Content-Type':'application/json'},body:'{'})).status).toBe(400);});
+ it('rejects invalid event cursors',async()=>{const f=fixture(),id=await f.create();for(const after of ['abc','Infinity','1.5'])expect((await f.request(`/api/feasibility/runs/${id}/events?after=${after}`)).status).toBe(400);});
+});
+it('blocks replacement uploads and start while dataset bytes are still streaming',async()=>{
+ const f=fixture(),id=await f.create();f.objects.set(`runs/${id}/dataset.zip`,new TextEncoder().encode('old'));
+ let release!:()=>void;const pending=new Promise<void>(resolve=>{release=resolve;});let entered!:()=>void;const entering=new Promise<void>(resolve=>{entered=resolve;});
+ f.ARTIFACTS.put.mockImplementationOnce(async()=>{entered();await pending;return {};});
+ const uploading=f.request(`/api/feasibility/runs/${id}/dataset`,{method:'PUT',headers:{'Content-Length':'4'},body:'PKxx'});await entering;
+ expect((await f.request(`/api/feasibility/runs/${id}/start`,{method:'POST'})).status).toBe(409);
+ expect((await f.request(`/api/feasibility/runs/${id}/dataset`,{method:'PUT',headers:{'Content-Length':'4'},body:'PKyy'})).status).toBe(409);
+ release();expect((await uploading).status).toBe(200);expect((await f.request(`/api/feasibility/runs/${id}/start`,{method:'POST'})).status).toBe(202);
+});

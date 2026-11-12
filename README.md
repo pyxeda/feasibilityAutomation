@@ -1,0 +1,58 @@
+# Feasibility Automation
+
+Schovia internal app: a complete metadata-only dataset discovery/catalog port plus reproducible image classification feasibility experiments.
+
+Production: https://feasibility.schovia.work (Cloudflare Access / Google). Private GitHub project: https://github.com/pyxeda/feasibilityAutomation.
+
+## Architecture
+
+React/Vite SPA + Hono API + queue consumer in one Worker. Cloudflare Access JWTs are verified on every application request; the minimal /health endpoint is liveness only. Existing Schovia wildcard Access audience is reused, not broadened. D1 stores catalog, run metadata and log indexes. R2 privately stores uploaded datasets, chronological event objects, full logs, split manifests, metric results, and model artifacts. Training runs belong to their authenticated creator; dataset catalog/discovery is shared among authorized staff, matching the original app.
+
+A single named Durable Object orchestrates one Cloudflare CPU Container (standard-4: 4 vCPU, 12 GiB). No public container endpoint, third-party compute or runtime Internet access. The container receives dataset bytes internally, with pretrained weights baked in the image. Up to four hours per run is enforced by both the container subprocess watchdog and Durable Object alarm. Idle/stopped jobs are destroyed. Further jobs wait in the durable queue. Max compute at full active CPU is about $0.401/hour or $1.61 for four hours before allowances, excluding Workers/DO, R2/D1/Queues and network fees. This is a bounded runtime, not a global account billing cap. There is no GPU; larger datasets may time out.
+
+Two deliberate deviations: the existing isolated Drizzle catalog repository is preserved to retain tested source behavior (new run repositories use plain SQL); Python/PyTorch runs in Containers because Workers cannot train ResNet152. See source provenance and training/README.md.
+
+## Workflows
+
+**Dataset discovery** retains metadata discovery/refresh, durable frontier/cursors/leases/retries, domains, date evidence, count ranges, grouping/exclusions, usage states, bounded research-use evidence, CSV/JSON export and logs. It does not download datasets or bypass source permissions. New catalog starts empty; existing source database is not copied.
+
+**Image feasibility** accepts a local directory or ZIP. The relative directory path is preserved; a web server cannot access arbitrary paths on your computer. CLI supports a true local path. V1 upload limit 100 MiB; extracted archive limit 1 GiB. At least two class directories, ten unique readable images each. Existing train/test/folds are detected, warned and ignored. All images are merged; exact decoded-image duplicates removed, conflicting labels rejected. Each class is downsampled to smallest class, then stratified 90/10 train/holdout. Five-fold CV evaluates each learning rate with independent pretrained ResNet152 models. Highest mean CV accuracy selects the rate, a fresh model is fit on the 90%, then holdout is evaluated exactly once. Logs include all fold and final metrics, counts, warnings and selection evidence. See training/README.md for limitations.
+
+## Development
+
+Node 24 LTS recommended; Python3.11. Docker/Colima required for container builds.
+
+```
+npm ci
+npm run validate
+python3 -m venv training/.venv
+training/.venv/bin/pip install -r training/requirements.txt
+training/.venv/bin/python -m unittest discover -s training/tests -v
+npm run cf:migrate:local
+npm run dev:worker
+npm run dev
+```
+
+Development bypass only works with ENVIRONMENT=local, ALLOW_DEV_AUTH=true and loopback host. Production rejects it. Local app at http://127.0.0.1:5186.
+
+## Deployment
+
+```
+npm run validate
+npm run cf:migrate:remote
+npm run cf:deploy
+```
+
+Never commit credentials, change existing Access policy, or enable workers.dev/preview bypass. Deployment is authorized for this project; new credentials or broader GitHub app access still require approval. Cloudflare Workers Builds should connect private pyxeda/feasibilityAutomation main, root /, build `npm run validate`, deploy `npm run cf:deploy`, Node24. No GitHub Actions. Configuration is not proof that the integration is connected; inspect live build status. Container builds need Docker in the build environment.
+
+## Operations and verification
+
+Structured request logs include request ID, method, status and latency, not uploaded data or tokens. R2 events persist incrementally, independent of transient process logs. Poll failures retry and end at runtime cap; unexpected container exit marks failure, never success. Failed runs retain whatever events were persisted. If export fails, the job is not marked completed. Current event UI retrieves first 500 entries; full log artifact retains all events.
+
+Authenticated POST /api/ops/tests runs safe Access/D1/R2 probes, retains history, emits production_test_failed on errors. GET /api/ops/tests returns history. It does not run costly training or external crawls. Comprehensive live training and browser QA are separate release checks. External alert destinations must be configured explicitly; logs alone do not establish notifications.
+
+Target availability 99.9% for control-plane operations; training is best effort within budget. Use Cloudflare Workers Observability and request IDs; D1 Time Travel per account policy; R2 retention currently indefinite until an authorized deletion policy is established. Do not upload unnecessary private data. No automatic deletion or external notifications are enabled.
+
+Rollback: `wrangler rollback <previous-version-id>` after verifying schema compatibility. Schema migrations are additive. Queue failures: inspect feasibility_runs errors and logs; run a new experiment after fixing cause, never silently retry paid training. Long-running queue waits use delayed delivery; inspect Cloudflare queue backlog. Recovery requires original R2 dataset and run config; completed runs are immutable from the UI.
+
+Interrupted uploads can remain in receiving state. Create a fresh run; do not unlock an upload while its write may still be active.
