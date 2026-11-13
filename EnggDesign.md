@@ -1,6 +1,6 @@
 # Feasibility Automation — engineering
 
-One Cloudflare Worker hosts React/Vite assets, Hono API, Queue consumer and Cron handler. D1 stores configuration/workflow state; private R2 stores snapshots/artifacts. Three named Durable Objects each control one Python/PyTorch Container; idle slots start only when work is queued. See [API contracts](docs/workspace-api.md) and [trainer details](training/README.md).
+One Cloudflare Worker hosts React/Vite assets, Hono API, Queue consumer and Cron handler. D1 stores configuration/workflow state; private R2 stores snapshots/artifacts. Three analysis and two download Durable Objects each control one Python/PyTorch Container; idle slots start only when work is queued. See [API contracts](docs/workspace-api.md) and [trainer details](training/README.md).
 
 ## Data and execution
 
@@ -26,3 +26,5 @@ URL imports persist `execution_mode=dedicated`; dispatch selects a separate DO p
 Project ideas use a deterministic versioned generator from dataset name/subject. Migration 0016 stores one immutable suggestion set per Good analysis run. Completion writes it; bounded reconciliation backfills/repairs omissions, including archived Good records. Run-key uniqueness prevents duplicates; ideas do not change feasibility or consume trainer slots.
 
 Recovery uses existing idempotent operations and dedicated per-run trainer DOs outside the shared pool. Overrides persist in run input, flow to automatic analysis and snapshot provenance/local runner, and never change saved defaults. Recovery permits 100 GiB cumulative transfer, 500,000 source files, 100,000 selected images and 4 GiB extracted/snapshot data; disk/pixel/path/network safeguards remain. A separate recovery image alias preserves active base-image jobs.
+
+Dispatch partitions pending work by job kind: stable `singleton`, `pool-2`, `pool-3` names admit analysis; `download-1`, `download-2` admit fetches. Existing occupancy is honored regardless of kind during rollout. Reconciliation rotates two batches per pass, including waiting/error batches, to prevent discovery starvation. Candidate metadata retains reported bytes; skips are audited and do not reserve a source. `/api/pipeline` aggregates all active operations and inventory, returning at most 25 progress rows with logged fold/event information. No ETA is inferred from sparse events.

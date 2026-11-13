@@ -3,7 +3,8 @@ import {controls} from '../../shared/workspace';
 import {backfillProjectIdeas} from '../repositories/project-ideas';
 import {WorkspaceRepository,type Row,timestamp} from '../repositories/workspace';
 import {batchConfig,urlImport,ruleConfig,sourceConfig,interestConfig,parseJSON,type BatchConfig,type RuleConfig,type Controls} from '../../shared/workspace';
-import {sourceSpec} from '../../shared/projects';
+import {sourceSpec,fetchLimits} from '../../shared/projects';
+import {trainingSlots,downloadSlots} from '../../shared/pipeline';
 import type {Env} from '../types';
 import {AppError} from '../lib/errors';
 import {discoverProjects} from './project-discovery';
@@ -43,11 +44,11 @@ export class WorkspaceService {
  // Keep the original slot name so an in-flight singleton job survives rollout.
  for(const run of await this.repo.abandonedClaims())await updateRun(this.env,run.id,'failed','Trainer startup was interrupted. Retry manually.');
  const dedicated=await this.repo.all("SELECT id FROM feasibility_runs WHERE status='queued' AND execution_mode='dedicated' AND trainer_slot IS NULL ORDER BY created_at,id LIMIT 10");
- const poolTasks=['singleton','pool-2','pool-3'].map(async name=>{
+ const poolTasks=[...trainingSlots.map(name=>({name,kind:'analysis' as const})),...downloadSlots.map(name=>({name,kind:'fetch' as const}))].map(async ({name,kind})=>{
  const stub=this.env.TRAINER.get(this.env.TRAINER.idFromName(name));
  try{const response=await stub.fetch('https://trainer/status');if(!response.ok){await response.body?.cancel();return;}if((await response.json() as {busy:boolean}).busy)return;}catch{return;}
  for(let attempt=0;attempt<3;attempt++){
- const pending=await this.repo.pending();if(!pending)return;
+ const pending=await this.repo.pending(kind);if(!pending)return;
  try{const response=await stub.fetch('https://trainer/start',{method:'POST',body:JSON.stringify({runId:pending.id})});await response.body?.cancel();if(response.ok)return;if(response.status===409)continue;throw new Error('Trainer dispatch failed');}
  catch{const run=await this.repo.dispatchFailed(pending.id);if(run?.status==='queued'&&run.dispatch_attempts>=5)await updateRun(this.env,pending.id,'failed','Could not dispatch the job after five attempts. Retry manually.');return;}
  }
@@ -86,10 +87,16 @@ export class WorkspaceService {
  if(!candidates.length&&!exhausted){
  if(work.source.kind==='search'){
  if(batch.searches>=30)return null;
- try{const found=await discoverProjects(work.source.provider,work.term,50,cursor??undefined);candidates=found.candidates.map(c=>({name:c.name,source:{provider:c.provider,repository:c.repository}}));cursor=found.nextCursor;exhausted=!cursor;}
+ try{const found=await discoverProjects(work.source.provider,work.term,50,cursor??undefined);candidates=found.candidates.map(c=>({name:c.name,bytes:c.bytes,source:{provider:c.provider,repository:c.repository}}));cursor=found.nextCursor;exhausted=!cursor;}
  catch(error){exhausted=false;await this.repo.activity(batch.id,'system','source_search_failed',{source:work.source.name,error:error instanceof Error?error.message:'Search failed'},'failed');}
  batch.searches++;
  }else{candidates=[{name:work.source.name,source:work.source.source}];exhausted=true;}
+ }
+ // Prefer smaller known archives within each source page; unknown sizes still get a turn.
+ candidates.sort((a,b)=>(a.bytes??Number.MAX_SAFE_INTEGER)-(b.bytes??Number.MAX_SAFE_INTEGER));
+ const limit=fetchLimits.parse({...work.interest.defaults?.fetchLimits,...parseJSON<BatchConfig>(batch.config).overrides?.fetchLimits}).maxDownloadBytes;
+ while(candidates.length&&typeof candidates[0].bytes==='number'&&candidates[0].bytes>limit){
+ const skipped=candidates.shift()!;await this.repo.activity(batch.id,'system','candidate_skipped',{name:skipped.name,source:skipped.source,reportedBytes:skipped.bytes,maxDownloadBytes:limit,reason:'Provider-reported size exceeds download budget. Import the URL with an override to try it explicitly.'},'completed');
  }
  const candidate=candidates.shift()??null;await this.repo.saveCursor(work.cursorKey,cursor,exhausted,candidates);return candidate;
  }
@@ -126,7 +133,13 @@ export class WorkspaceService {
  async migrateUploads(){for(const run of await this.repo.unlinked()){const object=await this.env.ARTIFACTS.head(`runs/${run.id}/dataset.zip`);if(!object){await this.repo.activity(run.id,'system','upload_incomplete',{runId:run.id,name:run.name},'failed','incomplete-'+run.id);continue;}await this.shareUpload(run.id);}}
 
  async migrateSnapshots(){for(const p of await this.repo.missingSnapshots()){const runId=p.dataset_key.split('/')[1];const run=await findRun(this.env,runId),obj=await this.env.ARTIFACTS.head(p.dataset_key);if(run&&obj)await this.repo.snapshot(p,run,obj,parseJSON(run.result));}}
- async reconcile(){try{await this.locked('orchestration',async()=>{await this.repo.syncItems();await this.followups();await this.migrateUploads();await this.migrateSnapshots();await backfillProjectIdeas(this.env);await this.dispatchPendingExecutions();for(const b of (await this.repo.runningBatches()).slice(0,1))await this.stepBatch(b);});}finally{await this.dispatch();}}
+ async reconcile(){try{await this.locked('orchestration',async()=>{await this.repo.syncItems();await this.followups();await this.migrateUploads();await this.migrateSnapshots();await backfillProjectIdeas(this.env);await this.dispatchPendingExecutions();
+ // Rotate even when a batch is waiting on its current downloads. Limit remote searches
+ // to two per pass to bound discovery time within the orchestration lease.
+ for(const b of (await this.repo.runningBatches()).slice(0,2)){
+ await this.repo.advanceBatch(b.id,b.cursor,b.searches);
+ try{await this.stepBatch(b);}catch(error){await this.repo.activity(b.id,'system','batch_step_delayed',{error:error instanceof Error?error.message:'Batch processing unavailable'},'failed');}
+ }});}finally{await this.dispatch();}}
  async scheduled(now=new Date()){
  try{await this.reconcile();}catch(error){console.error(JSON.stringify({event:'workspace_reconcile_failed',message:error instanceof Error?error.message:'Unknown'}));}
  for(const raw of await this.repo.settings('rule')){const {id,...fields}=raw;const rule=ruleConfig.parse(fields);if(rule.enabled&&(!rule.startsOn||localClock(now,rule.timezone).date>=rule.startsOn)&&localClock(now,rule.timezone).time>=rule.time){try{await this.executeRule(id as string,'automation:'+id,now);}catch(error){await this.repo.activity(id as string,'system','automation_failed',{error:error instanceof Error?error.message:'Unknown'},'failed');}}}

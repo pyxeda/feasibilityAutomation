@@ -6,6 +6,7 @@ import type {listQuery,Controls} from '../../shared/workspace';
 import {parseJSON} from '../../shared/workspace';
 import {fetchLimits} from '../../shared/projects';
 import {runConfig} from '../../shared/contracts';
+import {trainingSlots,downloadSlots} from '../../shared/pipeline';
 export type Row=Record<string,any>;
 export const timestamp=()=>new Date().toISOString();
 export class WorkspaceRepository {
@@ -41,7 +42,7 @@ export class WorkspaceRepository {
  const rows=await this.all(`SELECT r.*,p.name AS dataset_name,p.subject_area,p.source_provider,p.current_run_id,p.stage,p.archived_at FROM feasibility_runs r JOIN dataset_projects p ON p.id=r.project_id WHERE ${where} ORDER BY r.created_at DESC,r.id LIMIT 25 OFFSET ?`,(page-1)*25);
  return {items:rows.map(r=>({...r,reason:importFailureReason(r.error),retryAvailable:r.current_run_id===r.id&&r.stage==='failed'&&!r.archived_at})),total:(await this.first(`SELECT COUNT(*) n FROM feasibility_runs r JOIN dataset_projects p ON p.id=r.project_id WHERE ${where}`))?.n??0,pageSize:25};
  }
- async pending(){return this.first("SELECT id FROM feasibility_runs WHERE status='queued' AND execution_mode='pool' AND trainer_slot IS NULL ORDER BY created_at,id LIMIT 1");}
+ async pending(kind?:'fetch'|'analysis'){return this.first("SELECT id FROM feasibility_runs WHERE status='queued' AND execution_mode='pool' AND trainer_slot IS NULL"+(kind?" AND job_kind=?":"")+" ORDER BY created_at,id LIMIT 1",...(kind?[kind]:[]));}
  async abandonedClaims(){return this.all("SELECT id FROM feasibility_runs WHERE status='queued' AND trainer_slot IS NOT NULL AND trainer_claimed_at<?",new Date(Date.now()-10*60*1000).toISOString());}
  async dispatchFailed(id:string){await this.run('UPDATE feasibility_runs SET dispatch_attempts=dispatch_attempts+1 WHERE id=? AND status=\'queued\'',id);return this.first('SELECT * FROM feasibility_runs WHERE id=?',id);}
  async enqueue(p:Row,kind:'fetch'|'analysis',actor:string,id:string,controls:Controls={},parent:string|null=null,mode:'pool'|'dedicated'='pool'){
@@ -65,6 +66,19 @@ export class WorkspaceRepository {
  async seedRegistry(key:string,id:string){await this.run('INSERT OR IGNORE INTO source_registry(source_key,project_id) VALUES(?,?)',key,id);}
  async sourceProjects(){return this.all('SELECT id,source_spec FROM dataset_projects ORDER BY created_at,id');}
  async activityPage(after:number,project?:string,status?:string){const clauses=['a.id<?'],args:unknown[]=[after||Number.MAX_SAFE_INTEGER];if(project){clauses.push('a.project_id=?');args.push(project);}if(status){clauses.push('a.status=?');args.push(status);}return this.all('SELECT a.*,p.name AS dataset_name FROM workspace_activity a LEFT JOIN dataset_projects p ON p.id=a.project_id WHERE '+clauses.join(' AND ')+' ORDER BY a.id DESC LIMIT 50',...args);}
+ async pipeline(){
+ const inventory=await this.first(`SELECT COUNT(*) AS total,
+ COALESCE(SUM(feasibility='good' AND dataset_key IS NOT NULL),0) AS good,
+ COALESCE(SUM(feasibility='good' AND stage='completed' AND assigned_to IS NULL AND dataset_key IS NOT NULL),0) AS usable,
+ COALESCE(SUM(feasibility='poor'),0) AS poor FROM dataset_projects WHERE archived_at IS NULL`);
+ const counts=await this.all("SELECT job_kind,status,execution_mode,COUNT(*) AS count FROM feasibility_runs WHERE status IN ('queued','running') GROUP BY job_kind,status,execution_mode");
+ const jobs=await this.all(`SELECT r.id,r.project_id,r.name,r.status,r.job_kind,r.execution_mode,r.trainer_slot,r.trainer_claimed_at,r.created_at,r.config,p.archived_at,
+ (SELECT payload FROM feasibility_events e WHERE e.run_id=r.id ORDER BY sequence DESC LIMIT 1) AS latest_event,
+ (SELECT COUNT(*) FROM feasibility_events e WHERE e.run_id=r.id AND json_extract(e.payload,'$.event')='fold_metrics') AS completedFolds
+ FROM feasibility_runs r LEFT JOIN dataset_projects p ON p.id=r.project_id WHERE r.status IN ('queued','running') ORDER BY CASE r.status WHEN 'running' THEN 0 ELSE 1 END,r.created_at,r.id LIMIT 25`);
+ const failures=await this.all("SELECT job_kind,error,COUNT(*) AS count FROM feasibility_runs WHERE status='failed' AND COALESCE(finished_at,updated_at)>=? GROUP BY job_kind,error ORDER BY count DESC LIMIT 10",new Date(Date.now()-86400000).toISOString());
+ return {inventory,counts,capacity:{analysis:trainingSlots.length,fetch:downloadSlots.length},jobs:jobs.map(({config,latest_event,...r})=>({...r,totalFolds:5*new Set(parseJSON<Row>(config).learningRates??[.001,.0001]).size,latestEvent:parseJSON(latest_event,null)})),failures,asOf:timestamp()};
+ }
  async overview(archived=false){return this.all('SELECT subject_area,stage,feasibility,source_provider,substr(fetched_at,1,10) AS fetched_date,COUNT(*) AS count FROM dataset_projects'+(archived?'':' WHERE archived_at IS NULL')+' GROUP BY subject_area,stage,feasibility,source_provider,substr(fetched_at,1,10) ORDER BY subject_area,fetched_date DESC');}
  async activitySummary(period:'day'|'month',from:string,to:string,subject:string){
  const conditions=["r.status IN ('completed','failed')"],args:unknown[]=[];

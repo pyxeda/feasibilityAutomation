@@ -237,3 +237,84 @@ describe('dedicated failed import recovery',()=>{
   expect(await (await f.request('/failed-imports')).json()).toMatchObject({total:27,pageSize:25});expect((await (await f.request('/failed-imports?page=2')).json() as any).items).toHaveLength(2);expect((await f.request('/failed-imports?page=0')).status).toBe(400);
  });
 });
+
+describe('throughput review regressions',()=>{
+ it('keeps two downloads moving alongside three analyses under concurrent dispatch and service restart',async()=>{
+  const f=fixture();for(const kind of ['analysis','fetch'] as const)for(let i=0;i<4;i++){await f.project(kind+i);await f.service.queue(kind+i,kind,'alice@example.com',kind+'-job'+i);}
+  const active=new Map<string,string>(),starts=new Map<string,number>();
+  f.env.TRAINER={idFromName:(name:string)=>name,get:(slot:string)=>({fetch:async(url:string,init?:RequestInit)=>{
+   if(url.endsWith('/status'))return Response.json({busy:active.has(slot)});
+   if(active.has(slot))return new Response(null,{status:409});const {runId}=JSON.parse(init!.body as string);
+   if(!await claimRun(f.env,runId,slot))return new Response(null,{status:409});
+   active.set(slot,runId);starts.set(runId,(starts.get(runId)??0)+1);await updateRun(f.env,runId,'running');return new Response(null,{status:200});
+  }})} as any;
+  await Promise.all([f.service.dispatch(),new WorkspaceService(f.env).dispatch()]);
+  expect([...active.keys()].sort()).toEqual(['download-1','download-2','pool-2','pool-3','singleton']);
+  for(const [slot,id] of active)expect(id.startsWith(slot.startsWith('download')?'fetch-':'analysis-')).toBe(true);
+  expect([...starts.values()]).toEqual([1,1,1,1,1]);
+  const finished=active.get('download-1')!;await updateRun(f.env,finished,'failed','Invalid labels');active.delete('download-1');
+  await new WorkspaceService(f.env).dispatch();expect(active.size).toBe(5);expect(active.get('download-1')).not.toBe(finished);
+  expect(f.sqlite.prepare("SELECT SUM(dispatch_attempts) n FROM feasibility_runs WHERE status='queued'").get()!.n).toBe(0);
+ });
+ it('leaves a pre-rollout fetch on the legacy singleton while new download capacity starts',async()=>{
+  const f=fixture();await f.project('legacy-fetch');await f.service.queue('legacy-fetch','fetch','alice@example.com','old-fetch');await claimRun(f.env,'old-fetch','singleton');await updateRun(f.env,'old-fetch','running');
+  await f.project('new-fetch');await f.service.queue('new-fetch','fetch','alice@example.com','new-fetch-run');const starts:string[]=[];
+  f.env.TRAINER={idFromName:(name:string)=>name,get:(slot:string)=>({fetch:async(url:string,init?:RequestInit)=>{
+   if(url.endsWith('/status'))return Response.json({busy:slot==='singleton'});
+   const {runId}=JSON.parse(init!.body as string);if(!await claimRun(f.env,runId,slot))return new Response(null,{status:409});starts.push(slot);return new Response(null,{status:200});
+  }})} as any;
+  await f.service.dispatch();expect(starts).toHaveLength(1);expect(starts[0]).toMatch(/^download-/);
+  expect(f.sqlite.prepare("SELECT status,trainer_slot FROM feasibility_runs WHERE id='old-fetch'").get()).toMatchObject({status:'running',trainer_slot:'singleton'});
+ });
+ it('rotates waiting batches and isolates a broken batch from later discovery',async()=>{
+  const f=fixture();await f.interest();
+  vi.stubGlobal('fetch',vi.fn(async()=>Response.json([{id:'owner/a'},{id:'owner/b'},{id:'owner/c'}])));
+  try{
+   for(const id of ['first','second','third'])await f.service.createBatch({interestIds:['plants'],maxDatasets:1,maxAttempts:2},'alice@example.com',id);
+   await f.service.reconcile();expect((await f.service.repo.batchItems('first')).length+(await f.service.repo.batchItems('second')).length).toBe(2);
+   // First two batches are waiting for their downloads; a later batch must still discover.
+   await f.service.repo.run("UPDATE fetch_batches SET updated_at='2000-01-01' WHERE id='third'");
+   await f.service.reconcile();expect(await f.service.repo.batchItems('third')).toHaveLength(1);
+   await f.service.createBatch({interestIds:['plants']},'alice@example.com','broken');await f.service.createBatch({interestIds:['plants']},'alice@example.com','later');
+   await f.service.repo.run("UPDATE fetch_batches SET config='{}',updated_at='1999-01-01' WHERE id='broken'");await f.service.repo.run("UPDATE fetch_batches SET updated_at='2000-01-01' WHERE id='later'");
+   await f.service.reconcile();expect((await f.service.repo.activityPage(0)).some(r=>r.entity_id==='broken'&&r.action==='batch_step_delayed')).toBe(true);
+   expect((await f.service.repo.batch('later'))!.reason).toBe('Selected sources exhausted');
+  }finally{vi.unstubAllGlobals();}
+ });
+ it('uses provider sizes to avoid doomed downloads without spending attempts, dropping unknown sizes or reserving skipped sources',async()=>{
+  const f=fixture();await f.service.save('interest','sized',{name:'Sized',terms:['images'],sourceIds:['kaggle'],defaults:{fetchLimits:{maxDownloadBytes:2048}}},'alice@example.com');
+  vi.stubGlobal('fetch',vi.fn(async()=>Response.json([{ref:'owner/large',title:'Large',totalBytes:9999},{ref:'owner/small',title:'Small',totalBytes:1024},{ref:'owner/unknown',title:'Unknown'}])));
+  try{
+   await f.service.createBatch({interestIds:['sized'],maxDatasets:2,maxAttempts:2},'alice@example.com','sized-batch');
+   await f.service.reconcile();let items=await f.service.repo.batchItems('sized-batch');expect(items[0].name).toBe('Small');
+   await f.service.reconcile();items=await f.service.repo.batchItems('sized-batch');expect(items.map(r=>r.name)).toEqual(['Small','Unknown']);
+   const skipped=(await f.service.repo.activityPage(0)).find(r=>r.action==='candidate_skipped');expect(JSON.parse(skipped!.details)).toMatchObject({reportedBytes:9999,maxDownloadBytes:2048});
+   expect(await f.service.repo.registry(JSON.stringify(['kaggle','owner/large','main','']))).toBeNull();
+   const explicit=await f.request('/dataset-imports','POST',{url:'https://www.kaggle.com/datasets/owner/large',controls:{fetchLimits:{maxDownloadBytes:20000}}});expect(explicit.status).toBe(202);
+  }finally{vi.unstubAllGlobals();}
+ });
+ it('finishes discovery when only over-budget entries remain and applies per-batch overrides before filtering',async()=>{
+  const f=fixture();await f.service.save('source','sized-source',{name:'Sized source',kind:'search',provider:'kaggle'},'alice@example.com');await f.service.save('interest','sizes',{name:'Sizes',terms:['images'],sourceIds:['sized-source'],defaults:{fetchLimits:{maxDownloadBytes:2048}}},'alice@example.com');
+  const fetch=vi.fn(async(url:URL)=>Response.json(new URL(url).searchParams.get('page')==='1'?[{ref:'owner/big',totalBytes:4096}]:[]));vi.stubGlobal('fetch',fetch);
+  try{
+   await f.service.createBatch({interestIds:['sizes']},'alice@example.com','oversized');await f.service.reconcile();await f.service.reconcile();
+   expect(await f.service.repo.batchItems('oversized')).toHaveLength(0);expect((await f.service.repo.batch('oversized'))!.reason).toBe('Selected sources exhausted');
+   await f.service.repo.run('DELETE FROM discovery_cursors');await f.service.createBatch({interestIds:['sizes'],overrides:{fetchLimits:{maxDownloadBytes:8192}}},'alice@example.com','override');await f.service.reconcile();expect(await f.service.repo.batchItems('override')).toHaveLength(1);
+  }finally{vi.unstubAllGlobals();}
+ });
+ it('reports full pipeline totals separately from bounded progress rows and retains archived active work',async()=>{
+  const f=fixture();for(let i=0;i<28;i++){await f.project('progress'+i);await f.service.queue('progress'+i,'analysis','alice@example.com','progress-run'+i);}
+  await f.service.repo.archive('progress0','alice@example.com',true);await claimRun(f.env,'progress-run0','singleton');await updateRun(f.env,'progress-run0','running');
+  for(let i=1;i<=3;i++)await f.service.repo.run('INSERT INTO feasibility_events(run_id,sequence,payload) VALUES(?,?,?)','progress-run0',i,JSON.stringify({event:'fold_metrics',fold:i,timestamp:100+i}));
+  await f.project('good');await f.service.repo.run("UPDATE dataset_projects SET feasibility='good',stage='completed' WHERE id='good'");
+  await f.project('archived-good');await f.service.repo.run("UPDATE dataset_projects SET feasibility='good',stage='completed',archived_at='2026-01-01' WHERE id='archived-good'");
+  const result=await (await f.request('/pipeline')).json() as any;
+  expect(result.inventory).toMatchObject({good:1,usable:1});expect(result.capacity).toEqual({analysis:3,fetch:2});expect(result.jobs).toHaveLength(25);
+  expect(result.counts.reduce((n:number,r:any)=>n+r.count,0)).toBe(28);expect(result.jobs[0]).toMatchObject({id:'progress-run0',completedFolds:3,totalFolds:10,latestEvent:{timestamp:103},archived_at:expect.any(String)});
+ });
+});
+it('reports validation folds for unique learning rates, matching Python normalization',async()=>{
+ const f=fixture();await f.project('duplicates');await f.service.queue('duplicates','analysis','alice@example.com','duplicates-run',{analysisConfig:{epochs:1,learningRates:[.001,.001],seed:42,maxRunSeconds:60}});
+ const data=await f.service.repo.pipeline();expect(data.jobs[0].totalFolds).toBe(5);
+ expect((await f.request('/datasets/duplicates/analyze','POST',{analysisConfig:{epochs:21}})).status).toBe(400);
+});

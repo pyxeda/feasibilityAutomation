@@ -104,3 +104,16 @@ it('denies anonymous access to failed-import history and retry operations',async
  for(const [path,method] of [['/api/failed-imports','GET'],['/api/failed-imports/run/retry','POST']])expect((await worker.fetch(new Request('https://feasibility.schovia.work'+path,{method}),f.env)).status).toBe(401);
  expect(f.JOBS.send).not.toHaveBeenCalled();
 });
+
+it('protects pipeline progress with the same verified Access identities as dataset operations',async()=>{
+ const {env}=fixture();env.ENVIRONMENT='production';env.CF_ACCESS_API_AUD='api-audience';env.CF_ACCESS_SERVICE_IDS='known.access';
+ const req=(jwt?:string)=>new Request('https://feasibility.schovia.work/api/pipeline',{headers:jwt?{'Cf-Access-Jwt-Assertion':jwt}:{}});
+ expect((await worker.fetch(req(),env)).status).toBe(401);
+ expect((await worker.fetch(req(await token({aud:'wrong-audience'})),env)).status).toBe(401);
+ const service=await new SignJWT({common_name:'known.access'}).setProtectedHeader({alg:'RS256',kid:'test'}).setIssuer('https://schovia.cloudflareaccess.com').setAudience('api-audience').setExpirationTime('1h').sign(privateKey);
+ const response=await worker.fetch(req(service),env);expect(response.status).toBe(200);expect(await response.json()).toMatchObject({capacity:{fetch:2,analysis:3},jobs:[]});
+});
+it('rejects epochs unsupported by the Python trainer before creating an upload run',async()=>{
+ const f=fixture();const response=await f.request('/api/feasibility/runs',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:'Invalid epochs',config:{...config,epochs:21}})});
+ expect(response.status).toBe(400);expect(f.sqlite.prepare('SELECT COUNT(*) n FROM feasibility_runs').get()!.n).toBe(0);
+});

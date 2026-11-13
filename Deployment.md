@@ -35,10 +35,12 @@ In Postman, enter the pair under **Headers** on a request to `https://feasibilit
 
 Pause affected daily rules, inspect Activity/run logs, and retry failed work explicitly. Busy queued work requires no retry. Roll back the Worker with `npx wrangler rollback <version-id>` only after checking schema compatibility; never reverse populated migrations blindly. R2 snapshots/history remain intact. Rotate the API credential before expiry; update its exact allowlisted client ID and verify API-only scope.
 
-Pool/reporting release: apply additive migrations 0014/0015 before deploying the Worker. Keep the original singleton DO name as the first pool slot to preserve active work. No trainer image change is needed. The pool has three CPU slots; dedicated URL imports allocate additional per-run trainers. Verify distinct run claims, daily/monthly summaries and one bounded dedicated import after rollout.
+Pool/reporting release: apply additive migrations 0014/0015 before deploying the Worker. Keep the original singleton DO name as the first pool slot to preserve active work. No trainer image change is needed. The pool has three analysis and two download CPU slots; dedicated URL imports allocate additional per-run trainers. Verify distinct run claims, daily/monthly summaries and one bounded dedicated import after rollout.
 
 Work on `main` and push after `npm run validate:release` passes, as authorized by Amit. The release gate includes all JavaScript/catalog checks, populated migrations, build and Python tests. It uses `training/.venv` when present; set `FEASIBILITY_PYTHON` for another environment. Active-job preservation and bounded live checks remain required for runtime changes.
 
 Project ideas: apply additive migration 0016 before deploying the Worker. Minute reconciliation backfills up to 25 current Good analyses per tick without retraining or interrupting active jobs. Verify Details and `dataset_project_ideas` coverage before declaring backfill complete.
 
 Failed-import recovery requires the separately tested `images.recovery` digest before exposing retries. Keep `images.base` unchanged during rollout. Verify one dedicated retry and automatic analysis, local-runner limits and stale-attempt conflicts; archive smoke datasets afterwards. If direct deploy returns Cloudflare 10013, version upload can stage a release, but production promotion must also succeed before declaring it live.
+
+Throughput rollout: no migration or image replacement. Keep all existing trainer names/digests; new download slots are allocated only when needed. Verify existing running IDs survive and queued fetches start independently, then confirm durable snapshot → analysis handoff. Maximum pooled compute increases from three to five concurrent containers.

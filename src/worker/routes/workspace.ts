@@ -37,6 +37,7 @@ workspace.get('/activity/summary',async c=>{
  if(q.from&&q.to&&q.from>q.to)return fail('Date range is reversed',400);
  return c.json({period:q.period,timezone:'UTC',items:await new WorkspaceService(c.env).repo.activitySummary(q.period,q.from??'',q.to??'',q.subject)});
 });
+workspace.get('/pipeline',async c=>c.json(await new WorkspaceService(c.env).repo.pipeline()));
 workspace.get('/overview',async c=>c.json({groups:await new WorkspaceService(c.env).repo.overview(c.req.query('archived')==='all')}));
 workspace.post('/automation/preview',async c=>{const service=new WorkspaceService(c.env),rule=ruleConfig.parse(await c.req.json());return c.json({...await service.preview(rule),nextRun:nextRun(rule)});});
 workspace.get('/automation/executions',async c=>c.json({items:await new WorkspaceService(c.env).repo.executions()}));
