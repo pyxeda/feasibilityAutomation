@@ -1,6 +1,6 @@
 import io,json,sys,tempfile,unittest,zipfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from PIL import Image
 import pyarrow as pa
@@ -18,9 +18,20 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(validate_fetch(request())['maxRunSeconds'],60)
         for source in [{'provider':'other','repository':'o/d'},{'provider':'kaggle','repository':'../local'},{'provider':'huggingface','repository':'o/d','revision':'../main'}]:
             with self.assertRaises(ValueError):validate_fetch({**request(),'source':source})
-        for key,value in [('maxDownloadBytes',2*1024**3),('maxImages',10001),('maxSeconds',14401)]:
+        for key,value in [('maxDownloadBytes',21*1024**3),('maxImages',10001),('maxSeconds',14401)]:
             p=request();p['limits'][key]=value
             with self.assertRaises(ValueError):validate_fetch(p)
+    def test_new_fetch_defaults(self):
+        p=validate_fetch({'runId':'test','pullMode':True,'source':{'provider':'kaggle','repository':'owner/data'}})
+        self.assertEqual(p['limits'],{'maxDownloadBytes':20*1024**3,'maxImages':10000,'maxSeconds':1800})
+    def test_large_transfer_budget_and_disk_guard(self):
+        response=MagicMock();response.headers={'Content-Length':str(2*1024**3)};response.read.side_effect=[b'123',b''];response.__enter__.return_value=response
+        fetch=Downloader({'maxDownloadBytes':20*1024**3,'maxSeconds':1800})
+        fetch.opener=MagicMock();fetch.opener.open.return_value=response
+        with tempfile.TemporaryDirectory() as root,patch('fetcher.shutil.disk_usage',return_value=MagicMock(free=30*1024**3)):
+            self.assertEqual(fetch.download('https://www.kaggle.com/data',Path(root)/'data'),3)
+        with tempfile.TemporaryDirectory() as root,patch('fetcher.shutil.disk_usage',return_value=MagicMock(free=1024**3)):
+            with self.assertRaisesRegex(ValueError,'Insufficient container disk'):fetch.download('https://www.kaggle.com/data',Path(root)/'data')
     def test_host_allowlist(self):
         for url in ['http://huggingface.co/a','https://127.0.0.1/a','https://huggingface.co.evil.test/a','https://user:pass@huggingface.co/a','https://localhost/a','https://storage.googleapis.com:444/a']:
             with self.assertRaises(ValueError):validate_url(url)

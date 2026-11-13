@@ -6,7 +6,7 @@ import {defaults,discoveryForm,catalogForm,formPayload,sourceFromURL,projectForm
 describe('dataset project controls',()=>{
  it('configures provider discovery without downloading or carrying a catalog identity',()=>{
   const candidate={name:'Plant images',provider:'kaggle' as const,repository:'team/plants',url:'https://www.kaggle.com/datasets/team/plants',description:'Images',license:'CC0',bytes:100};
-  expect(discoveryForm(candidate,'  agriculture  ')).toMatchObject({name:'Plant images',subjectArea:'agriculture',provider:'kaggle',repository:'team/plants',maxMiB:'100'});
+  expect(discoveryForm(candidate,'  agriculture  ')).toMatchObject({name:'Plant images',subjectArea:'agriculture',provider:'kaggle',repository:'team/plants',maxMiB:'20480'});
   expect(discoveryForm(candidate,'').subjectArea).toBe('General');
   expect(discoveryForm(candidate,'x'.repeat(200)).subjectArea).toHaveLength(80);
   expect(discoveryForm(candidate,'agriculture').catalogDatasetId).toBeUndefined();
@@ -22,8 +22,8 @@ describe('dataset project controls',()=>{
  });
  it('validates override guardrails and sends the server contract',()=>{
   const form={...defaults,name:'Cells',repository:'team/cells',maxMiB:'1024',analysisMinutes:'240',fetchMinutes:'2',qualityPercent:'75',catalogDatasetId:'catalog1'};
-  expect(formPayload(form)).toMatchObject({catalogDatasetId:'catalog1',fetchLimits:{maxDownloadBytes:1073741824,maxSeconds:120,maxImages:2000},analysisConfig:{maxRunSeconds:14400,epochs:3,seed:42},qualityThreshold:.75});
-  for(const change of [{maxMiB:'1025'},{maxImages:'10001'},{analysisMinutes:'241'},{fetchMinutes:'0'},{rates:'0.001,'},{epochs:'1.5'},{repository:'../cells'},{repository:'https://huggingface.co/datasets/a/b'},{name:''},{qualityPercent:'101'}])expect(()=>formPayload({...form,...change})).toThrow();
+  expect(formPayload(form)).toMatchObject({catalogDatasetId:'catalog1',fetchLimits:{maxDownloadBytes:1073741824,maxSeconds:120,maxImages:10000},analysisConfig:{maxRunSeconds:14400,epochs:3,seed:42},qualityThreshold:.75});
+  for(const change of [{maxMiB:'20481'},{maxImages:'10001'},{analysisMinutes:'241'},{fetchMinutes:'0'},{rates:'0.001,'},{epochs:'1.5'},{repository:'../cells'},{repository:'https://huggingface.co/datasets/a/b'},{name:''},{qualityPercent:'101'}])expect(()=>formPayload({...form,...change})).toThrow();
  });
  it('round trips existing project controls without resetting saved limits',()=>{
   const form=projectForm({name:'Existing',subject_area:'Food',source_spec:JSON.stringify({provider:'huggingface',repository:'team/images',revision:'abc',imageColumn:'photo'}),fetch_limits:JSON.stringify({maxDownloadBytes:209715200,maxImages:500,maxSeconds:600}),analysis_config:JSON.stringify({epochs:4,learningRates:[.01],maxRunSeconds:3600}),quality_threshold:.9});
@@ -38,6 +38,6 @@ describe('dataset project controls',()=>{
  it('renders labelled limits, source review and explicit evaluation semantics',()=>{
   const html=renderToStaticMarkup(createElement(ProjectForm,{initial:{...defaults,name:'Images',repository:'team/images'},onSave:async()=>{},onCancel:()=>{}}));
   for(const label of ['Subject area / area of interest','Download limit (MiB)','Analysis time limit (minutes)','Good threshold: holdout accuracy (%)','Review source dataset and license','four hours','100 MiB'])expect(html).toContain(label);
-  expect(html).toContain('https://huggingface.co/datasets/team/images');expect(html).toContain('max="1024"');
+  expect(html).toContain('https://huggingface.co/datasets/team/images');expect(html).toContain('max="20480"');
  });
 });

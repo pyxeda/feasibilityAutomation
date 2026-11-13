@@ -18,7 +18,7 @@ Dataset details expose provenance, settings, results, artifacts and run history.
 
 - Search connectors: public Kaggle and Hugging Face. Saved repositories and public HTTPS ZIPs identify specific datasets; arbitrary sites are not searchable connectors.
 - Fetch defaults: 10 validated successes / 30 attempts; maxima 50 / 150, plus 30 metadata searches per batch. Failed downloads consume attempts and can be replaced. Analysis failure does not undo a successful download.
-- Per-dataset defaults: 100 MiB, 2,000 images, 15-minute fetch, 80% accuracy threshold. Ceilings: 1 GiB, 10,000 images, four hours per job; browser uploads remain 100 MiB. One CPU trainer, no GPU.
+- Per-dataset defaults: 20 GiB download budget, 10,000 images, 30-minute fetch, 80% accuracy threshold. Ceilings: 20 GiB network budget, 1 GiB extracted/normalized snapshot, 10,000 images, four hours per job; browser uploads remain 100 MiB. One CPU trainer, no GPU.
 - Download, analysis, Good/Poor/Unknown, assignee and archive state are separate. Failed analysis is Unknown and requires manual retry; earlier runs remain available.
 - Daily defaults: disabled, 08:00 America/Los_Angeles, outstanding target 10, download cap 5, attempt budget 15, total analysis cap 10. New downloads reserve analysis slots; remaining capacity processes existing unprocessed datasets oldest first. Run now uses the same daily allowance.
 - Local runner uses the same Python engine; dataset download is separate and local results are not uploaded.

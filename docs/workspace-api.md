@@ -64,7 +64,7 @@ Successful downloads count separately from analysis outcomes. Batch work uses sn
 
 Every minute a small scheduled handler reconciles pending work and evaluates due rules. Each rule executes at most once per local calendar date. Missed days are not replayed; a missing spring-forward clock minute executes at the next eligible tick, and fall-back repeats do not duplicate the date. Disabled rules do not run automatically. Run now consumes the same daily execution.
 
-Count outstanding non-archived, non-failed first analyses plus download reservations. Reserve automatic-analysis slots for new downloads before selecting existing unprocessed datasets oldest first. A failed analysis requires manual retry. Queue processing remains single-concurrency CPU. Per-operation limits remain 1 GiB / 10,000 images / four hours; these are runtime bounds, not an account billing cap.
+Count outstanding non-archived, non-failed first analyses plus download reservations. Reserve automatic-analysis slots for new downloads before selecting existing unprocessed datasets oldest first. A failed analysis requires manual retry. Queue processing remains single-concurrency CPU. Per-operation ceilings are 20 GiB network bytes / 1 GiB extracted or normalized snapshot / 10,000 images / four hours; these are runtime bounds, not an account billing cap.
 
 ## Machine authentication setup
 
@@ -90,3 +90,5 @@ An authenticated machine receives JSON from the API, receives `403` from `/api/m
 Apply migration 0012 before deploying the Worker. It reconstructs the provider constraint and dependent tables while preserving rows and IDs; a populated SQLite foreign-key migration test covers the operation. Record a D1 Time Travel bookmark before migration. Rollback to the previous Worker remains schema-compatible, but pause rules before rollback. Existing image snapshots and run artifacts remain at their original R2 keys.
 
 Publish the trainer image containing `public_zip.py`, then pin its immutable digest in Wrangler. Do not activate ZIP sources on a Worker using the old image. New rules are paused. Verify a bounded live download-to-analysis chain and download artifacts before enabling daily rules.
+
+Fetch defaults are 20 GiB cumulative network bytes, 10,000 images and 30 minutes. Saved per-dataset overrides and already accepted jobs retain their recorded controls. A single archive must fit available container disk alongside its extraction; the 20 GiB network budget is not a storage guarantee.

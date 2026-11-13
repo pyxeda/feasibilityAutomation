@@ -8,6 +8,7 @@ from PIL import Image, ImageOps
 from engine import IMAGE_EXTENSIONS, MAX_EXTRACTED_BYTES, safe_extract, inspect_dataset, SPLIT
 
 HARD_BYTES=1024**3
+MAX_DOWNLOAD_BYTES=20*1024**3
 REPOSITORY=re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}/[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$')
 REVISION=re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$')
 ALLOWED_HOSTS={'huggingface.co','hf.co','us.aws.cdn.hf.co','eu.aws.cdn.hf.co','cdn-lfs.huggingface.co','cdn-lfs-us-1.huggingface.co','cdn-lfs-eu-1.huggingface.co','cas-bridge.xethub.hf.co','cas-server.xethub.hf.co','transfer.xethub.hf.co','www.kaggle.com','kaggle.com','storage.googleapis.com'}
@@ -36,7 +37,7 @@ def validate_fetch(payload):
         value=source.get(key)
         if value is not None and (not isinstance(value,str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,100}',value)): raise ValueError(f'Invalid {key}')
     limits=payload.get('limits',{})
-    for key,default,low,high in [('maxDownloadBytes',100*1024**2,1024,HARD_BYTES),('maxImages',2000,20,10000),('maxSeconds',3600,60,14400)]:
+    for key,default,low,high in [('maxDownloadBytes',MAX_DOWNLOAD_BYTES,1024,MAX_DOWNLOAD_BYTES),('maxImages',10000,20,10000),('maxSeconds',1800,60,14400)]:
         value=limits.get(key,default)
         if isinstance(value,bool) or not isinstance(value,int) or not low<=value<=high: raise ValueError(f'{key} must be {low}–{high}')
         limits[key]=value
@@ -53,11 +54,13 @@ class Downloader:
         try:
             with self.opener.open(request,timeout=60) as response, Path(path).open('wb') as dest:
                 length=response.headers.get('Content-Length')
-                if length and int(length)>min(max_file or HARD_BYTES,self.limits['maxDownloadBytes']-self.total): raise ValueError('Download byte budget exceeded; increase configured limit or choose a smaller dataset')
+                if length and int(length)>min(max_file or MAX_DOWNLOAD_BYTES,self.limits['maxDownloadBytes']-self.total): raise ValueError('Download byte budget exceeded; increase configured limit or choose a smaller dataset')
+                if length and int(length)>max(0,shutil.disk_usage(Path(path).parent).free-512*1024**2): raise ValueError('Insufficient container disk for source archive; choose a smaller source or subset')
                 count=0
                 while chunk:=response.read(1024**2):
                     self.check_time();self.total+=len(chunk);count+=len(chunk)
-                    if self.total>self.limits['maxDownloadBytes'] or count>(max_file or HARD_BYTES): raise ValueError('Download byte budget exceeded; no partial dataset will be reported as complete')
+                    if self.total>self.limits['maxDownloadBytes'] or count>(max_file or MAX_DOWNLOAD_BYTES): raise ValueError('Download byte budget exceeded; no partial dataset will be reported as complete')
+                    if shutil.disk_usage(Path(path).parent).free<len(chunk)+512*1024**2: raise ValueError('Insufficient container disk for source archive; choose a smaller source or subset')
                     dest.write(chunk)
                 return count
         except urllib.error.HTTPError as exc:
