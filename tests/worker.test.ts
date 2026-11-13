@@ -24,6 +24,25 @@ function fixture(){
 }
 async function token(overrides:{aud?:string;iss?:string;exp?:number;email?:string}={}){return new SignJWT({email:overrides.email??'Staff@Example.com',name:'Staff'}).setProtectedHeader({alg:'RS256',kid:'test'}).setSubject('staff-id').setIssuer(overrides.iss??'https://schovia.cloudflareaccess.com').setAudience(overrides.aud??'test-audience').setExpirationTime(overrides.exp??Math.floor(Date.now()/1000)+3600).sign(privateKey);}
 describe('Access authentication',()=>{
+ it('returns browser sign-in to this app only and preserves the selected view',async()=>{
+  const {request}=fixture();
+  const response=await request('/api/auth/complete?view=%23datasets%2Fexample');
+  expect(response.status).toBe(302);expect(response.headers.get('location')).toBe('/?api_signin=complete#datasets/example');
+  for(const view of ['https://attacker.example','//attacker.example','#bad\r\nLocation: evil']){
+   expect((await request('/api/auth/complete?view='+encodeURIComponent(view))).headers.get('location')).toBe('/?api_signin=complete#datasets');
+  }
+ });
+ it('verifies the dedicated API audience and does not register service tokens as users',async()=>{
+  const {env,sqlite}=fixture();env.ENVIRONMENT='production';env.CF_ACCESS_API_AUD='api-audience';env.CF_ACCESS_SERVICE_IDS='known.access';
+  const staffToken=await token({aud:'api-audience'});
+  const req=(path:string,value:string)=>new Request('https://feasibility.schovia.work'+path,{headers:{'Cf-Access-Jwt-Assertion':value}});
+  expect((await worker.fetch(req('/api/auth/complete',staffToken),env)).status).toBe(302);
+  await expect(authenticate(req('/',staffToken),env)).rejects.toMatchObject({status:401});
+  const serviceToken=await new SignJWT({common_name:'known.access'}).setProtectedHeader({alg:'RS256',kid:'test'}).setIssuer('https://schovia.cloudflareaccess.com').setAudience('api-audience').setExpirationTime('1h').sign(privateKey);
+  expect(await authenticate(req('/api/overview',serviceToken),env)).toMatchObject({kind:'service'});
+  for(const path of ['/api/me','/api/auth/complete'])expect((await worker.fetch(req(path,serviceToken),env)).status).toBe(403);
+  expect(sqlite.prepare('SELECT COUNT(*) AS n FROM app_users').get()!.n).toBe(0);
+ });
  it('does not permit production dev-auth even on localhost',async()=>{const {env}=fixture();env.ENVIRONMENT='production';await expect(authenticate(new Request('http://localhost/api/me',{headers:{'X-Dev-Auth-Email':'owner@example.com'}}),env)).rejects.toMatchObject({status:401});});
  it('does not permit local dev-auth on an external hostname',async()=>{const {env}=fixture();await expect(authenticate(new Request('https://feasibility.schovia.work/api/me',{headers:{'X-Dev-Auth-Email':'owner@example.com'}}),env)).rejects.toMatchObject({status:401});});
  it('cryptographically verifies signature, audience, issuer, expiry and identity',async()=>{const {env}=fixture();env.ENVIRONMENT='production';const req=(value:string)=>new Request('https://feasibility.schovia.work/api/me',{headers:{'Cf-Access-Jwt-Assertion':value}});expect(await authenticate(req(await token()),env)).toMatchObject({email:'staff@example.com',subject:'staff-id'});for(const value of [await token({aud:'wrong'}),await token({iss:'https://attacker.example'}),await token({exp:1}),await token({email:'invalid'}),'not-a-jwt'])await expect(authenticate(req(value),env)).rejects.toMatchObject({status:401});const valid=await token();await expect(authenticate(req(valid.slice(0,-10)+'AAAAAAAAAA'),env)).rejects.toMatchObject({status:401});});

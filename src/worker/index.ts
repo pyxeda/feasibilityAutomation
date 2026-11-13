@@ -14,6 +14,14 @@ app.use('*',async(c,next)=>{const id=crypto.randomUUID();c.set('requestId',id);c
 app.onError((e,c)=>{const status=(e instanceof ZodError||e instanceof SyntaxError)?400:('status' in e?Number(e.status):500);console.error(JSON.stringify({event:'request_failed',requestId:c.get('requestId'),type:e.name}));return c.json({error:status===500?'Request failed':e.message,requestId:c.get('requestId')},status as 400);});
 app.get('/health',c=>c.json({ok:true,release:c.env.APP_RELEASE_VERSION}));
 app.use('*',requireAuth);
+// Top-level navigation lets Access establish the path-scoped API session cookie.
+// Only a fragment is accepted, so the sign-in return can never leave this app.
+app.get('/api/auth/complete',c=>{
+ const identity=c.get('identity');if(identity.kind==='service')return c.json({error:'User sign-in required'},403);
+ const view=c.req.query('view')??'#datasets';
+ const fragment=view.startsWith('#')&&view.length<=2048&&!/[\u0000-\u0020\u007f]/.test(view)?view:'#datasets';
+ return c.redirect('/?api_signin=complete'+fragment,302);
+});
 app.get('/api/me',async c=>{const identity=c.get('identity');if(identity.kind==='service')return c.json({error:'User sign-in required'},403);await c.env.DB.prepare('INSERT INTO app_users(email,display_name,last_seen) VALUES(?,?,?) ON CONFLICT(email) DO UPDATE SET display_name=excluded.display_name,last_seen=excluded.last_seen').bind(identity.email,identity.displayName,new Date().toISOString()).run();return c.json(identity);});
 app.get('/api/ops/tests',async c=>c.json((await c.env.DB.prepare('SELECT id,created_at,result FROM production_tests ORDER BY created_at DESC LIMIT 20').all()).results));
 app.post('/api/ops/tests',async c=>{const id=crypto.randomUUID();const checks:Record<string,boolean>={access:!!c.get('identity').subject};const key=`synthetics/${id}`;try{await c.env.DB.prepare('SELECT 1').first();checks.database=true;await c.env.ARTIFACTS.put(key,'synthetic-test');checks.storage=(await (await c.env.ARTIFACTS.get(key))?.text())==='synthetic-test';await c.env.ARTIFACTS.delete(key);}catch{checks.storage=false;}const result={ok:Object.values(checks).every(Boolean),checks,scope:'Access, D1, R2. No training or external crawl is executed.'};await c.env.DB.prepare('INSERT INTO production_tests(id,actor,created_at,result) VALUES(?,?,?,?)').bind(id,c.get('identity').email,new Date().toISOString(),JSON.stringify(result)).run();if(!result.ok)console.error(JSON.stringify({event:'production_test_failed',id,checks}));return c.json({id,...result});});
