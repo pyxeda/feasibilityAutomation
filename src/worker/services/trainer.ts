@@ -76,7 +76,7 @@ export class Trainer extends DurableObject<Env>{
    await this.ctx.storage.put('active',state);if(logs.events.length<100)return;
   }
  }
- async stop(){await this.ctx.container?.destroy();await this.ctx.storage.delete('active');await this.ctx.storage.deleteAlarm();}
+ async stop(){await this.ctx.container?.destroy();await this.ctx.storage.delete('active');await this.ctx.storage.deleteAlarm();try{await this.env.JOBS.send({runId:'workspace-dispatch'});}catch{/* Scheduled reconciliation wakes the durable pending list. */}}
  async alarm(){
   const state=await this.ctx.storage.get<Active>('active');if(!state)return;
   try{

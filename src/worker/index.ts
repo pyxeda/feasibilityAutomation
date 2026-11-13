@@ -2,6 +2,8 @@ import {Hono} from 'hono';
 import {ZodError} from 'zod';
 import {requireAuth} from './middleware/auth';
 import {feasibility} from './routes/feasibility';
+import {workspace} from './routes/workspace';
+import {WorkspaceService} from './services/workspace';
 import {projects} from './routes/projects';
 import {createCatalogRoutes} from './catalog/routes';
 import type {AppBindings,Env} from './types';
@@ -12,13 +14,31 @@ app.use('*',async(c,next)=>{const id=crypto.randomUUID();c.set('requestId',id);c
 app.onError((e,c)=>{const status=(e instanceof ZodError||e instanceof SyntaxError)?400:('status' in e?Number(e.status):500);console.error(JSON.stringify({event:'request_failed',requestId:c.get('requestId'),type:e.name}));return c.json({error:status===500?'Request failed':e.message,requestId:c.get('requestId')},status as 400);});
 app.get('/health',c=>c.json({ok:true,release:c.env.APP_RELEASE_VERSION}));
 app.use('*',requireAuth);
-app.get('/api/me',async c=>{const identity=c.get('identity');await c.env.DB.prepare('INSERT INTO app_users(email,display_name,last_seen) VALUES(?,?,?) ON CONFLICT(email) DO UPDATE SET display_name=excluded.display_name,last_seen=excluded.last_seen').bind(identity.email,identity.displayName,new Date().toISOString()).run();return c.json(identity);});
+// Top-level navigation lets Access establish the path-scoped API session cookie.
+// Only a fragment is accepted, so the sign-in return can never leave this app.
+app.get('/api/auth/complete',c=>{
+ const identity=c.get('identity');if(identity.kind==='service')return c.json({error:'User sign-in required'},403);
+ const view=c.req.query('view')??'#datasets';
+ const fragment=view.startsWith('#')&&view.length<=2048&&!/[\u0000-\u0020\u007f]/.test(view)?view:'#datasets';
+ return c.redirect('/?api_signin=complete'+fragment,302);
+});
+app.get('/api/me',async c=>{const identity=c.get('identity');if(identity.kind==='service')return c.json({error:'User sign-in required'},403);await c.env.DB.prepare('INSERT INTO app_users(email,display_name,last_seen) VALUES(?,?,?) ON CONFLICT(email) DO UPDATE SET display_name=excluded.display_name,last_seen=excluded.last_seen').bind(identity.email,identity.displayName,new Date().toISOString()).run();return c.json(identity);});
 app.get('/api/ops/tests',async c=>c.json((await c.env.DB.prepare('SELECT id,created_at,result FROM production_tests ORDER BY created_at DESC LIMIT 20').all()).results));
 app.post('/api/ops/tests',async c=>{const id=crypto.randomUUID();const checks:Record<string,boolean>={access:!!c.get('identity').subject};const key=`synthetics/${id}`;try{await c.env.DB.prepare('SELECT 1').first();checks.database=true;await c.env.ARTIFACTS.put(key,'synthetic-test');checks.storage=(await (await c.env.ARTIFACTS.get(key))?.text())==='synthetic-test';await c.env.ARTIFACTS.delete(key);}catch{checks.storage=false;}const result={ok:Object.values(checks).every(Boolean),checks,scope:'Access, D1, R2. No training or external crawl is executed.'};await c.env.DB.prepare('INSERT INTO production_tests(id,actor,created_at,result) VALUES(?,?,?,?)').bind(id,c.get('identity').email,new Date().toISOString(),JSON.stringify(result)).run();if(!result.ok)console.error(JSON.stringify({event:'production_test_failed',id,checks}));return c.json({id,...result});});
 app.route('/api/feasibility',feasibility);
 app.route('/api/projects',projects);
+app.route('/api',workspace);
 app.route('/api',createCatalogRoutes());
 // API misses must never be answered by the SPA HTML fallback.
 app.all('/api/*',c=>c.json({error:'API route not found',requestId:c.get('requestId')},404));
 app.get('*',c=>c.env.ASSETS.fetch(c.req.raw));
-export default {fetch:app.fetch,async queue(batch:MessageBatch<{runId:string}>,env:Env){for(const msg of batch.messages){const id=msg.body?.runId;if(typeof id!=='string'){msg.ack();continue;}const r=await findRun(env,id);if(!r||!['queued','running'].includes(r.status)){msg.ack();continue;}try{const stub=env.TRAINER.get(env.TRAINER.idFromName('singleton'));const response=await stub.fetch('https://trainer/start',{method:'POST',body:JSON.stringify({runId:id})});if(response.status===409){if(msg.attempts>=100){await updateRun(env,id,'failed','Job queue wait budget exhausted; no job started. Submit a new run.');msg.ack();}else msg.retry({delaySeconds:240});continue;}if(!response.ok)throw new Error('start_failed');msg.ack();}catch{if(msg.attempts>=5){await updateRun(env,id,'failed','Job dispatch failed after retries');msg.ack();}else msg.retry({delaySeconds:60});}}}};
+export default {
+ fetch:app.fetch,
+ async queue(batch:MessageBatch<{runId:string}>,env:Env){
+  // Messages only wake the durable pending list; a busy trainer never consumes a job's retry budget.
+  const service=new WorkspaceService(env);
+  try{await service.reconcile();for(const message of batch.messages)message.ack();}
+  catch(error){console.error(JSON.stringify({event:'dispatch_reconcile_failed',message:error instanceof Error?error.message:'Unknown'}));for(const message of batch.messages)message.ack();}
+ },
+ async scheduled(event:ScheduledController,env:Env){await new WorkspaceService(env).scheduled(new Date(event.scheduledTime));}
+};

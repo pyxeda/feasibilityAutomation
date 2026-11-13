@@ -21,7 +21,15 @@ export async function authenticate(request: Request, env: Env, verifyToken: Veri
   const token = request.headers.get("Cf-Access-Jwt-Assertion") ?? cookie;
   if (!token) throw new AppError(401, "unauthorized", "Sign in with your Schovia account to continue.");
   try {
-    const payload = await verifyToken(token, env);
+    const apiRequest=new URL(request.url).pathname.startsWith('/api/');
+    const audiences=apiRequest&&env.CF_ACCESS_API_AUD?[env.CF_ACCESS_AUD,env.CF_ACCESS_API_AUD]:[env.CF_ACCESS_AUD];
+    let payload:JWTPayload|undefined;
+    for(const audience of audiences){try{payload=await verifyToken(token,{...env,CF_ACCESS_AUD:audience});break;}catch{}}
+    if(!payload)throw new Error('Invalid Access assertion');
+    if(!payload.email&&typeof payload.common_name==='string'){
+      if(!apiRequest||!(env.CF_ACCESS_SERVICE_IDS??'').split(',').includes(payload.common_name))throw new Error('Service is not authorized');
+      return {kind:'service',email:'service:'+payload.common_name,subject:payload.common_name,displayName:'API service'};
+    }
     const email = z.string().email().parse(payload.email).toLowerCase();
     const subject = z.string().min(1).parse(payload.sub);
     const name = typeof payload.name === "string" ? payload.name : [payload.given_name, payload.family_name].filter((part) => typeof part === "string").join(" ");

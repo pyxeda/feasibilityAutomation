@@ -2,6 +2,7 @@
 from __future__ import annotations
 import hashlib, io, json, math, random, re, shutil, time, urllib.error, urllib.parse, urllib.request, zipfile
 from collections import Counter
+from public_zip import public_url, download_zip
 from pathlib import Path
 from PIL import Image, ImageOps
 from engine import IMAGE_EXTENSIONS, MAX_EXTRACTED_BYTES, safe_extract, inspect_dataset, SPLIT
@@ -27,8 +28,9 @@ def validate_fetch(payload):
     if payload.get('pullMode') is not True: raise ValueError('Public fetching requires internal pull mode')
     if not re.fullmatch(r'[A-Za-z0-9_-]{1,100}',payload.get('runId','')): raise ValueError('Invalid runId')
     source=payload.get('source',{})
-    if source.get('provider') not in ('kaggle','huggingface'): raise ValueError('Unsupported provider')
-    if not REPOSITORY.fullmatch(source.get('repository','')): raise ValueError('Repository must be owner/name')
+    if source.get('provider') not in ('kaggle','huggingface','zip'): raise ValueError('Unsupported provider')
+    if source.get('provider')=='zip':public_url(source.get('repository',''))
+    elif not REPOSITORY.fullmatch(source.get('repository','')): raise ValueError('Repository must be owner/name')
     if not REVISION.fullmatch(source.get('revision','main')): raise ValueError('Invalid revision')
     for key in ('subset','imageColumn','labelColumn'):
         value=source.get(key)
@@ -115,7 +117,10 @@ def normalize_rows(rows,output,limits,provenance,emit):
             if archive.stat().st_size>HARD_BYTES:raise ValueError('Normalized dataset ZIP exceeds 1 GiB')
         z.writestr('_feasibility_source.json',json.dumps(provenance,ensure_ascii=False))
     if archive.stat().st_size>HARD_BYTES:raise ValueError('Normalized dataset ZIP exceeds 1 GiB')
-    return {'kind':'fetch','imageCount':len(selected),'categoryCount':len(groups),'zipBytes':archive.stat().st_size,'provenance':provenance,'warnings':(['Image limit applied; see sampling details'] if sampling else [])+(['Existing source splits/folds will be ignored by training'] if provenance.get('originalSplits') else [])}
+    digest=hashlib.sha256()
+    with archive.open('rb') as stream:
+        for chunk in iter(lambda:stream.read(1024**2),b''):digest.update(chunk)
+    return {'sha256':digest.hexdigest(),'kind':'fetch','imageCount':len(selected),'categoryCount':len(groups),'zipBytes':archive.stat().st_size,'provenance':provenance,'warnings':(['Image limit applied; see sampling details'] if sampling else [])+(['Existing source splits/folds will be ignored by training'] if provenance.get('originalSplits') else [])}
 
 
 def folder_rows(root):
@@ -171,6 +176,11 @@ def fetch_dataset(payload,work,emit):
         version=metadata.get('currentVersionNumber')
         suffix=f'?datasetVersionNumber={version}' if isinstance(version,int) and version>0 else ''
         fetch.download(f'https://www.kaggle.com/api/v1/datasets/download/{repo}{suffix}',downloads/'dataset.zip')
+        safe_extract(downloads/'dataset.zip',raw)
+        rows,splits=folder_rows(raw)
+    elif provider=='zip':
+        provenance['sourceUrl']=repo
+        provenance['resolvedUrl']=download_zip(repo,downloads/'dataset.zip',fetch)
         safe_extract(downloads/'dataset.zip',raw)
         rows,splits=folder_rows(raw)
     else:

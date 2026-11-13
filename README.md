@@ -1,12 +1,19 @@
 # Feasibility Automation
 
-Schovia internal app: a complete metadata-only dataset discovery/catalog port plus reproducible image classification feasibility experiments.
+Schovia internal app: a shared image-dataset workspace with bounded discovery/downloads, automatic feasibility, assignment, activity and daily automation.
 
 Production: https://feasibility.schovia.work (Cloudflare Access / Google). Private GitHub project: https://github.com/pyxeda/feasibilityAutomation.
 
+## Documentation
+
+- [ProductMRD.md](ProductMRD.md) — product workflow, limits and scope.
+- [EnggDesign.md](EnggDesign.md) — runtime, persistence and security boundaries.
+- [Deployment.md](Deployment.md) — release, API keys and recovery.
+- [Troubleshooting.md](Troubleshooting.md) — operational diagnosis.
+
 ## Architecture
 
-React/Vite SPA + Hono API + queue consumer in one Worker. Cloudflare Access JWTs are verified on every application request; the minimal /health endpoint is liveness only. Existing Schovia wildcard Access audience is reused, not broadened. D1 stores catalog, run metadata and log indexes. R2 privately stores uploaded datasets, chronological event objects, full logs, split manifests, metric results, and model artifacts. Standalone upload runs remain private to their creator. Project-linked runs, artifacts and assignments are shared among authenticated app staff; the user requested collaborative project management. Dataset catalog/discovery is also shared. Assignment does not change Access permissions or send external notifications.
+React/Vite SPA + Hono API + queue consumer in one Worker. Cloudflare Access JWTs are verified on every application request; the minimal /health endpoint is liveness only. Existing Schovia wildcard Access audience is reused, not broadened. D1 stores catalog, run metadata and log indexes. R2 privately stores uploaded datasets, chronological event objects, full logs, split manifests, metric results, and model artifacts. Uploaded datasets and their runs are shared among authenticated app staff once stored. Project-linked runs, artifacts and assignments are shared among authenticated app staff; the user requested collaborative project management. Dataset catalog/discovery is also shared. Assignment does not change Access permissions or send external notifications.
 
 A single named Durable Object orchestrates one Cloudflare CPU Container (standard-4: 4 vCPU, 12 GiB). No public container endpoint or third-party compute. Training has no runtime Internet access; fetch-only jobs enable networking for the fixed public-source importer, which enforces official HTTPS host/redirect allowlists and never executes dataset code. The container receives dataset bytes internally, with pretrained weights baked in the image. Up to four hours per run is enforced by both the container subprocess watchdog and Durable Object alarm. Idle/stopped jobs are destroyed. Further jobs wait in the durable queue. Max compute at full active CPU is about $0.401/hour or $1.61 for four hours before allowances, excluding Workers/DO, R2/D1/Queues and network fees. This is a bounded runtime, not a global account billing cap. There is no GPU; larger datasets may time out.
 
@@ -55,15 +62,15 @@ Authenticated POST /api/ops/tests runs safe Access/D1/R2 probes, retains history
 
 Target availability 99.9% for control-plane operations; training is best effort within budget. Use Cloudflare Workers Observability and request IDs; D1 Time Travel per account policy; R2 retention currently indefinite until an authorized deletion policy is established. Do not upload unnecessary private data. No automatic deletion or external notifications are enabled.
 
-Rollback: `wrangler rollback <previous-version-id>` after verifying schema compatibility. Schema migrations are additive. Queue failures: inspect feasibility_runs errors and logs; run a new experiment after fixing cause, never silently retry paid training. Long-running queue waits use delayed delivery; inspect Cloudflare queue backlog. Recovery requires original R2 dataset and run config; completed runs are immutable from the UI.
+Rollback: `wrangler rollback <previous-version-id>` after verifying schema compatibility. Schema migrations are additive. Queue failures: inspect feasibility_runs errors and logs; run a new experiment after fixing cause, never silently retry paid training. Queued jobs remain in D1 while the singleton trainer is busy; Queue messages and the minute Cron tick wake dispatch. Recovery requires original R2 dataset and run config; completed runs are immutable from the UI.
 
 Interrupted uploads can remain in receiving state. Create a fresh run; do not unlock an upload while its write may still be active.
 
-Large metric summaries (>500,000 JSON characters) remain in the full R2 results/log artifacts; D1 holds an artifact reference rather than exceeding its row limit. A queued job waiting through 100 deliveries is marked failed with an explicit queue-wait message instead of remaining indefinitely queued.
+Large metric summaries (>500,000 JSON characters) remain in the full R2 results/log artifacts; D1 holds an artifact reference rather than exceeding its row limit. Waiting behind another job does not consume a retry budget; repeated actual dispatch failures are surfaced for manual retry.
 
-## Shared dataset projects (0.2)
+## Legacy project API (0.2 compatibility)
 
-Use **Dataset projects** to search public Kaggle/Hugging Face metadata by area of interest (up to 50 requested matches, Kaggle first-page limit disclosed), or configure a record from the existing catalog. Create the shared project, review source/license and controls, **Fetch dataset**, then **Start feasibility**. The normalized fetched snapshot feeds ResNet152 directly; manual download/upload is not required. Both operations use the same single-job queue, and each has a visible capped runtime budget. No automatic recurring processing is enabled.
+The legacy project API and metadata catalog remain available. The current UI uses **Datasets** and **Get datasets**; successful downloads automatically queue analysis. The normalized fetched snapshot feeds ResNet152 directly; manual download/upload is not required. Both operations use the same single-job queue, and each has a visible capped runtime budget. No automatic recurring processing is enabled.
 
 Public fetch supports Kaggle image archives and Hugging Face embedded-image/ClassLabel Parquet, raw image folders, or a single ZIP. No credentials, gated/private access, arbitrary image URLs or remote dataset scripts. See training/README.md for formats and restrictions. Provider license metadata is informational, not a rights guarantee.
 
@@ -71,6 +78,14 @@ Defaults are 100 MiB download budget, 2,000 images, 15-minute fetch budget and 8
 
 Lifecycle: discovered → fetch queued/fetching → fetched → analysis queued/analyzing → completed, or failed with explicit reason. Failed analysis can reuse its immutable fetched snapshot. Source changes invalidate the snapshot; configuration changes invalidate prior evaluation. Good/Poor is a transparent configurable holdout-accuracy threshold, NOT statistical certification. Failed/unprocessed results stay Unknown. Assigned is an independent workflow label retaining the underlying quality. Only users who have actually signed in appear in assignment controls. Changes and system transitions are audited.
 
-**Operational control** groups all projects by subject, stage, quality, assignment and dataset-fetched date (UTC). Filtered project lists show at most 500 rows with an explicit truncation notice; operational counts cover the full database. Existing private standalone uploads are not automatically published to the shared queue.
+**Operational control** groups all projects by subject, stage, quality, assignment and dataset-fetched date (UTC). Filtered project lists show at most 500 rows with an explicit truncation notice; operational counts cover the full database. Stored standalone uploads are now shared with their original run history after R2 verification.
 
 Suggested future discovery sources: TensorFlow Datasets/Torchvision benchmarks, Zenodo versioned research records, OpenML and UCI. These are suggestions, not implemented automatic adapters; verify each dataset's labels, license and access requirements.
+
+## Shared workspace (0.3)
+
+**Datasets** is the default page. **Get datasets** requests a successful-download target across saved interests/sources, replaces failed candidates within a separate attempt budget, and automatically queues feasibility after durable storage. **Sources & interests** configures provider searches, repositories and public HTTPS ZIP links. **Activity** records operations and includes full-database operational counts. **Automation** previews and schedules daily replenishment and first analyses; new rules are paused.
+
+Dataset actions include cloud analysis, stable snapshot download, a versioned local runner, assignment/unassignment, and archive/restore. Archive hides a dataset from normal views and future automation; requested work finishes. Existing uploads become shared with their original history and stored timestamps. Original APIs and legacy navigation remain compatible.
+
+See [workspace API and rollout guide](docs/workspace-api.md) for programmatic examples, daily budgets, durable dispatch, migration/recovery, and optional machine-credential configuration. A queued job no longer fails merely because the single trainer is busy. Cloudflare Cron reconciles accepted work and evaluates daily rules. The original four-hour/CPU/byte ceilings still apply.

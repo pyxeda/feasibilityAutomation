@@ -1,0 +1,101 @@
+import {AppError} from '../lib/errors';
+import type {Env} from '../types';
+import type {z} from 'zod';
+import type {listQuery,Controls} from '../../shared/workspace';
+import {parseJSON} from '../../shared/workspace';
+import {fetchLimits} from '../../shared/projects';
+import {runConfig} from '../../shared/contracts';
+export type Row=Record<string,any>;
+export const timestamp=()=>new Date().toISOString();
+export class WorkspaceRepository {
+ constructor(readonly env:Env){}
+ statement(sql:string,...args:unknown[]){return this.env.DB.prepare(sql).bind(...args);}
+ async all(sql:string,...args:unknown[]):Promise<Row[]>{return (await this.statement(sql,...args).all<Row>()).results;}
+ first(sql:string,...args:unknown[]){return this.statement(sql,...args).first<Row>();}
+ run(sql:string,...args:unknown[]){return this.statement(sql,...args).run();}
+ async lock(id:string,token:string){return !!(await this.run('INSERT INTO workspace_locks(id,token,expires_at) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET token=excluded.token,expires_at=excluded.expires_at WHERE workspace_locks.expires_at<?',id,token,Date.now()+60000,Date.now())).meta.changes;}
+ unlock(id:string,token:string){return this.run('DELETE FROM workspace_locks WHERE id=? AND token=?',id,token);}
+ async activity(entity:string,actor:string,action:string,details:unknown,status='completed',key?:string){await this.run('INSERT OR IGNORE INTO workspace_activity(entity_id,actor,action,status,details,created_at,event_key) VALUES(?,?,?,?,?,?,?)',entity,actor,action,status,JSON.stringify(details),timestamp(),key??null);}
+ audit(id:string,actor:string,action:string,details:unknown,key:string=crypto.randomUUID()){return this.statement('INSERT OR IGNORE INTO project_audit(id,project_id,actor,action,details,created_at) VALUES(?,?,?,?,?,?)',key,id,actor,action,JSON.stringify(details),timestamp());}
+ async settings(kind:string):Promise<Row[]>{return (await this.all('SELECT * FROM workspace_settings WHERE kind=? ORDER BY name,id',kind)).map(r=>({...parseJSON<Row>(r.config),id:r.id,name:r.name}));}
+ async setting(id:string,kind:string):Promise<Row|null>{const r=await this.first('SELECT * FROM workspace_settings WHERE id=? AND kind=?',id,kind);return r?{...parseJSON<Row>(r.config),id:r.id,name:r.name}:null;}
+ async saveSetting(id:string,kind:string,config:Row,actor:string){const existing=await this.first('SELECT kind FROM workspace_settings WHERE id=?',id);if(existing&&existing.kind!==kind)throw new AppError(409,'conflict','This identifier is already used by another setting');const now=timestamp();await this.env.DB.batch([this.statement('INSERT INTO workspace_settings(id,kind,name,config,created_at,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,config=excluded.config,updated_at=excluded.updated_at WHERE kind=excluded.kind',id,kind,config.name,JSON.stringify(config),now,now),this.statement('INSERT INTO workspace_activity(entity_id,actor,action,status,details,created_at) VALUES(?,?,?,\'completed\',?,?)',id,actor,kind+'_saved',JSON.stringify(config),now)]);return {id,...config};}
+ dataset(id:string){return this.first('SELECT * FROM dataset_projects WHERE id=?',id);}
+ async datasets(q:z.infer<typeof listQuery>){
+ const conditions=['p.dataset_key IS NOT NULL'],args:unknown[]=[];
+ if(q.archived!=='all')conditions.push(q.archived==='yes'?'p.archived_at IS NOT NULL':'p.archived_at IS NULL');
+ if(q.search){conditions.push('(p.name LIKE ? ESCAPE \'\\\' OR p.source_repository LIKE ? ESCAPE \'\\\')');const s='%'+q.search.replace(/[\\%_]/g,'\\$&')+'%';args.push(s,s);}
+ if(q.subject){conditions.push('p.subject_area=?');args.push(q.subject);}
+ const filters:Record<string,string>={needs:"p.stage='fetched' AND NOT EXISTS(SELECT 1 FROM feasibility_runs x WHERE x.project_id=p.id AND x.job_kind='analysis' AND x.status IN ('queued','running','completed','failed'))",running:"p.stage IN ('fetch_queued','fetching','analysis_queued','analyzing')",good:"p.feasibility='good'",poor:"p.feasibility='poor'",failed:"p.stage='failed'",unassigned:"p.stage='completed' AND p.assigned_to IS NULL"};
+ if(q.filter)conditions.push(filters[q.filter]);const where=conditions.join(' AND ');
+ const count=await this.first('SELECT COUNT(*) AS n FROM dataset_projects p WHERE '+where,...args);
+ const rows=await this.all(`SELECT p.*,u.display_name AS assigned_name,r.status AS run_status,r.job_kind,r.error AS run_error FROM dataset_projects p LEFT JOIN app_users u ON u.email=p.assigned_to LEFT JOIN feasibility_runs r ON r.id=p.current_run_id WHERE ${where} ORDER BY p.${q.sort} ${q.direction},p.id ${q.direction} LIMIT ? OFFSET ?`,...args,q.pageSize,(q.page-1)*q.pageSize);
+ return {datasets:rows,total:count?.n??0,page:q.page,pageSize:q.pageSize};
+ }
+ async detail(id:string,page=1){const p=await this.dataset(id);if(!p)return null;return {dataset:p,snapshots:await this.all('SELECT * FROM dataset_snapshots WHERE project_id=? ORDER BY created_at DESC',id),runs:await this.all('SELECT * FROM feasibility_runs WHERE project_id=? ORDER BY created_at DESC,id LIMIT 25 OFFSET ?',id,(page-1)*25),runCount:(await this.first('SELECT COUNT(*) n FROM feasibility_runs WHERE project_id=?',id))?.n??0};}
+ async archive(id:string,actor:string,archived:boolean){const p=await this.dataset(id);if(!p)return false;if(!!p.archived_at===archived)return true;await this.env.DB.batch([this.statement('UPDATE dataset_projects SET archived_at=?,archived_by=?,updated_at=? WHERE id=?',archived?timestamp():null,archived?actor:null,timestamp(),id),this.audit(id,actor,archived?'archived':'restored',{})]);return true;}
+ async assign(id:string,actor:string,email:string|null){if(!await this.dataset(id))return false;if(email&&!await this.first('SELECT email FROM app_users WHERE email=?',email))throw new AppError(400,'invalid_assignee','Choose a user who has signed in');await this.env.DB.batch([this.statement('UPDATE dataset_projects SET assigned_to=?,updated_at=? WHERE id=?',email,timestamp(),id),this.audit(id,actor,'assignment_changed',{email})]);return true;}
+ async pending(){return this.first("SELECT id FROM feasibility_runs WHERE status='queued' ORDER BY created_at,id LIMIT 1");}
+ async dispatchFailed(id:string){await this.run('UPDATE feasibility_runs SET dispatch_attempts=dispatch_attempts+1 WHERE id=? AND status=\'queued\'',id);return this.first('SELECT * FROM feasibility_runs WHERE id=?',id);}
+ async enqueue(p:Row,kind:'fetch'|'analysis',actor:string,id:string,controls:Controls={},parent:string|null=null){
+ const prior=await this.first('SELECT * FROM feasibility_runs WHERE id=?',id);if(prior)return prior;
+ const time=timestamp(),config=controls.analysisConfig??parseJSON(p.analysis_config),limits=controls.fetchLimits??parseJSON(p.fetch_limits);
+ const input=kind==='fetch'?{source:parseJSON(p.source_spec),limits,qualityThreshold:controls.qualityThreshold??p.quality_threshold}:{datasetKey:p.dataset_key,qualityThreshold:controls.qualityThreshold??p.quality_threshold};
+ const statements=[this.statement("UPDATE dataset_projects SET stage=?,feasibility='unknown',current_run_id=?,error=NULL,updated_at=? WHERE id=? AND updated_at=? AND stage NOT IN ('fetch_queued','fetching','analysis_queued','analyzing')",kind==='fetch'?'fetch_queued':'analysis_queued',id,time,p.id,p.updated_at),this.statement("INSERT OR IGNORE INTO feasibility_runs(id,owner,name,status,config,created_at,updated_at,project_id,job_kind,input_spec,auto_analyze,parent_run_id) SELECT ?,?,name,'queued',?,?,?,id,?,?,?,? FROM dataset_projects WHERE id=? AND current_run_id=?",id,actor,JSON.stringify(config),time,time,kind,JSON.stringify(input),kind==='fetch'?1:0,parent,p.id,id),this.statement('INSERT OR IGNORE INTO project_audit(id,project_id,actor,action,details,created_at) SELECT ?,?,?,?,?,? FROM dataset_projects WHERE id=? AND current_run_id=?',id+'-queued',p.id,actor,kind+'_queued',JSON.stringify({runId:id}),time,p.id,id)];
+ const results=await this.env.DB.batch(statements);if(!results[0].meta.changes)throw new Error('Dataset changed or already has an active operation');return this.first('SELECT * FROM feasibility_runs WHERE id=?',id);
+ }
+ async snapshot(p:Row,run:Row,obj:{size:number;uploaded?:Date;checksums?:{sha256?:ArrayBuffer}},provenance:unknown={}){
+ const checksum=(provenance as {sha256?:string})?.sha256??(obj.checksums?.sha256?Array.from(new Uint8Array(obj.checksums.sha256)).map(n=>n.toString(16).padStart(2,'0')).join(''):null);
+ await this.run('INSERT OR IGNORE INTO dataset_snapshots(id,project_id,run_id,dataset_key,created_at,bytes,checksum,provenance) VALUES(?,?,?,?,?,?,?,?)',run.id,p.id,run.id,p.dataset_key,p.fetched_at??obj.uploaded?.toISOString()??run.created_at,obj.size,checksum,JSON.stringify(provenance));
+ }
+ async followups(){return this.all("SELECT r.* FROM feasibility_runs r JOIN dataset_projects p ON p.current_run_id=r.id AND p.stage='fetched' WHERE r.job_kind='fetch' AND r.status='completed' AND r.auto_analyze=1 AND NOT EXISTS(SELECT 1 FROM feasibility_runs child WHERE child.parent_run_id=r.id) ORDER BY r.created_at LIMIT 20");}
+ async insertProject(id:string,actor:string,name:string,subject:string,source:Row,controls:Controls,interestId:string|null=null,key?:string){
+ const now=timestamp(),values=[id,name.slice(0,150),subject,source.provider,source.repository,JSON.stringify(source),JSON.stringify(fetchLimits.parse(controls.fetchLimits??{})),JSON.stringify(runConfig.parse(controls.analysisConfig??{})),controls.qualityThreshold??.8,actor,now,now,interestId];
+ const statements=[this.statement('INSERT OR IGNORE INTO dataset_projects(id,name,subject_area,source_provider,source_repository,source_spec,fetch_limits,analysis_config,quality_threshold,created_by,created_at,updated_at,interest_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',...values),this.audit(id,actor,'created',{source},id+'-created')];
+ if(key)statements.push(this.statement('INSERT INTO source_registry(source_key,project_id) VALUES(?,?)',key,id));await this.env.DB.batch(statements);return (await this.dataset(id))!;
+ }
+ registry(key:string){return this.first('SELECT * FROM source_registry WHERE source_key=?',key);}
+ async seedRegistry(key:string,id:string){await this.run('INSERT OR IGNORE INTO source_registry(source_key,project_id) VALUES(?,?)',key,id);}
+ async sourceProjects(){return this.all('SELECT id,source_spec FROM dataset_projects ORDER BY created_at,id');}
+ async activityPage(after:number,project?:string,status?:string){const clauses=['a.id<?'],args:unknown[]=[after||Number.MAX_SAFE_INTEGER];if(project){clauses.push('a.project_id=?');args.push(project);}if(status){clauses.push('a.status=?');args.push(status);}return this.all('SELECT a.*,p.name AS dataset_name FROM workspace_activity a LEFT JOIN dataset_projects p ON p.id=a.project_id WHERE '+clauses.join(' AND ')+' ORDER BY a.id DESC LIMIT 50',...args);}
+ async overview(archived=false){return this.all('SELECT subject_area,stage,feasibility,source_provider,substr(fetched_at,1,10) AS fetched_date,COUNT(*) AS count FROM dataset_projects'+(archived?'':' WHERE archived_at IS NULL')+' GROUP BY subject_area,stage,feasibility,source_provider,substr(fetched_at,1,10) ORDER BY subject_area,fetched_date DESC');}
+ async createBatch(id:string,actor:string,config:unknown,execution:string|null=null){const now=timestamp();await this.run('INSERT OR IGNORE INTO fetch_batches(id,actor,config,created_at,updated_at,rule_execution_id) VALUES(?,?,?,?,?,?)',id,actor,JSON.stringify(config),now,now,execution);return this.batch(id);}
+ batch(id:string){return this.first('SELECT * FROM fetch_batches WHERE id=?',id);}
+ batches(){return this.all('SELECT b.*, (SELECT COUNT(*) FROM batch_items i WHERE i.batch_id=b.id AND i.status=\'completed\') AS successes,(SELECT COUNT(*) FROM batch_items i WHERE i.batch_id=b.id) AS attempts FROM fetch_batches b ORDER BY created_at DESC LIMIT 50');}
+ runningBatches(){return this.all("SELECT * FROM fetch_batches WHERE status='running' ORDER BY updated_at,id");}
+ async batchItems(id:string){return this.all('SELECT i.*,p.name,r.error FROM batch_items i JOIN dataset_projects p ON p.id=i.project_id JOIN feasibility_runs r ON r.id=i.run_id WHERE batch_id=? ORDER BY i.created_at',id);}
+ async syncItems(){await this.run("UPDATE batch_items SET status=(SELECT status FROM feasibility_runs WHERE id=batch_items.run_id) WHERE status NOT IN ('completed','failed')");}
+ async importCandidate(batch:Row,id:string,runId:string,name:string,interest:Row,source:Row,controls:Controls,key:string){
+ const now=timestamp(),limits=fetchLimits.parse(controls.fetchLimits??{}),config=runConfig.parse(controls.analysisConfig??{});
+ await this.env.DB.batch([
+ this.statement("INSERT INTO dataset_projects(id,name,subject_area,source_provider,source_repository,source_spec,fetch_limits,analysis_config,quality_threshold,created_by,created_at,updated_at,interest_id,stage,current_run_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'fetch_queued',?)",id,name.slice(0,150),interest.name,source.provider,source.repository,JSON.stringify(source),JSON.stringify(limits),JSON.stringify(config),controls.qualityThreshold??.8,batch.actor,now,now,interest.id,runId),
+ this.statement('INSERT INTO source_registry(source_key,project_id) VALUES(?,?)',key,id),
+ this.statement("INSERT INTO feasibility_runs(id,owner,name,status,config,created_at,updated_at,project_id,job_kind,input_spec,auto_analyze) VALUES(?,?,?,'queued',?,?,?,?,'fetch',?,1)",runId,batch.actor,name.slice(0,150),JSON.stringify(config),now,now,id,JSON.stringify({source,limits,qualityThreshold:controls.qualityThreshold??.8})),
+ this.statement('INSERT INTO batch_items(id,batch_id,project_id,run_id,created_at) VALUES(?,?,?,?,?)',runId,batch.id,id,runId,now),
+ this.audit(id,batch.actor,'fetch_queued',{runId,batchId:batch.id},runId+'-queued')]);
+ }
+ async addItem(batch:string,p:string,run:string){await this.run('INSERT OR IGNORE INTO batch_items(id,batch_id,project_id,run_id,created_at) VALUES(?,?,?,?,?)',run,batch,p,run,timestamp());}
+ async advanceBatch(id:string,cursor:number,searches:number){await this.run('UPDATE fetch_batches SET cursor=?,searches=?,updated_at=? WHERE id=?',cursor,searches,timestamp(),id);}
+ async finishBatch(id:string,reason:string){await this.run("UPDATE fetch_batches SET status='completed',reason=?,updated_at=? WHERE id=?",reason,timestamp(),id);await this.activity(id,'system','batch_finished',{reason});}
+ cursor(id:string){return this.first('SELECT * FROM discovery_cursors WHERE id=?',id);}
+ saveCursor(id:string,cursor:string|null,exhausted:boolean,candidates:unknown[]){return this.run('INSERT INTO discovery_cursors(id,cursor,exhausted,candidates,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET cursor=excluded.cursor,exhausted=excluded.exhausted,candidates=excluded.candidates,updated_at=excluded.updated_at',id,cursor,exhausted?1:0,JSON.stringify(candidates),timestamp());}
+ async missingSnapshots(){return this.all('SELECT p.* FROM dataset_projects p WHERE dataset_key IS NOT NULL AND NOT EXISTS(SELECT 1 FROM dataset_snapshots s WHERE s.dataset_key=p.dataset_key) LIMIT 10');}
+ async unlinked(){return this.all("SELECT * FROM feasibility_runs WHERE project_id IS NULL AND status!='receiving' AND NOT EXISTS(SELECT 1 FROM workspace_activity a WHERE a.event_key='incomplete-'||feasibility_runs.id) ORDER BY created_at LIMIT 10");}
+ async linkUpload(run:Row,p:Row,obj:{uploaded:Date;size:number}){const stage=run.status==='completed'?'completed':run.status==='running'?'analyzing':run.status==='queued'?'analysis_queued':run.status==='failed'?'failed':'fetched';let result=parseJSON<Row>(run.result),quality='unknown';if(stage==='completed'&&typeof result.holdoutMetrics?.accuracy==='number')quality=result.holdoutMetrics.accuracy>=p.quality_threshold?'good':'poor';await this.env.DB.batch([this.statement('UPDATE feasibility_runs SET project_id=? WHERE id=? AND project_id IS NULL',p.id,run.id),this.statement('UPDATE dataset_projects SET dataset_key=?,fetched_at=?,stage=?,feasibility=?,analyzed_at=?,current_run_id=?,error=? WHERE id=?',`runs/${run.id}/dataset.zip`,obj.uploaded.toISOString(),stage,quality,stage==='completed'?run.updated_at:null,run.id,run.error,p.id),this.audit(p.id,'system','upload_shared',{runId:run.id},run.id+'-shared')]);}
+ async queueUpload(run:Row,p:Row){const now=timestamp();await this.env.DB.batch([this.statement("UPDATE feasibility_runs SET status='queued',updated_at=? WHERE id=? AND status='uploading'",now,run.id),this.statement("UPDATE dataset_projects SET stage='analysis_queued',updated_at=? WHERE id=? AND current_run_id=? AND EXISTS(SELECT 1 FROM feasibility_runs WHERE id=? AND status='queued')",now,p.id,run.id,run.id),this.audit(p.id,run.owner,'analysis_queued',{runId:run.id},run.id+'-queued')]);}
+ async ruleExecution(rule:string,date:string){return this.first('SELECT * FROM automation_executions WHERE rule_id=? AND local_date=?',rule,date);}
+ executions(){return this.all('SELECT * FROM automation_executions ORDER BY created_at DESC LIMIT 50');}
+ execution(id:string){return this.first('SELECT * FROM automation_executions WHERE id=?',id);}
+ async saveExecution(id:string,rule:string,date:string,actor:string,plan:unknown){await this.run("INSERT INTO automation_executions(id,rule_id,local_date,actor,plan,status,created_at) VALUES(?,?,?,?,?,'pending',?)",id,rule,date,actor,JSON.stringify(plan),timestamp());}
+ pendingExecutions(){return this.all("SELECT * FROM automation_executions WHERE status='pending' ORDER BY created_at LIMIT 10");}
+ completeExecution(id:string){return this.run("UPDATE automation_executions SET status='dispatched' WHERE id=?",id);}
+ async backlog(subject:string){const datasets=await this.all("SELECT p.* FROM dataset_projects p WHERE subject_area=? AND archived_at IS NULL AND (stage IN ('fetch_queued','fetching') OR (dataset_key IS NOT NULL AND stage IN ('fetched','analysis_queued','analyzing') AND NOT EXISTS(SELECT 1 FROM feasibility_runs r WHERE r.project_id=p.id AND r.job_kind='analysis' AND r.status IN ('completed','failed')))) ORDER BY fetched_at,created_at,id",subject);
+ const reserved=new Set((await this.all("SELECT item.value AS id FROM automation_executions e,json_each(e.plan,'$.analysisIds') item WHERE e.status='pending'")).map(row=>row.id));
+ const available=datasets.filter(p=>p.stage==='fetched'&&!reserved.has(p.id));return {count:datasets.length,available};}
+ async reservations(interestId:string){const batches=await this.runningBatches();let count=0;for(const b of batches){const c=parseJSON<Row>(b.config);if(c.interestIds?.includes(interestId)){const items=await this.batchItems(b.id);count+=Math.max(0,c.maxDatasets-items.filter(i=>i.status!=='failed').length);}}
+ // A saved daily decision reserves work even if dispatch stopped before batch creation.
+ const pending=await this.first("SELECT COALESCE(SUM(json_extract(e.plan,'$.downloads')),0) AS n FROM automation_executions e WHERE e.status='pending' AND json_extract(e.plan,'$.rule.interestId')=? AND NOT EXISTS(SELECT 1 FROM fetch_batches b WHERE b.id='batch-'||e.id)",interestId);
+ return count+(pending?.n??0);}
+ async request(id:string){return this.first('SELECT * FROM api_requests WHERE id=?',id);}
+ saveRequest(id:string,fingerprint:string,result:unknown){return this.run('INSERT INTO api_requests(id,fingerprint,result,created_at) VALUES(?,?,?,?)',id,fingerprint,JSON.stringify(result),timestamp());}
+}

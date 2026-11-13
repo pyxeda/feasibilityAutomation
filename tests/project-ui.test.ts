@@ -29,6 +29,12 @@ describe('dataset project controls',()=>{
   const form=projectForm({name:'Existing',subject_area:'Food',source_spec:JSON.stringify({provider:'huggingface',repository:'team/images',revision:'abc',imageColumn:'photo'}),fetch_limits:JSON.stringify({maxDownloadBytes:209715200,maxImages:500,maxSeconds:600}),analysis_config:JSON.stringify({epochs:4,learningRates:[.01],maxRunSeconds:3600}),quality_threshold:.9});
   expect(formPayload(form)).toMatchObject({source:{revision:'abc',imageColumn:'photo'},fetchLimits:{maxDownloadBytes:209715200,maxSeconds:600,maxImages:500},analysisConfig:{epochs:4,learningRates:[.01],maxRunSeconds:3600},qualityThreshold:.9});
  });
+ it('preserves saved seed and whole-percent thresholds when editing results',()=>{
+  const form=projectForm({name:'Existing',subject_area:'Food',source_spec:{provider:'kaggle',repository:'team/images'},analysis_config:{seed:123,epochs:3,learningRates:[.001,.0001],maxRunSeconds:14400},quality_threshold:.29});
+  expect(form.qualityPercent).toBe('29');
+  expect(formPayload(form)).toMatchObject({qualityThreshold:.29,analysisConfig:{seed:123}});
+  expect(discoveryForm({name:'x'.repeat(200),provider:'kaggle',repository:'team/images',url:'',description:'',license:''},'Food').name).toHaveLength(150);
+ });
  it('renders labelled limits, source review and explicit evaluation semantics',()=>{
   const html=renderToStaticMarkup(createElement(ProjectForm,{initial:{...defaults,name:'Images',repository:'team/images'},onSave:async()=>{},onCancel:()=>{}}));
   for(const label of ['Subject area / area of interest','Download limit (MiB)','Analysis time limit (minutes)','Good threshold: holdout accuracy (%)','Review source dataset and license','four hours','100 MiB'])expect(html).toContain(label);

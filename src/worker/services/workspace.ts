@@ -1,0 +1,83 @@
+import {WorkspaceRepository,type Row,timestamp} from '../repositories/workspace';
+import {batchConfig,ruleConfig,sourceConfig,interestConfig,parseJSON,type BatchConfig,type RuleConfig,type Controls} from '../../shared/workspace';
+import {sourceSpec} from '../../shared/projects';
+import type {Env} from '../types';
+import {AppError} from '../lib/errors';
+import {discoverProjects} from './project-discovery';
+import {findRun,updateRun} from '../repositories/runs';
+export const fail=(message:string,status:400|401|403|404|409|413|503=409):never=>{throw new AppError(status,'workspace_error',message);};
+export function sourceKey(source:Row){return JSON.stringify([source.provider,source.provider==='zip'?new URL(source.repository).href:source.repository,source.revision??'main',source.subset??'']);}
+export function localClock(date:Date,timezone:string){const parts=new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(date);const get=(name:string)=>parts.find(p=>p.type===name)!.value;return {date:`${get('year')}-${get('month')}-${get('day')}`,time:`${get('hour')}:${get('minute')}`};}
+export function nextRun(rule:RuleConfig,now=new Date()){const today=localClock(now,rule.timezone);let next=new Date(Math.floor(now.getTime()/60000)*60000+60000);for(let i=0;i<3000;i++,next=new Date(next.getTime()+60000)){const c=localClock(next,rule.timezone);if(c.time>=rule.time&&(c.date!==today.date||today.time<rule.time))return next.toISOString();}return null;}
+export class WorkspaceService {
+ readonly repo:WorkspaceRepository;
+ constructor(readonly env:Env){this.repo=new WorkspaceRepository(env);}
+ async locked<T>(name:string,fn:()=>Promise<T>):Promise<T>{const token=crypto.randomUUID();if(!await this.repo.lock(name,token))return fail('Another operation is updating this workspace; retry shortly');try{return await fn();}finally{await this.repo.unlock(name,token);}}
+ async idempotent(actor:string,key:string|undefined,scope:string,payload:unknown,fn:(id:string)=>Promise<unknown>){if(!key)return fn(crypto.randomUUID());if(key.length>200)return fail('Idempotency-Key is too long',400);const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(actor+'\n'+scope+'\n'+key));const id=Array.from(new Uint8Array(digest)).map(n=>n.toString(16).padStart(2,'0')).join('');const fingerprint=JSON.stringify(payload);return this.locked('request:'+id,async()=>{const prior=await this.repo.request(id);if(prior){if(prior.fingerprint!==fingerprint)return fail('Idempotency key was already used for a different request');return parseJSON(prior.result);}const result=await fn(id);await this.repo.saveRequest(id,fingerprint,result);return result;});}
+ async save(kind:string,id:string,input:unknown,actor:string){const config=kind==='source'?sourceConfig.parse(input):kind==='interest'?interestConfig.parse(input):ruleConfig.parse(input);if('sourceIds' in config)for(const sourceId of config.sourceIds)if(!await this.repo.setting(sourceId,'source'))return fail('A selected source no longer exists',400);if('interestId' in config&&!await this.repo.setting(config.interestId,'interest'))return fail('Choose an existing interest',400);return this.repo.saveSetting(id,kind,config,actor);}
+ async wake(){try{await this.env.JOBS.send({runId:'workspace-dispatch'});}catch(error){console.error(JSON.stringify({event:'dispatch_wake_deferred',error:error instanceof Error?error.name:'unknown'}));}}
+ async queue(id:string,kind:'fetch'|'analysis',actor:string,operationId:string=crypto.randomUUID(),overrides:Controls={},parent:string|null=null){
+ const prior=await findRun(this.env,operationId);if(prior)return {runId:operationId,status:prior.status,statusUrl:`/api/feasibility/runs/${operationId}`};
+ const p=await this.repo.dataset(id);if(!p)return fail('Dataset not found',404);
+ if(this.env.TRAINING_ENABLED!=='true')return fail('Compute runtime is not configured',503);
+ if(p.archived_at&&!parent)return fail('Restore the dataset before starting new work');
+ if(['fetch_queued','fetching','analysis_queued','analyzing'].includes(p.stage))return fail('Dataset already has queued or running work');
+ if(kind==='fetch'&&p.source_provider==='upload')return fail('Upload a new dataset instead of fetching an uploaded source',400);
+ if(kind==='analysis'&&(!p.dataset_key||!await this.env.ARTIFACTS.head(p.dataset_key)))return fail('Download or upload a dataset successfully before analysis');
+ await this.repo.enqueue(p,kind,actor,operationId,overrides,parent);await this.wake();return {runId:operationId,status:'queued',statusUrl:`/api/feasibility/runs/${operationId}`};
+ }
+ async followups(){for(const run of await this.repo.followups()){const p=await this.repo.dataset(run.project_id);if(!p||p.current_run_id!==run.id||p.stage!=='fetched')continue;const obj=await this.env.ARTIFACTS.head(p.dataset_key);if(!obj)continue;await this.repo.snapshot(p,run,obj,parseJSON(run.result));await this.queue(p.id,'analysis',run.owner,'analysis-'+run.id,{analysisConfig:parseJSON(run.config),qualityThreshold:parseJSON<Row>(run.input_spec).qualityThreshold},run.id);}}
+ async dispatch(){const pending=await this.repo.pending();if(!pending)return;const stub=this.env.TRAINER.get(this.env.TRAINER.idFromName('singleton'));try{const response=await stub.fetch('https://trainer/start',{method:'POST',body:JSON.stringify({runId:pending.id})});await response.body?.cancel();if(response.status===409||response.ok)return;throw new Error('Trainer dispatch failed');}catch{const run=await this.repo.dispatchFailed(pending.id);if(run?.status==='queued'&&run.dispatch_attempts>=5)await updateRun(this.env,pending.id,'failed','Could not dispatch the job after five attempts. Retry manually.');}}
+ async createBatch(input:unknown,actor:string,id:string=crypto.randomUUID(),execution:string|null=null){
+ const existing=await this.repo.batch(id);if(existing)return existing;
+ const config=batchConfig.parse(input);const work:Row[]=[];
+ for(const interestId of config.interestIds){const interest=await this.repo.setting(interestId,'interest');if(!interest)return fail('Choose an existing interest',400);for(const sourceId of config.sourceIds??interest.sourceIds as string[]){const source=await this.repo.setting(sourceId,'source');if(!source||!source.enabled)continue;for(const term of source.kind==='search'?(source.query?[source.query]:interest.terms as string[]):[''])work.push({interest,source,term,cursorKey:JSON.stringify([interestId,sourceId,term,source])});}}
+ if(!work.length)return fail('Choose at least one enabled source for the selected interests',400);
+ const batch=await this.repo.createBatch(id,actor,{...config,work},execution);await this.repo.activity(id,actor,'batch_started',{target:config.maxDatasets,maxAttempts:config.maxAttempts},'queued',id+'-started');await this.wake();return batch;
+ }
+ async candidate(work:Row,batch:Row):Promise<Row|null>{
+ const state=await this.repo.cursor(work.cursorKey);let candidates=parseJSON<Row[]>(state?.candidates,[]);let cursor=state?.cursor??null,exhausted=!!state?.exhausted;
+ if(!candidates.length&&!exhausted){
+ if(work.source.kind==='search'){
+ if(batch.searches>=30)return null;
+ try{const found=await discoverProjects(work.source.provider,work.term,50,cursor??undefined);candidates=found.candidates.map(c=>({name:c.name,source:{provider:c.provider,repository:c.repository}}));cursor=found.nextCursor;exhausted=!cursor;}
+ catch(error){exhausted=false;await this.repo.activity(batch.id,'system','source_search_failed',{source:work.source.name,error:error instanceof Error?error.message:'Search failed'},'failed');}
+ batch.searches++;
+ }else{candidates=[{name:work.source.name,source:work.source.source}];exhausted=true;}
+ }
+ const candidate=candidates.shift()??null;await this.repo.saveCursor(work.cursorKey,cursor,exhausted,candidates);return candidate;
+ }
+ async stepBatch(batch:Row){
+ const config=parseJSON<BatchConfig&{work:Row[]}>(batch.config),items=await this.repo.batchItems(batch.id);
+ const successes=items.filter(i=>i.status==='completed').length,pending=items.filter(i=>!['completed','failed'].includes(i.status)).length;
+ if(successes>=config.maxDatasets)return this.repo.finishBatch(batch.id,'Successful-download target reached');
+ if(items.length>=config.maxAttempts){if(!pending)await this.repo.finishBatch(batch.id,'Download attempt budget reached');return;}
+ if(successes+pending>=config.maxDatasets)return;
+ const work=config.work[batch.cursor%config.work.length];const candidate=await this.candidate(work,batch);await this.repo.advanceBatch(batch.id,batch.cursor+1,batch.searches);
+ if(candidate){const source=sourceSpec.parse(candidate.source),key=sourceKey(source);if(await this.repo.registry(key))return;const id=crypto.randomUUID(),runId=crypto.randomUUID();const controls={...work.interest.defaults,...config.overrides};await this.repo.importCandidate(batch,id,runId,candidate.name,work.interest,source,controls,key);await this.wake();return;}
+ const states=await Promise.all(config.work.map(w=>this.repo.cursor(w.cursorKey)));if(!pending&&states.every(s=>s&&parseJSON<unknown[]>(s.candidates,[]).length===0&&(s.exhausted||batch.searches>=30)))await this.repo.finishBatch(batch.id,batch.searches>=30?'Source-search budget reached':'Selected sources exhausted');
+ }
+ async preview(rule:RuleConfig){const interest=await this.repo.setting(rule.interestId,'interest');if(!interest)return fail('Interest no longer exists',400);const backlog=await this.repo.backlog(interest.name as string),reserved=await this.repo.reservations(rule.interestId);const outstanding=backlog.count+reserved;const downloads=Math.min(Math.max(0,rule.target-outstanding),rule.maxDatasets,rule.maxAnalyses);const analysisIds=backlog.available.slice(0,Math.max(0,rule.maxAnalyses-downloads)).map(p=>p.id as string);return {outstanding,downloads,analysisIds,analyses:analysisIds.length,automaticAnalysesReserved:downloads,reason:downloads||analysisIds.length?'Work fits the daily limits':'No eligible work within the thresholds and limits'};}
+ async executeRule(id:string,actor:string,now=new Date()){return this.locked('orchestration',async()=>{await this.dispatchPendingExecutions();return this.executeRuleLocked(id,actor,now);});}
+ async executeRuleLocked(id:string,actor:string,now:Date){const raw=await this.repo.setting(id,'rule');if(!raw)return fail('Rule not found',404);const {id:_id,...fields}=raw;const rule=ruleConfig.parse(fields),clock=localClock(now,rule.timezone);const prior=await this.repo.ruleExecution(id,clock.date);if(prior)return prior;const plan=await this.preview(rule),execution=crypto.randomUUID();await this.repo.saveExecution(execution,id,clock.date,actor,{...plan,rule});const row=(await this.repo.ruleExecution(id,clock.date))!;await this.dispatchExecution(row);return row;}
+ async dispatchPendingExecutions(){for(const execution of await this.repo.pendingExecutions()){try{await this.dispatchExecution(execution);}catch(error){await this.repo.activity(execution.id,'system','automation_dispatch_delayed',{error:error instanceof Error?error.message:'Dispatch unavailable'},'failed',execution.id+'-dispatch-delayed');}}}
+ async dispatchExecution(execution:Row){const plan=parseJSON<Row>(execution.plan),rule=plan.rule as RuleConfig;if(plan.downloads)await this.createBatch({interestIds:[rule.interestId],sourceIds:rule.sourceIds,maxDatasets:plan.downloads,maxAttempts:rule.maxAttempts},execution.actor,'batch-'+execution.id,execution.id);for(const id of plan.analysisIds){const runId=execution.id+'-'+id;if(await findRun(this.env,runId))continue;const p=await this.repo.dataset(id);if(p&&p.stage==='fetched'&&!p.archived_at)await this.queue(id,'analysis',execution.actor,runId);}
+ await this.repo.completeExecution(execution.id);await this.repo.activity(execution.id,execution.actor,'automation_dispatched',plan,'completed',execution.id+'-dispatched');}
+ async shareUpload(runId:string,start=false){const run=await findRun(this.env,runId);if(!run)return fail('Run not found',404);const object=await this.env.ARTIFACTS.head(`runs/${run.id}/dataset.zip`);if(!object)return fail('Upload is not complete',409);
+ const p=run.project_id?await this.repo.dataset(run.project_id):await this.repo.insertProject('upload-'+run.id,run.owner,run.name,'Uncategorized',{provider:'upload',repository:run.id},{analysisConfig:parseJSON(run.config)});
+ if(!p)return fail('Dataset not found',404);
+ if(!run.project_id){let linkedRun=run;const result=parseJSON<Row>(run.result);if(result.artifact==='results.json'){const stored=await this.env.ARTIFACTS.get(`runs/${run.id}/results.json`);if(stored&&stored.size<=16*1024*1024)linkedRun={...run,result:await stored.text()};}await this.repo.linkUpload(linkedRun,p,{...object,uploaded:object.uploaded??new Date(run.updated_at)});}
+ await this.repo.snapshot((await this.repo.dataset(p.id))!,run,object);
+ if(start&&this.env.TRAINING_ENABLED==='true'&&run.status==='uploading'){await this.repo.queueUpload(run,p);await this.wake();}
+ return p.id;
+ }
+ async migrateUploads(){for(const run of await this.repo.unlinked()){const object=await this.env.ARTIFACTS.head(`runs/${run.id}/dataset.zip`);if(!object){await this.repo.activity(run.id,'system','upload_incomplete',{runId:run.id,name:run.name},'failed','incomplete-'+run.id);continue;}await this.shareUpload(run.id);}}
+
+ async migrateSnapshots(){for(const p of await this.repo.missingSnapshots()){const runId=p.dataset_key.split('/')[1];const run=await findRun(this.env,runId),obj=await this.env.ARTIFACTS.head(p.dataset_key);if(run&&obj)await this.repo.snapshot(p,run,obj,parseJSON(run.result));}}
+ async reconcile(){try{await this.locked('orchestration',async()=>{await this.repo.syncItems();await this.followups();await this.migrateUploads();await this.migrateSnapshots();await this.dispatchPendingExecutions();for(const b of (await this.repo.runningBatches()).slice(0,1))await this.stepBatch(b);});}finally{await this.dispatch();}}
+ async scheduled(now=new Date()){
+ try{await this.reconcile();}catch(error){console.error(JSON.stringify({event:'workspace_reconcile_failed',message:error instanceof Error?error.message:'Unknown'}));}
+ for(const raw of await this.repo.settings('rule')){const {id,...fields}=raw;const rule=ruleConfig.parse(fields);if(rule.enabled&&localClock(now,rule.timezone).time>=rule.time){try{await this.executeRule(id as string,'automation:'+id,now);}catch(error){await this.repo.activity(id as string,'system','automation_failed',{error:error instanceof Error?error.message:'Unknown'},'failed');}}}
+ }
+ async seed(){return this.locked('orchestration',async()=>{for(const p of await this.repo.sourceProjects())await this.repo.seedRegistry(sourceKey(parseJSON(p.source_spec)),p.id);await this.migrateUploads();await this.migrateSnapshots();});}
+}

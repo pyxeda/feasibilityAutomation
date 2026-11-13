@@ -1,0 +1,26 @@
+# Feasibility Automation — product
+
+Shared workspace for staff to find image-classification datasets, screen feasibility, and assign promising projects for student competition/research work. A Good result is a configurable baseline score, not evidence of novelty or publication readiness.
+
+## Workflow
+
+| Page | Purpose |
+|---|---|
+| Datasets (home) | Search/sort/page through stored datasets; filter analysis state, quality, assignment, subject and archive. |
+| Get datasets | Choose interests/sources and a successful-download target; download → automatically queue feasibility. |
+| Sources & interests | Edit shared search terms, provider searches/repositories, public ZIP URLs and default limits. Ten AIClub-derived interests are seeded and editable. |
+| Activity | Operation outcomes/errors and dataset links; Overview groups the full database by subject, stage, source and fetched date. |
+| Automation | Preview, save, enable/pause and run daily replenishment/analysis rules; inspect execution history. |
+
+Dataset details expose provenance, settings, results, artifacts and run history. Actions: download snapshot/local runner, cloud analysis, assign/unassign and archive/restore; bulk actions report per-dataset conflicts. Archive hides normal results and excludes future automatic work; already requested chains finish. Stored uploads and results are shared with authenticated staff. Assignment does not change access.
+
+## Rules and boundaries
+
+- Search connectors: public Kaggle and Hugging Face. Saved repositories and public HTTPS ZIPs identify specific datasets; arbitrary sites are not searchable connectors.
+- Fetch defaults: 10 validated successes / 30 attempts; maxima 50 / 150, plus 30 metadata searches per batch. Failed downloads consume attempts and can be replaced. Analysis failure does not undo a successful download.
+- Per-dataset defaults: 100 MiB, 2,000 images, 15-minute fetch, 80% accuracy threshold. Ceilings: 1 GiB, 10,000 images, four hours per job; browser uploads remain 100 MiB. One CPU trainer, no GPU.
+- Download, analysis, Good/Poor/Unknown, assignee and archive state are separate. Failed analysis is Unknown and requires manual retry; earlier runs remain available.
+- Daily defaults: disabled, 08:00 America/Los_Angeles, outstanding target 10, download cap 5, attempt budget 15, total analysis cap 10. New downloads reserve analysis slots; remaining capacity processes existing unprocessed datasets oldest first. Run now uses the same daily allowance.
+- Local runner uses the same Python engine; dataset download is separate and local results are not uploaded.
+
+Advanced navigation retains metadata catalog, uploads, experiment runs, methodology and infrastructure checks. Old project/run links and APIs remain compatible. Future connector candidates: Zenodo, OpenML/UCI and TFDS/Torchvision; no adapters are promised for these.

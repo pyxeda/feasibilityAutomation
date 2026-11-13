@@ -1,0 +1,35 @@
+import {Hono} from 'hono';
+import {z} from 'zod';
+import type {AppBindings} from '../types';
+import {WorkspaceService,fail,nextRun} from '../services/workspace';
+import {localKit} from '../services/local-kit';
+import {listQuery,bulkAction,controls,parseJSON,ruleConfig} from '../../shared/workspace';
+export const workspace=new Hono<AppBindings>();
+workspace.onError((error,c)=>{if(error instanceof z.ZodError)return c.json({error:error.issues.map(issue=>(issue.path.length?issue.path.join('.')+': ':'')+issue.message).join('; '),requestId:c.get('requestId')},400);if(error instanceof SyntaxError)return c.json({error:'Invalid JSON request',requestId:c.get('requestId')},400);if('status' in error)return c.json({error:error.message,requestId:c.get('requestId')},(error as {status:400}).status);console.error(JSON.stringify({event:'workspace_failed',requestId:c.get('requestId'),type:error.name}));return c.json({error:'Operation failed. Retry or check Activity.',requestId:c.get('requestId')},500);});
+const cursor=z.coerce.number().int().min(0).default(0);
+workspace.get('/datasets',async c=>c.json(await new WorkspaceService(c.env).repo.datasets(listQuery.parse(c.req.query()))));
+workspace.get('/datasets/:id',async c=>{const detail=await new WorkspaceService(c.env).repo.detail(c.req.param('id'),z.coerce.number().int().min(1).default(1).parse(c.req.query('page')));if(!detail)return fail('Dataset not found',404);return c.json(detail);});
+workspace.get('/datasets/:id/download',async c=>{const p=await new WorkspaceService(c.env).repo.dataset(c.req.param('id'));if(!p?.dataset_key)return fail('Dataset not available',404);const object=await c.env.ARTIFACTS.get(p.dataset_key);if(!object)return fail('Stored dataset is missing',404);return new Response(object.body,{headers:{'Content-Type':'application/zip','Content-Disposition':'attachment; filename="dataset.zip"','Cache-Control':'no-store'}});});
+workspace.get('/datasets/:id/local-runner',async c=>{const detail=await new WorkspaceService(c.env).repo.detail(c.req.param('id'));if(!detail?.dataset.dataset_key)return fail('Dataset not available',404);const snapshot=detail.snapshots.find(s=>s.dataset_key===detail.dataset.dataset_key);return new Response(localKit(detail.dataset,snapshot,c.env.APP_RELEASE_VERSION) as Uint8Array<ArrayBuffer>,{headers:{'Content-Type':'application/zip','Content-Disposition':'attachment; filename="feasibility-local-runner.zip"','Cache-Control':'no-store'}});});
+workspace.post('/datasets/:id/:action',async c=>{const service=new WorkspaceService(c.env),id=c.req.param('id'),action=c.req.param('action'),actor=c.get('identity').email,body=await c.req.json().catch(()=>({}));const result=await service.idempotent(actor,c.req.header('Idempotency-Key'),id+'/'+action,body,async operationId=>{
+ if(action==='analyze'||action==='fetch')return service.queue(id,action==='analyze'?'analysis':'fetch',actor,operationId,controls.parse(body));
+ if(action==='archive'||action==='restore'){if(!await service.repo.archive(id,actor,action==='archive'))return fail('Dataset not found',404);return {id,status:action==='archive'?'archived':'restored'};}
+ if(action==='assignment'){const {email}=z.object({email:z.string().email().transform(v=>v.toLowerCase()).nullable()}).strict().parse(body);if(!await service.repo.assign(id,actor,email))return fail('Dataset not found',404);return {id,status:'completed'};}return fail('Unknown action',404);
+ });return c.json(result,action==='analyze'||action==='fetch'?202:200);});
+workspace.post('/dataset-actions',async c=>{const input=bulkAction.parse(await c.req.json()),service=new WorkspaceService(c.env),actor=c.get('identity').email;const result=await service.idempotent(actor,c.req.header('Idempotency-Key'),'bulk',input,async operationId=>{const results=[];for(const id of input.ids){try{if(input.action==='analyze')await service.queue(id,'analysis',actor,operationId+'-'+id);else if(input.action==='assign'){if(input.email===undefined)return fail('Choose an assignee or explicitly unassign',400);if(!await service.repo.assign(id,actor,input.email))return fail('Dataset not found',404);}else if(!await service.repo.archive(id,actor,input.action==='archive'))return fail('Dataset not found',404);results.push({id,ok:true});}catch(e){results.push({id,ok:false,error:e instanceof Error?e.message:'Action failed'});}}return {results};});return c.json(result);});
+for(const kind of ['source','interest','rule']){
+ const path=kind==='rule'?'automation/rules':kind+'s';
+ workspace.get('/'+path,async c=>{const rows=await new WorkspaceService(c.env).repo.settings(kind);return c.json({items:kind==='rule'?rows.map(row=>{const {id,...fields}=row;return {...row,nextRun:fields.enabled?nextRun(ruleConfig.parse(fields)):null};}):rows});});
+ workspace.post('/'+path,async c=>c.json(await new WorkspaceService(c.env).save(kind,crypto.randomUUID(),await c.req.json(),c.get('identity').email),201));
+ workspace.put('/'+path+'/:id',async c=>c.json(await new WorkspaceService(c.env).save(kind,c.req.param('id')!,await c.req.json(),c.get('identity').email)));
+}
+workspace.post('/fetch-batches',async c=>{const service=new WorkspaceService(c.env),input=await c.req.json(),actor=c.get('identity').email;return c.json(await service.idempotent(actor,c.req.header('Idempotency-Key'),'fetch-batches',input,async id=>{const batch=await service.createBatch(input,actor,id);return {id:batch!.id,status:batch!.status,statusUrl:'/api/fetch-batches/'+id};}),202);});
+workspace.get('/fetch-batches',async c=>c.json({items:await new WorkspaceService(c.env).repo.batches()}));
+workspace.get('/fetch-batches/:id',async c=>{const repo=new WorkspaceService(c.env).repo,batch=await repo.batch(c.req.param('id'));if(!batch)return fail('Batch not found',404);return c.json({...batch,config:parseJSON(batch.config),items:await repo.batchItems(batch.id)});});
+workspace.get('/activity',async c=>c.json({items:await new WorkspaceService(c.env).repo.activityPage(cursor.parse(c.req.query('before')),c.req.query('dataset'),c.req.query('status'))}));
+workspace.get('/overview',async c=>c.json({groups:await new WorkspaceService(c.env).repo.overview(c.req.query('archived')==='all')}));
+workspace.post('/automation/preview',async c=>{const service=new WorkspaceService(c.env),rule=ruleConfig.parse(await c.req.json());return c.json({...await service.preview(rule),nextRun:nextRun(rule)});});
+workspace.get('/automation/executions',async c=>c.json({items:await new WorkspaceService(c.env).repo.executions()}));
+workspace.get('/automation/executions/:id',async c=>{const execution=await new WorkspaceService(c.env).repo.execution(c.req.param('id'));if(!execution)return fail('Execution not found',404);return c.json(execution);});
+workspace.post('/automation/rules/:id/run',async c=>{const execution=await new WorkspaceService(c.env).executeRule(c.req.param('id'),c.get('identity').email);return c.json({...execution,statusUrl:'/api/automation/executions/'+execution.id},202);});
+workspace.post('/workspace/initialize',async c=>{await new WorkspaceService(c.env).seed();return c.json({ok:true});});
