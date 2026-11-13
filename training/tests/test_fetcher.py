@@ -18,20 +18,35 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(validate_fetch(request())['maxRunSeconds'],60)
         for source in [{'provider':'other','repository':'o/d'},{'provider':'kaggle','repository':'../local'},{'provider':'huggingface','repository':'o/d','revision':'../main'}]:
             with self.assertRaises(ValueError):validate_fetch({**request(),'source':source})
-        for key,value in [('maxDownloadBytes',21*1024**3),('maxImages',10001),('maxSeconds',14401)]:
+        for key,value in [('maxDownloadBytes',101*1024**3),('maxImages',100001),('maxSeconds',14401)]:
             p=request();p['limits'][key]=value
             with self.assertRaises(ValueError):validate_fetch(p)
     def test_new_fetch_defaults(self):
         p=validate_fetch({'runId':'test','pullMode':True,'source':{'provider':'kaggle','repository':'owner/data'}})
-        self.assertEqual(p['limits'],{'maxDownloadBytes':20*1024**3,'maxImages':10000,'maxSeconds':1800})
+        self.assertEqual(p['limits'],{'maxDownloadBytes':20*1024**3,'maxImages':10000,'maxSeconds':1800,'maxFiles':100000,'maxExtractedBytes':1024**3,'maxSnapshotBytes':1024**3})
     def test_large_transfer_budget_and_disk_guard(self):
         response=MagicMock();response.headers={'Content-Length':str(2*1024**3)};response.read.side_effect=[b'123',b''];response.__enter__.return_value=response
-        fetch=Downloader({'maxDownloadBytes':20*1024**3,'maxSeconds':1800})
+        fetch=Downloader({'maxDownloadBytes':20*1024**3,'maxSeconds':1800,'maxFiles':100000,'maxExtractedBytes':1024**3,'maxSnapshotBytes':1024**3})
         fetch.opener=MagicMock();fetch.opener.open.return_value=response
         with tempfile.TemporaryDirectory() as root,patch('fetcher.shutil.disk_usage',return_value=MagicMock(free=30*1024**3)):
             self.assertEqual(fetch.download('https://www.kaggle.com/data',Path(root)/'data'),3)
         with tempfile.TemporaryDirectory() as root,patch('fetcher.shutil.disk_usage',return_value=MagicMock(free=1024**3)):
             with self.assertRaisesRegex(ValueError,'Insufficient container disk'):fetch.download('https://www.kaggle.com/data',Path(root)/'data')
+    def test_recovery_archive_limits_remain_bounded_and_safe(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);archive=root/'source.zip'
+            with zipfile.ZipFile(archive,'w') as z:
+                for i in range(21):z.writestr(f'class/{i}.txt',b'x'*100)
+            with self.assertRaisesRegex(ValueError,'too many files'):safe_extract(archive,root/'bad',{'maxFiles':20})
+            with self.assertRaisesRegex(ValueError,'extraction limit'):safe_extract(archive,root/'bad',{'maxFiles':30,'maxExtractedBytes':1024})
+            safe_extract(archive,root/'ok',{'maxFiles':30,'maxExtractedBytes':4096})
+            self.assertEqual(len(list((root/'ok/class').iterdir())),21)
+            with zipfile.ZipFile(archive,'w') as z:z.writestr('../escape.png',b'x')
+            with self.assertRaisesRegex(ValueError,'Unsafe archive path'):safe_extract(archive,root/'unsafe',{'maxFiles':500000,'maxExtractedBytes':4*1024**3})
+        for key,value in [('maxFiles',500001),('maxExtractedBytes',4*1024**3+1),('maxSnapshotBytes',True)]:
+            p=request();p['limits'][key]=value
+            with self.assertRaises(ValueError):validate_fetch(p)
+
     def test_host_allowlist(self):
         for url in ['http://huggingface.co/a','https://127.0.0.1/a','https://huggingface.co.evil.test/a','https://user:pass@huggingface.co/a','https://localhost/a','https://storage.googleapis.com:444/a']:
             with self.assertRaises(ValueError):validate_url(url)
@@ -47,6 +62,18 @@ class FetchTests(unittest.TestCase):
             safe_extract(root/'output/dataset.zip',root/'extracted')
             self.assertTrue((root/'extracted/_feasibility_source.json').exists())
             self.assertEqual(len(inspect_dataset(root/'extracted')[0]),20)
+    def test_normalized_snapshot_budget_can_be_overridden(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);rows=[]
+            for c,base in [('a',10),('b',100)]:
+                for i in range(10):
+                    path=root/f'{c}{i}.png';path.write_bytes(image_bytes((base+i,i,0)));rows.append({'path':str(path),'category':c})
+            limits={**request()['limits'],'maxSnapshotBytes':1024,'maxExtractedBytes':65536}
+            with self.assertRaisesRegex(ValueError,'snapshot byte budget'):normalize_rows(rows,root/'limited',limits,{},lambda *a,**k:None)
+            limits['maxSnapshotBytes']=65536
+            result=normalize_rows(rows,root/'recovered',limits,{},lambda *a,**k:None)
+            self.assertEqual(result['imageCount'],20)
+
     def test_parquet_embedded_images_and_labels(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);raw=root/'raw';raw.mkdir()

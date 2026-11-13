@@ -3,7 +3,7 @@ import json, os, re, shutil, subprocess, sys, tempfile, threading, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from runner import send_json, log_failure
-from engine import validate_config
+from engine import validate_config, validate_data_limits
 from fetcher import HARD_BYTES, validate_fetch
 STATE={'status':'idle'}
 LOCK=threading.Lock()
@@ -26,6 +26,7 @@ def validate_request(payload):
     payload['config']=validate_config(payload.get('config',{}))
     if isinstance(seconds,bool) or not isinstance(seconds,int) or not 60<=seconds<=14400: raise ValueError('maxRunSeconds must be 60–14400')
     payload['maxRunSeconds']=seconds
+    payload['dataLimits']=validate_data_limits(payload.get('dataLimits'))
     return payload
 
 def execute(payload):
@@ -83,7 +84,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path!='/dataset': return self.respond(404,{'error':'Not found'})
         try:
             size=int(self.headers.get('Content-Length','0'))
-            if not 0<size<=HARD_BYTES: raise ValueError('Dataset ZIP must be 1 byte–1 GiB')
+            if not 0<size<=4*1024**3: raise ValueError('Dataset ZIP must be 1 byte–4 GiB')
             with LOCK:
                 if STATE['status'] in ('running','uploading'): return self.respond(409,{'error':'Container is busy'})
                 STATE={'status':'uploading'}

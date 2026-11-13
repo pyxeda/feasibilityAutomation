@@ -58,6 +58,9 @@
       "images": {
         "base": {
           "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-base@sha256:21be3147ebada1d40ce49390d62ae289239f783e3074e6a70c5d316921d2bd2e"
+        },
+        "recovery": {
+          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-recovery@sha256:c6b2e1f649ca69af0ee72344daaa329b6f0c4e471ea12bd56b6875429a55166b"
         }
       }
     }

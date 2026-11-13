@@ -98,3 +98,9 @@ it('returns JSON for filtered project lists and unknown API routes, never SPA HT
  const missing=await f.request('/api/projects/no-such-route/extra?query=beans');expect(missing.status).toBe(404);expect(await missing.json()).toMatchObject({error:'API route not found'});
  expect(await (await f.request('/some-spa-route')).text()).toBe('app');
 });
+
+it('denies anonymous access to failed-import history and retry operations',async()=>{
+ const f=fixture();f.env.ENVIRONMENT='production';f.env.ALLOW_DEV_AUTH='false';
+ for(const [path,method] of [['/api/failed-imports','GET'],['/api/failed-imports/run/retry','POST']])expect((await worker.fetch(new Request('https://feasibility.schovia.work'+path,{method}),f.env)).status).toBe(401);
+ expect(f.JOBS.send).not.toHaveBeenCalled();
+});

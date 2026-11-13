@@ -27,9 +27,9 @@ def main():
         with (args.output/'log.jsonl').open('w') as log:
             def event(e):
                 line=json.dumps(e);print(line,flush=True);log.write(line+'\n');log.flush()
-            run_experiment(root,args.output,config,event)
+            run_experiment(root,args.output,config,event,data_limits=manifest.get('dataLimits'))
     if args.dataset.is_dir():run(args.dataset)
     else:
         with tempfile.TemporaryDirectory() as folder:
-            root=Path(folder);safe_extract(args.dataset,root);run(root)
+            root=Path(folder);safe_extract(args.dataset,root,manifest.get('dataLimits'));run(root)
 if __name__=='__main__':main()

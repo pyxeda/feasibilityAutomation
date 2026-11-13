@@ -29,3 +29,5 @@ Advanced navigation retains metadata catalog, uploads, experiment runs, methodol
 Student assignment is free text (up to 150 characters), with explicit Assign and Unassign actions on details and bulk selections. It does not require a student account. Ready usable inventory means completed, Good, unassigned, non-archived datasets with stored bytes. Usable-inventory daily rules fetch up to their daily cap when below the threshold; these are independent of the older outstanding-work rules.
 
 Good dataset Details includes three reproducible study suggestions: science fair, publication-oriented benchmark and applied prototype. These are proposals based on name/subject, not claims of novelty or suitability; users must verify labels, license and study design.
+
+Failed imports lists file-count/byte-budget attempt history, original limits and logs. Users can override limits and start a dedicated download → analysis chain; archives must be restored and newer work prevents retrying stale attempts. Normal fetch defaults stay 20 GiB, 10,000 images and 30 minutes.

@@ -205,3 +205,35 @@ describe('Good dataset project ideas',()=>{
   await backfillProjectIdeas(f.env);expect(f.sqlite.prepare('SELECT COUNT(*) n FROM dataset_project_ideas').get()!.n).toBe(1);
  });
 });
+
+
+describe('dedicated failed import recovery',()=>{
+ const overrides={fetchLimits:{maxDownloadBytes:30*1024**3,maxImages:20000,maxSeconds:2400,maxFiles:200000,maxExtractedBytes:2*1024**3,maxSnapshotBytes:2*1024**3}};
+ async function failed(f:ReturnType<typeof fixture>,id='failed-budget',error='Archive has too many files'){await f.project(id);await f.service.queue(id,'fetch','alice@example.com',id+'-attempt');await updateRun(f.env,id+'-attempt','failed',error);return id+'-attempt';}
+ it('lists paginated file/byte failures with original limits and dedicated retries that survive queue outages',async()=>{
+  const f=fixture(),runId=await failed(f);await failed(f,'other','No supported images');f.JOBS.send.mockRejectedValue(new Error('Queue unavailable'));
+  const list=await (await f.request('/failed-imports')).json() as any;expect(list.total).toBe(1);expect(list.items[0]).toMatchObject({id:runId,reason:'files',retryAvailable:true});
+  const response=await f.request('/failed-imports/'+runId+'/retry','POST',overrides,'retry-once');expect(response.status).toBe(202);const result=await response.json() as any;
+  const retry=f.sqlite.prepare('SELECT * FROM feasibility_runs WHERE id=?').get(result.runId)!;expect(retry.execution_mode).toBe('dedicated');expect(JSON.parse(retry.input_spec as string).limits).toMatchObject(overrides.fetchLimits);
+  expect((await f.request('/failed-imports/'+runId+'/retry','POST',overrides,'retry-once')).status).toBe(202);
+  expect((await f.request('/failed-imports/'+runId+'/retry','POST',overrides,'another')).status).toBe(409);
+  expect(f.sqlite.prepare('SELECT COUNT(*) n FROM feasibility_runs WHERE project_id=?').get('failed-budget')!.n).toBe(2);
+  expect((await (await f.request('/failed-imports')).json() as any).items[0].retryAvailable).toBe(false);
+  f.objects.set('runs/'+result.runId+'/dataset.zip','PKxx');await updateRun(f.env,result.runId,'completed',null,{kind:'fetch'});await f.service.followups();await f.service.followups();
+  const child=f.sqlite.prepare('SELECT * FROM feasibility_runs WHERE parent_run_id=?').get(result.runId)!;expect(child.execution_mode).toBe('dedicated');expect(JSON.parse(child.input_spec as string).limits).toMatchObject(overrides.fetchLimits);
+  const kit=unzipSync(localKit((await f.service.repo.dataset('failed-budget'))!,{provenance:JSON.stringify({provenance:{limits:overrides.fetchLimits}})},'test'));
+  expect(JSON.parse(strFromU8(kit['dataset.json'])).dataLimits.maxExtractedBytes).toBe(2*1024**3);
+ });
+ it('rejects unrelated failures, missing attempts, archives, invalid limits and stale simultaneous retries',async()=>{
+  const f=fixture(),run=await failed(f);await failed(f,'format','Unsupported source');
+  expect((await f.request('/failed-imports/format-attempt/retry','POST',overrides)).status).toBe(400);
+  expect((await f.request('/failed-imports/missing/retry','POST',overrides)).status).toBe(400);
+  expect((await f.request('/failed-imports/'+run+'/retry','POST',{fetchLimits:{maxFiles:500001}})).status).toBe(400);
+  await f.service.repo.archive('failed-budget','alice@example.com',true);expect((await f.request('/failed-imports/'+run+'/retry','POST',overrides)).status).toBe(409);await f.service.repo.archive('failed-budget','alice@example.com',false);
+  const responses=await Promise.all([f.request('/failed-imports/'+run+'/retry','POST',overrides,'first'),f.request('/failed-imports/'+run+'/retry','POST',overrides,'second')]);expect(responses.map(r=>r.status).sort()).toEqual([202,409]);
+ });
+ it('returns full-database totals, includes archived failures and validates pages',async()=>{
+  const f=fixture();for(let i=0;i<27;i++)await failed(f,'budget'+i,'Download byte budget exceeded');await f.service.repo.archive('budget0','alice@example.com',true);
+  expect(await (await f.request('/failed-imports')).json()).toMatchObject({total:27,pageSize:25});expect((await (await f.request('/failed-imports?page=2')).json() as any).items).toHaveLength(2);expect((await f.request('/failed-imports?page=0')).status).toBe(400);
+ });
+});

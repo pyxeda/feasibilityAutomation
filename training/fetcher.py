@@ -8,7 +8,7 @@ from PIL import Image, ImageOps
 from engine import IMAGE_EXTENSIONS, MAX_EXTRACTED_BYTES, safe_extract, inspect_dataset, SPLIT
 
 HARD_BYTES=1024**3
-MAX_DOWNLOAD_BYTES=20*1024**3
+MAX_DOWNLOAD_BYTES=100*1024**3
 REPOSITORY=re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}/[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$')
 REVISION=re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$')
 ALLOWED_HOSTS={'huggingface.co','hf.co','us.aws.cdn.hf.co','eu.aws.cdn.hf.co','cdn-lfs.huggingface.co','cdn-lfs-us-1.huggingface.co','cdn-lfs-eu-1.huggingface.co','cas-bridge.xethub.hf.co','cas-server.xethub.hf.co','transfer.xethub.hf.co','www.kaggle.com','kaggle.com','storage.googleapis.com'}
@@ -37,7 +37,7 @@ def validate_fetch(payload):
         value=source.get(key)
         if value is not None and (not isinstance(value,str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,100}',value)): raise ValueError(f'Invalid {key}')
     limits=payload.get('limits',{})
-    for key,default,low,high in [('maxDownloadBytes',MAX_DOWNLOAD_BYTES,1024,MAX_DOWNLOAD_BYTES),('maxImages',10000,20,10000),('maxSeconds',1800,60,14400)]:
+    for key,default,low,high in [('maxDownloadBytes',20*1024**3,1024,MAX_DOWNLOAD_BYTES),('maxImages',10000,20,100000),('maxSeconds',1800,60,14400),('maxFiles',100000,20,500000),('maxExtractedBytes',1024**3,1024,4*1024**3),('maxSnapshotBytes',1024**3,1024,4*1024**3)]:
         value=limits.get(key,default)
         if isinstance(value,bool) or not isinstance(value,int) or not low<=value<=high: raise ValueError(f'{key} must be {low}–{high}')
         limits[key]=value
@@ -88,7 +88,7 @@ def normalize_rows(rows,output,limits,provenance,emit):
             if unique[digest]['category']!=row['category']:raise ValueError('Identical image has conflicting labels')
             continue
         expanded+=Path(row['path']).stat().st_size
-        if expanded>MAX_EXTRACTED_BYTES:raise ValueError('Decoded dataset file budget exceeds 1 GiB')
+        if expanded>limits.get('maxExtractedBytes',MAX_EXTRACTED_BYTES):raise ValueError('Decoded dataset file budget exceeds configured extracted-byte limit')
         unique[digest]={**row,'sha256':digest}
     groups={}
     for row in unique.values():groups.setdefault(row['category'],[]).append(row)
@@ -115,29 +115,31 @@ def normalize_rows(rows,output,limits,provenance,emit):
             with Image.open(row['path']) as img:ImageOps.exif_transpose(img).convert('RGB').save(buffer,format='PNG')
             if buffer.tell()>100*1024**2:raise ValueError('Normalized image exceeds 100 MiB per-file limit')
             normalized_bytes+=buffer.tell()
-            if normalized_bytes>HARD_BYTES:raise ValueError('Normalized dataset extracted images exceed 1 GiB')
+            if normalized_bytes>limits.get('maxSnapshotBytes',HARD_BYTES):raise ValueError('Normalized dataset extracted images exceed configured snapshot byte budget')
+            if shutil.disk_usage(output).free<buffer.tell()+512*1024**2:raise ValueError('Insufficient container disk for normalized snapshot')
             z.writestr(f"{mapping[row['category']]}/{index:06d}.png",buffer.getvalue())
-            if archive.stat().st_size>HARD_BYTES:raise ValueError('Normalized dataset ZIP exceeds 1 GiB')
+            if archive.stat().st_size>limits.get('maxSnapshotBytes',HARD_BYTES):raise ValueError('Normalized dataset ZIP exceeds configured snapshot byte budget')
         z.writestr('_feasibility_source.json',json.dumps(provenance,ensure_ascii=False))
-    if archive.stat().st_size>HARD_BYTES:raise ValueError('Normalized dataset ZIP exceeds 1 GiB')
+    if archive.stat().st_size>limits.get('maxSnapshotBytes',HARD_BYTES):raise ValueError('Normalized dataset ZIP exceeds configured snapshot byte budget')
     digest=hashlib.sha256()
     with archive.open('rb') as stream:
         for chunk in iter(lambda:stream.read(1024**2),b''):digest.update(chunk)
     return {'sha256':digest.hexdigest(),'kind':'fetch','imageCount':len(selected),'categoryCount':len(groups),'zipBytes':archive.stat().st_size,'provenance':provenance,'warnings':(['Image limit applied; see sampling details'] if sampling else [])+(['Existing source splits/folds will be ignored by training'] if provenance.get('originalSplits') else [])}
 
 
-def folder_rows(root):
-    rows,info=inspect_dataset(root)
+def folder_rows(root,limits=None):
+    rows,info=inspect_dataset(root,limits)
     return rows,info['existingSplits']
 
 
-def parquet_rows(files,root,source):
+def parquet_rows(files,root,source,limits=None):
+    limits=limits or {}
     import pyarrow.parquet as pq
     rows=[];splits=set();written=0
     for file in files:
         pf=pq.ParquetFile(file)
         uncompressed=sum(pf.metadata.row_group(i).total_byte_size for i in range(pf.metadata.num_row_groups))
-        if uncompressed>HARD_BYTES or pf.metadata.num_rows>100000:raise ValueError('Parquet expansion or row count exceeds safety budget')
+        if uncompressed>limits.get('maxExtractedBytes',HARD_BYTES) or pf.metadata.num_rows>limits.get('maxFiles',100000):raise ValueError('Parquet expansion or row count exceeds safety budget')
         meta=pf.schema_arrow.metadata or {};features={}
         if b'huggingface' in meta:
             try:features=json.loads(meta[b'huggingface']).get('info',{}).get('features',{})
@@ -160,9 +162,10 @@ def parquet_rows(files,root,source):
                 label=str(label)
                 if not label or len(label)>200:raise ValueError('Invalid category label')
                 written+=len(content)
-                if len(content)>100*1024**2 or written>HARD_BYTES:raise ValueError('Parquet extracted image bytes exceed 1 GiB')
+                if len(content)>100*1024**2 or written>limits.get('maxExtractedBytes',HARD_BYTES):raise ValueError('Parquet extracted image bytes exceed configured snapshot byte budget')
                 target=root/f'{len(rows):08d}.image';target.write_bytes(content)
                 rows.append({'path':str(target),'category':label})
+                if len(rows)>limits.get('maxFiles',100000):raise ValueError('Parquet row count exceeds configured file limit')
     return rows,sorted(splits)
 
 
@@ -179,13 +182,13 @@ def fetch_dataset(payload,work,emit):
         version=metadata.get('currentVersionNumber')
         suffix=f'?datasetVersionNumber={version}' if isinstance(version,int) and version>0 else ''
         fetch.download(f'https://www.kaggle.com/api/v1/datasets/download/{repo}{suffix}',downloads/'dataset.zip')
-        safe_extract(downloads/'dataset.zip',raw)
-        rows,splits=folder_rows(raw)
+        safe_extract(downloads/'dataset.zip',raw,limits)
+        rows,splits=folder_rows(raw,limits)
     elif provider=='zip':
         provenance['sourceUrl']=repo
         provenance['resolvedUrl']=download_zip(repo,downloads/'dataset.zip',fetch)
-        safe_extract(downloads/'dataset.zip',raw)
-        rows,splits=folder_rows(raw)
+        safe_extract(downloads/'dataset.zip',raw,limits)
+        rows,splits=folder_rows(raw,limits)
     else:
         revision=source.get('revision','main');encoded=urllib.parse.quote(revision,safe='')
         metadata=fetch.json(f'https://huggingface.co/api/datasets/{repo}/revision/{encoded}',downloads/'metadata.json')
@@ -194,7 +197,7 @@ def fetch_dataset(payload,work,emit):
         if isinstance(metadata.get('sha'),str) and re.fullmatch(r'[a-fA-F0-9]{40,64}',metadata['sha']):encoded=metadata['sha']
         # The public repository metadata gives the complete sibling list without executing a loader.
         siblings=metadata.get('siblings',[])
-        if not isinstance(siblings,list) or len(siblings)>100000:raise ValueError('Repository listing exceeds safety limit')
+        if not isinstance(siblings,list) or len(siblings)>limits['maxFiles']:raise ValueError('Repository listing exceeds safety limit')
         names=[x.get('rfilename','') for x in siblings if isinstance(x,dict)]
         if any(not isinstance(n,str) or n.startswith('/') or '..' in Path(n).parts or '\\' in n for n in names):raise ValueError('Unsafe repository file path')
         subset=source.get('subset')
@@ -221,7 +224,7 @@ def fetch_dataset(payload,work,emit):
                 for url in urls:
                     validate_url(url)
                     chosen.append((str(split),url))
-            if len(chosen)>10000:raise ValueError('Too many Parquet shards')
+            if len(chosen)>limits['maxFiles']:raise ValueError('Too many Parquet shards')
             parquet=True
         downloaded=[]
         for index,name in enumerate(chosen):
@@ -233,12 +236,13 @@ def fetch_dataset(payload,work,emit):
             target.parent.mkdir(parents=True,exist_ok=True)
             fetch.download(url,target)
             downloaded.append(target);emit('file_downloaded',index=index+1,totalFiles=len(chosen),bytesDownloaded=fetch.total)
-        if parquet:rows,splits=parquet_rows(downloaded,raw,source)
+        if parquet:rows,splits=parquet_rows(downloaded,raw,source,limits)
         else:
             if not images:
                 if len(downloaded)>1:raise ValueError('Multiple ZIP archives require an unambiguous subset; select a repository folder containing one archive')
-                safe_extract(downloaded[0],raw)
-            rows,splits=folder_rows(raw)
+                safe_extract(downloaded[0],raw,limits)
+            rows,splits=folder_rows(raw,limits)
+    provenance['limits']=dict(limits)
     provenance['originalSplits']=splits
     if splits:emit('warning',message='Existing source splits/folds were merged for ingestion; training will ignore them',splits=splits)
     result=normalize_rows(rows,output,limits,provenance,emit)

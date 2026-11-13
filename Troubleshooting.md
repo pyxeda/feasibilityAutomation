@@ -19,3 +19,5 @@ Start with **Activity**, dataset **Run history**, and **Activity → Overview**.
 Operational commands: `npx wrangler tail`, `npx wrangler deployments list`, `npx wrangler d1 migrations list feasibility-db --remote`. Recovery procedure: [Deployment.md](Deployment.md). Known limits: CPU-only training, four hours/job, no automatic paid-training retries or artifact deletion, and no external alert delivery.
 
 Missing project ideas: confirm current feasibility is Good and the current analysis completed. Reconciliation fills up to 25 missing sets per tick; check Cron and migration 0016. Ideas remain tied to their originating run and are hidden during retries/Poor outcomes. They are deterministic proposals, not a literature review or publication guarantee.
+
+File-count / byte-budget failures: use Failed imports → Override & retry, adjusting the named transfer, source-file, extracted-data or snapshot limit. Accepted retries start dedicated compute and do not wait for a pool slot. A 100 GiB transfer budget does not provide 100 GiB disk; oversized individual archives can still fail storage checks. Newer/archived attempts explain why retry is disabled.

@@ -4,10 +4,10 @@ import {findRun,updateRun,logEvent,claimRun} from '../repositories/runs';
 type Active={runId:string;started:number;deadline:number;cursor:number;kind?:'fetch'|'analysis';phase?:'starting'|'running'};
 export class Trainer extends DurableObject<Env>{
  private starting:Promise<void>|undefined;
- async ready(kind:'fetch'|'analysis'='analysis'){
+ async ready(kind:'fetch'|'analysis'='analysis',recovery=false){
   const container=this.ctx.container!;
   // Only the fixed public-source importer requires Internet. Uploaded dataset code is never executed.
-  if(!container.running)container.start({image:container.images.base,instance:'standard-4',enableInternet:kind==='fetch'});
+  if(!container.running)container.start({image:recovery?container.images.recovery:container.images.base,instance:'standard-4',enableInternet:kind==='fetch'});
   await container.setInactivityTimeout(180000);
   const port=container.getTcpPort(8080),until=Date.now()+180000;
   let error='No response';
@@ -39,7 +39,7 @@ export class Trainer extends DurableObject<Env>{
   if(blocked)return new Response('',{status:blocked});
   try{
    const row=run as unknown as Record<string,any>,config=JSON.parse(row.config),input=JSON.parse(row.input_spec??'{}');
-   this.starting??=this.ready(state!.kind).finally(()=>{this.starting=undefined});await this.starting;
+   this.starting??=this.ready(state!.kind,!!input.limits&&(!!input.limits.maxSnapshotBytes||!!input.limits.maxExtractedBytes||!!input.limits.maxFiles||input.limits.maxDownloadBytes>21474836480||input.limits.maxImages>10000)).finally(()=>{this.starting=undefined});await this.starting;
    const port=this.ctx.container!.getTcpPort(8080);
    if(state!.kind!=='fetch'){
     const dataset=await this.env.ARTIFACTS.get(input.datasetKey??`runs/${runId}/dataset.zip`);
@@ -49,7 +49,7 @@ export class Trainer extends DurableObject<Env>{
    }
    const stillActive=await this.ctx.storage.get<Active>('active');
    if(stillActive?.runId!==runId||stillActive.started!==state!.started||Date.now()>=stillActive.deadline)return new Response('Startup expired',{status:409});
-   const payload=state!.kind==='fetch'?{runId,pullMode:true,source:input.source,limits:input.limits}:{runId,pullMode:true,config,maxRunSeconds:config.maxRunSeconds};
+   const payload=state!.kind==='fetch'?{runId,pullMode:true,source:input.source,limits:input.limits}:{runId,pullMode:true,config,maxRunSeconds:config.maxRunSeconds,dataLimits:input.limits?{maxFiles:Math.max(input.limits.maxFiles??100000,(input.limits.maxImages??10000)+1),maxExtractedBytes:input.limits.maxSnapshotBytes}:undefined};
    const response=await port.fetch(state!.kind==='fetch'?'http://container/fetch':'http://container/run',{method:'POST',signal:AbortSignal.timeout(15000),headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
    if(!response.ok){let detail='';try{detail=(await response.text()).slice(0,500);}catch{}throw new Error(`Job start failed (${response.status}): ${detail}`);}await response.body?.cancel();
    const current=await this.ctx.blockConcurrencyWhile(async()=>{

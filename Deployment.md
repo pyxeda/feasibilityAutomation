@@ -40,3 +40,5 @@ Pool/reporting release: apply additive migrations 0014/0015 before deploying the
 Work on `main` and push after `npm run validate:release` passes, as authorized by Amit. The release gate includes all JavaScript/catalog checks, populated migrations, build and Python tests. It uses `training/.venv` when present; set `FEASIBILITY_PYTHON` for another environment. Active-job preservation and bounded live checks remain required for runtime changes.
 
 Project ideas: apply additive migration 0016 before deploying the Worker. Minute reconciliation backfills up to 25 current Good analyses per tick without retraining or interrupting active jobs. Verify Details and `dataset_project_ideas` coverage before declaring backfill complete.
+
+Failed-import recovery requires the separately tested `images.recovery` digest before exposing retries. Keep `images.base` unchanged during rollout. Verify one dedicated retry and automatic analysis, local-runner limits and stale-attempt conflicts; archive smoke datasets afterwards. If direct deploy returns Cloudflare 10013, version upload can stage a release, but production promotion must also succeed before declaring it live.

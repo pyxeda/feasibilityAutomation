@@ -1,3 +1,5 @@
+import {importFailureReason} from '../../shared/import-failures';
+import {controls} from '../../shared/workspace';
 import {backfillProjectIdeas} from '../repositories/project-ideas';
 import {WorkspaceRepository,type Row,timestamp} from '../repositories/workspace';
 import {batchConfig,urlImport,ruleConfig,sourceConfig,interestConfig,parseJSON,type BatchConfig,type RuleConfig,type Controls} from '../../shared/workspace';
@@ -25,9 +27,18 @@ export class WorkspaceService {
  if(['fetch_queued','fetching','analysis_queued','analyzing'].includes(p.stage))return fail('Dataset already has queued or running work');
  if(kind==='fetch'&&p.source_provider==='upload')return fail('Upload a new dataset instead of fetching an uploaded source',400);
  if(kind==='analysis'&&(!p.dataset_key||!await this.env.ARTIFACTS.head(p.dataset_key)))return fail('Download or upload a dataset successfully before analysis');
+ if(kind==='analysis'&&!overrides.fetchLimits&&String(p.dataset_key).startsWith('runs/')){const snapshotRun=await findRun(this.env,String(p.dataset_key).split('/')[1]);if(snapshotRun&&snapshotRun.project_id===p.id)overrides={...overrides,fetchLimits:parseJSON<Row>(snapshotRun.input_spec).limits};}
  await this.repo.enqueue(p,kind,actor,operationId,overrides,parent,mode);await this.wake();return {runId:operationId,status:'queued',statusUrl:`/api/feasibility/runs/${operationId}`};
  }
- async followups(){for(const run of await this.repo.followups()){const p=await this.repo.dataset(run.project_id);if(!p||p.current_run_id!==run.id||p.stage!=='fetched')continue;const obj=await this.env.ARTIFACTS.head(p.dataset_key);if(!obj)continue;await this.repo.snapshot(p,run,obj,parseJSON(run.result));await this.queue(p.id,'analysis',run.owner,'analysis-'+run.id,{analysisConfig:parseJSON(run.config),qualityThreshold:parseJSON<Row>(run.input_spec).qualityThreshold},run.id,run.execution_mode??'pool');}}
+ async retryImport(runId:string,input:unknown,actor:string,operationId:string){
+ const previous=await findRun(this.env,runId);if(!previous||previous.job_kind!=='fetch'||previous.status!=='failed'||!importFailureReason(previous.error))return fail('Choose a file-count or byte-budget import failure',400);
+ const accepted=await findRun(this.env,'recovery-'+operationId);if(accepted)return {runId:accepted.id,status:accepted.status,statusUrl:'/api/feasibility/runs/'+accepted.id};
+ const p=await this.repo.dataset(previous.project_id);if(!p||p.current_run_id!==runId||p.stage!=='failed')return fail('This attempt has newer work. Open the dataset for its current state.');
+ const overrides=controls.parse(input);if(!overrides.fetchLimits)return fail('Specify retry limits',400);
+ overrides.fetchLimits={maxFiles:100000,maxExtractedBytes:1073741824,maxSnapshotBytes:1073741824,...overrides.fetchLimits};
+ return this.queue(p.id,'fetch',actor,'recovery-'+operationId,overrides,null,'dedicated');
+ }
+ async followups(){for(const run of await this.repo.followups()){const p=await this.repo.dataset(run.project_id);if(!p||p.current_run_id!==run.id||p.stage!=='fetched')continue;const obj=await this.env.ARTIFACTS.head(p.dataset_key);if(!obj)continue;await this.repo.snapshot(p,run,obj,parseJSON(run.result));await this.queue(p.id,'analysis',run.owner,'analysis-'+run.id,{fetchLimits:parseJSON<Row>(run.input_spec).limits,analysisConfig:parseJSON(run.config),qualityThreshold:parseJSON<Row>(run.input_spec).qualityThreshold},run.id,run.execution_mode??'pool');}}
  async dispatch(){
  // Keep the original slot name so an in-flight singleton job survives rollout.
  for(const run of await this.repo.abandonedClaims())await updateRun(this.env,run.id,'failed','Trainer startup was interrupted. Retry manually.');

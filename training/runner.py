@@ -62,11 +62,11 @@ def main(path):
                     count+=len(chunk)
                     if count>MAX_BYTES: raise ValueError('Dataset archive exceeds 100 MiB')
                     dest.write(chunk)
-        safe_extract(work/'dataset.zip',work/'dataset')
+        safe_extract(work/'dataset.zip',work/'dataset',payload.get('dataLimits'))
         def event(item):
             send_json(payload,{'runId':payload['runId'],'status':'running','event':item})
             upload_artifact(payload,output/'events.jsonl','log.jsonl')
-        result=run_experiment(work/'dataset',output,payload['config'],event)
+        result=run_experiment(work/'dataset',output,payload['config'],event,data_limits=payload.get('dataLimits'))
         for name in ('model.pt','manifest.json','results.json'): upload_artifact(payload,output/name,name)
         upload_artifact(payload,output/'events.jsonl','log.jsonl')
         send_json(payload,{'runId':payload['runId'],'status':'completed','result':result})

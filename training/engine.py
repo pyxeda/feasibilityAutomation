@@ -11,12 +11,22 @@ MAX_EXTRACTED_BYTES = 1024**3
 MAX_FILES = 100000
 
 
-def safe_extract(source: Path, target: Path):
+def validate_data_limits(limits=None):
+    limits=limits or {};result={}
+    for key,default,low,high in [('maxFiles',MAX_FILES,20,500000),('maxExtractedBytes',MAX_EXTRACTED_BYTES,1024,4*1024**3)]:
+        value=limits.get(key,default)
+        if isinstance(value,bool) or not isinstance(value,int) or not low<=value<=high:raise ValueError(f'{key} outside supported bounds')
+        result[key]=value
+    return result
+
+
+def safe_extract(source: Path, target: Path, limits=None):
     """Reject traversal, symlinks, zip bombs and duplicate output paths."""
+    limits=validate_data_limits(limits)
     total, seen = 0, set()
     with zipfile.ZipFile(source) as archive:
         members = archive.infolist()
-        if len(members) > MAX_FILES: raise ValueError('Archive has too many files')
+        if len(members) > limits['maxFiles']: raise ValueError('Archive has too many files')
         for info in members:
             name = info.filename.replace('\\', '/')
             parts = Path(name).parts
@@ -26,20 +36,22 @@ def safe_extract(source: Path, target: Path):
             if name in seen: raise ValueError('Duplicate archive path')
             seen.add(name)
             total += info.file_size
-            if total > MAX_EXTRACTED_BYTES or info.file_size > 100 * 1024**2: raise ValueError('Archive exceeds extraction limit')
+            if total > limits['maxExtractedBytes'] or info.file_size > 100 * 1024**2: raise ValueError('Archive exceeds extraction limit')
             if info.file_size > 1024**2 and info.file_size > max(1, info.compress_size) * 500:
                 raise ValueError('Archive compression ratio exceeds limit')
         target.mkdir(parents=True, exist_ok=True)
+        if total>max(0,shutil.disk_usage(target.parent).free-512*1024**2):raise ValueError('Insufficient container disk for extracted dataset')
         archive.extractall(target)
 
 
-def inspect_dataset(root: Path):
+def inspect_dataset(root: Path, limits=None):
+    limits=validate_data_limits(limits)
     from PIL import Image, ImageOps
     Image.MAX_IMAGE_PIXELS = 40_000_000
     root = root.resolve()
     paths = sorted(p for p in root.rglob('*') if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
                    and not any(s.startswith('.') or s == '__MACOSX' for s in p.relative_to(root).parts))
-    if len(paths) > MAX_FILES: raise ValueError('Dataset has too many images')
+    if len(paths) > limits['maxFiles']: raise ValueError('Dataset has too many images')
     if not paths: raise ValueError('No supported images found')
     if any(p.is_symlink() or not p.resolve().is_relative_to(root) for p in paths): raise ValueError('Dataset symlinks are not allowed')
     # Remove only a shared wrapper directory, then split/fold directory names.
@@ -112,7 +124,7 @@ def validate_config(config):
     return {'learningRates':list(dict.fromkeys(rates)), 'epochs':epochs,'seed':seed}
 
 
-def run_experiment(root: Path, output: Path, config: dict, event=None, model_factory=None):
+def run_experiment(root: Path, output: Path, config: dict, event=None, model_factory=None, data_limits=None):
     import numpy as np
     import torch
     from torch.utils.data import Dataset,DataLoader
@@ -127,7 +139,7 @@ def run_experiment(root: Path, output: Path, config: dict, event=None, model_fac
     seed=config['seed']; random.seed(seed); np.random.seed(seed); torch.manual_seed(seed)
     torch.set_num_threads(max(1,min(4,os.cpu_count() or 1)))
     torch.use_deterministic_algorithms(True)
-    rows,inspection=inspect_dataset(root)
+    rows,inspection=inspect_dataset(root,data_limits)
     source_file=root/'_feasibility_source.json'
     if source_file.is_file() and source_file.stat().st_size<1024**2:
         provenance=json.loads(source_file.read_text())
