@@ -6,7 +6,7 @@ Shared workspace for staff to find image-classification datasets, screen feasibi
 
 | Page | Purpose |
 |---|---|
-| Datasets (home) | Search/sort/page through stored datasets; filter analysis state, quality, assignment, subject and archive. |
+| Datasets (home) | Defaults to Good datasets; search/sort/page through stored datasets; filter analysis state, quality, assignment, subject and archive. |
 | Import dataset URL | Download a specific public ZIP or provider repository and automatically analyze it using dedicated temporary trainers outside the shared pool. |
 | Get datasets | Choose interests/sources and a successful-download target; download → automatically queue feasibility. |
 | Sources & interests | Edit shared search terms, provider searches/repositories, public ZIP URLs and default limits. Ten AIClub-derived interests are seeded and editable. |
