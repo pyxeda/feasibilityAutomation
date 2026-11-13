@@ -13,7 +13,7 @@ One Cloudflare Worker hosts React/Vite assets, Hono API, Queue consumer and Cron
 
 ## Boundaries
 
-- Access assertions are verified for signature, issuer, audience and expiry. Human sign-in uses the existing staff policy; allowlisted service identities are restricted to `/api/*`, audited as `service:<id>`, and excluded from assignee lists. The API Access app has a path-scoped cookie and browser sign-in handoff.
+- Access assertions are verified for signature, issuer, audience and expiry. Human sign-in uses the existing staff policy; allowlisted service identities are restricted to `/api/*`, audited as `service:<id>`, and never registered as app users. The API Access app has a path-scoped cookie and browser sign-in handoff.
 - Provider importers enforce HTTPS host/redirect restrictions. Direct ZIP imports validate public addresses at connection/redirect time and pin DNS resolution. Archive/image validation rejects unsafe paths, invalid labels and excessive sizes; dataset code is never executed.
 - Analysis containers have no Internet; fetch containers only use the importer. The image includes pretrained weights. Durable Object alarms and subprocess timeouts bound execution; a stopped container becomes an explicit failure.
 - Analysis removes exact decoded-image duplicates, rejects conflicting labels, ignores existing splits, balances classes, reserves a 10% holdout, selects learning rate with five-fold CV, then refits and evaluates holdout once. No subject-level/near-duplicate leakage detection.

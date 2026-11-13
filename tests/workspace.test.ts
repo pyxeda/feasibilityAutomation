@@ -142,3 +142,37 @@ it('retains the original completion date when a terminal event is delivered agai
  await updateRun(f.env,'date-run','completed');expect(f.sqlite.prepare("SELECT finished_at FROM feasibility_runs WHERE id='date-run'").get()!.finished_at).toBe(first);
  const rows=await f.service.repo.activitySummary('day','','','');expect(rows.reduce((n,r)=>n+r.completed,0)).toBe(1);
 });
+
+it('replenishes usable inventory below five independently of backlog and excludes poor, assigned and archived datasets',async()=>{
+ const f=fixture();await f.interest();
+ for(let i=0;i<8;i++){await f.project('usable'+i);await f.service.repo.run("UPDATE dataset_projects SET stage='completed',feasibility='good' WHERE id=?",'usable'+i);}
+ await f.service.repo.run("UPDATE dataset_projects SET feasibility='poor' WHERE id='usable5'");await f.service.repo.run("UPDATE dataset_projects SET archived_at='2026-11-12' WHERE id='usable6'");await f.service.repo.run("UPDATE dataset_projects SET assigned_to='staff@example.com' WHERE id='usable7'");
+ const rule=ruleConfig.parse({name:'Daily usable',interestId:'plants',sourceIds:['huggingface'],inventory:'usable',target:5,maxDatasets:1,maxAttempts:3,maxAnalyses:1});
+ expect(await f.service.preview(rule)).toMatchObject({usable:5,downloads:0,analyses:0});
+ await f.service.repo.run("UPDATE dataset_projects SET feasibility='unknown' WHERE id='usable4'");for(let i=0;i<6;i++)await f.project('backlog'+i);
+ expect(await f.service.preview(rule)).toMatchObject({usable:4,downloads:1,analyses:0,automaticAnalysesReserved:1});
+ await f.service.save('rule','usable-daily',rule,'alice@example.com');await f.service.executeRule('usable-daily','alice@example.com',new Date('2026-11-12T16:00:00Z'));await f.service.executeRule('usable-daily','alice@example.com',new Date('2026-11-12T17:00:00Z'));
+ expect(await f.service.repo.batches()).toHaveLength(1);expect(await f.service.repo.executions()).toHaveLength(1);
+ expect(JSON.parse((await f.service.repo.batches())[0].config)).toMatchObject({maxDatasets:1,maxAttempts:3});
+});
+
+it('waits for a daily rule first date and previews its next local execution',async()=>{
+ const f=fixture();await f.interest();const rule=ruleConfig.parse({name:'Usable first date',interestId:'plants',sourceIds:['huggingface'],inventory:'usable',target:5,maxDatasets:1,maxAttempts:3,maxAnalyses:1,enabled:true,startsOn:'2026-11-13'});
+ await f.service.save('rule','starts-later',rule,'alice@example.com');
+ expect(nextRun(rule,new Date('2026-11-13T05:00:00Z'))).toBe('2026-11-13T16:00:00.000Z');
+ await f.service.scheduled(new Date('2026-11-13T05:00:00Z'));expect(await f.service.repo.executions()).toHaveLength(0);
+ await f.service.scheduled(new Date('2026-11-13T16:00:00Z'));expect(await f.service.repo.executions()).toHaveLength(1);
+});
+
+it('supports free-text student assignment, bulk partial results, validation and usable-inventory updates',async()=>{
+ const f=fixture();await f.interest();await f.project('student');await f.service.repo.run("UPDATE dataset_projects SET stage='completed',feasibility='good' WHERE id='student'");
+ expect(await f.service.repo.usable('plants','Plants')).toBe(1);
+ expect((await f.request('/datasets/student/assignment','POST',{studentName:"  Éva O'Connor  "})).status).toBe(200);
+ expect((await f.service.repo.dataset('student'))!.assigned_to).toBe("Éva O'Connor");expect(await f.service.repo.usable('plants','Plants')).toBe(0);
+ expect((await f.service.repo.dataset('student'))!.feasibility).toBe('good');
+ for(const body of [{studentName:''},{studentName:'   '},{studentName:'x'.repeat(151)},{studentName:'Ada',email:'a@example.com'},{}])expect((await f.request('/datasets/student/assignment','POST',body)).status).toBe(400);
+ const bulk=await (await f.request('/dataset-actions','POST',{ids:['student','missing'],action:'assign',studentName:'New Student'})).json() as any;
+ expect(bulk.results.map((r:any)=>r.ok)).toEqual([true,false]);expect((await f.service.repo.dataset('student'))!.assigned_to).toBe('New Student');
+ expect((await f.request('/datasets/student/assignment','POST',{studentName:null})).status).toBe(200);expect(await f.service.repo.usable('plants','Plants')).toBe(1);
+ expect(f.sqlite.prepare('SELECT COUNT(*) n FROM app_users').get()!.n).toBe(0);
+});

@@ -12,7 +12,7 @@ Start with **Activity**, dataset **Run history**, and **Activity → Overview**.
 | Analysis fails / Unknown | Read the error/log: labels, readable images, duplicate conflicts, class count, memory or runtime. Adjust limits/configuration and manually retry. Earlier results remain in history. |
 | Missing dataset | Check archive, subject/search filters, Activity and stored snapshot. Failed downloads without bytes are tracked in Activity; Datasets lists stored datasets. Incomplete uploads remain recoverable records. |
 | Download unavailable | Verify the snapshot's R2 object and current browser session. Local runner and dataset are separate downloads. Model/results artifacts require a completed analysis. |
-| Assignee missing | The person must sign in once. Service identities never appear. Unassign with the Unassigned option. |
+| Assignee missing | Enter a student name directly; student accounts are not required. Use Unassign to clear the field. |
 | Rule does not run / does not repeat | Check enabled state, local timezone/time, preview, today's execution, outstanding target and caps. Run now consumes today's allowance; failed analyses need manual retry. |
 | Local runner differs/fails | Use bundled pinned dependencies, Python 3.11 and matching snapshot/checksum. Initial weight download needs Internet; numerical differences by platform are possible. Local results do not update the app. |
 
