@@ -27,3 +27,5 @@ Dataset details expose provenance, settings, results, artifacts and run history.
 Advanced navigation retains metadata catalog, uploads, experiment runs, methodology and infrastructure checks. Old project/run links and APIs remain compatible. Future connector candidates: Zenodo, OpenML/UCI and TFDS/Torchvision; no adapters are promised for these.
 
 Student assignment is free text (up to 150 characters), with explicit Assign and Unassign actions on details and bulk selections. It does not require a student account. Ready usable inventory means completed, Good, unassigned, non-archived datasets with stored bytes. Usable-inventory daily rules fetch up to their daily cap when below the threshold; these are independent of the older outstanding-work rules.
+
+Good dataset Details includes three reproducible study suggestions: science fair, publication-oriented benchmark and applied prototype. These are proposals based on name/subject, not claims of novelty or suitability; users must verify labels, license and study design.

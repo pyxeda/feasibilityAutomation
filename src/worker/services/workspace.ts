@@ -1,3 +1,4 @@
+import {backfillProjectIdeas} from '../repositories/project-ideas';
 import {WorkspaceRepository,type Row,timestamp} from '../repositories/workspace';
 import {batchConfig,urlImport,ruleConfig,sourceConfig,interestConfig,parseJSON,type BatchConfig,type RuleConfig,type Controls} from '../../shared/workspace';
 import {sourceSpec} from '../../shared/projects';
@@ -114,7 +115,7 @@ export class WorkspaceService {
  async migrateUploads(){for(const run of await this.repo.unlinked()){const object=await this.env.ARTIFACTS.head(`runs/${run.id}/dataset.zip`);if(!object){await this.repo.activity(run.id,'system','upload_incomplete',{runId:run.id,name:run.name},'failed','incomplete-'+run.id);continue;}await this.shareUpload(run.id);}}
 
  async migrateSnapshots(){for(const p of await this.repo.missingSnapshots()){const runId=p.dataset_key.split('/')[1];const run=await findRun(this.env,runId),obj=await this.env.ARTIFACTS.head(p.dataset_key);if(run&&obj)await this.repo.snapshot(p,run,obj,parseJSON(run.result));}}
- async reconcile(){try{await this.locked('orchestration',async()=>{await this.repo.syncItems();await this.followups();await this.migrateUploads();await this.migrateSnapshots();await this.dispatchPendingExecutions();for(const b of (await this.repo.runningBatches()).slice(0,1))await this.stepBatch(b);});}finally{await this.dispatch();}}
+ async reconcile(){try{await this.locked('orchestration',async()=>{await this.repo.syncItems();await this.followups();await this.migrateUploads();await this.migrateSnapshots();await backfillProjectIdeas(this.env);await this.dispatchPendingExecutions();for(const b of (await this.repo.runningBatches()).slice(0,1))await this.stepBatch(b);});}finally{await this.dispatch();}}
  async scheduled(now=new Date()){
  try{await this.reconcile();}catch(error){console.error(JSON.stringify({event:'workspace_reconcile_failed',message:error instanceof Error?error.message:'Unknown'}));}
  for(const raw of await this.repo.settings('rule')){const {id,...fields}=raw;const rule=ruleConfig.parse(fields);if(rule.enabled&&(!rule.startsOn||localClock(now,rule.timezone).date>=rule.startsOn)&&localClock(now,rule.timezone).time>=rule.time){try{await this.executeRule(id as string,'automation:'+id,now);}catch(error){await this.repo.activity(id as string,'system','automation_failed',{error:error instanceof Error?error.message:'Unknown'},'failed');}}}

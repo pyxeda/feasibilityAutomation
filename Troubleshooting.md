@@ -17,3 +17,5 @@ Start with **Activity**, dataset **Run history**, and **Activity → Overview**.
 | Local runner differs/fails | Use bundled pinned dependencies, Python 3.11 and matching snapshot/checksum. Initial weight download needs Internet; numerical differences by platform are possible. Local results do not update the app. |
 
 Operational commands: `npx wrangler tail`, `npx wrangler deployments list`, `npx wrangler d1 migrations list feasibility-db --remote`. Recovery procedure: [Deployment.md](Deployment.md). Known limits: CPU-only training, four hours/job, no automatic paid-training retries or artifact deletion, and no external alert delivery.
+
+Missing project ideas: confirm current feasibility is Good and the current analysis completed. Reconciliation fills up to 25 missing sets per tick; check Cron and migration 0016. Ideas remain tied to their originating run and are hidden during retries/Poor outcomes. They are deterministic proposals, not a literature review or publication guarantee.

@@ -38,3 +38,5 @@ Pause affected daily rules, inspect Activity/run logs, and retry failed work exp
 Pool/reporting release: apply additive migrations 0014/0015 before deploying the Worker. Keep the original singleton DO name as the first pool slot to preserve active work. No trainer image change is needed. The pool has three CPU slots; dedicated URL imports allocate additional per-run trainers. Verify distinct run claims, daily/monthly summaries and one bounded dedicated import after rollout.
 
 Work on `main` and push after `npm run validate:release` passes, as authorized by Amit. The release gate includes all JavaScript/catalog checks, populated migrations, build and Python tests. It uses `training/.venv` when present; set `FEASIBILITY_PYTHON` for another environment. Active-job preservation and bounded live checks remain required for runtime changes.
+
+Project ideas: apply additive migration 0016 before deploying the Worker. Minute reconciliation backfills up to 25 current Good analyses per tick without retraining or interrupting active jobs. Verify Details and `dataset_project_ideas` coverage before declaring backfill complete.

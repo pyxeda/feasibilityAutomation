@@ -3,6 +3,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,readdirSync} from 'node:fs';
 import {Hono} from 'hono';
 import {unzipSync,strFromU8} from 'fflate';
+import {backfillProjectIdeas,saveProjectIdeas} from '../src/worker/repositories/project-ideas';
 import {WorkspaceService,localClock,nextRun} from '../src/worker/services/workspace';
 import {workspace} from '../src/worker/routes/workspace';
 import {projects} from '../src/worker/routes/projects';
@@ -175,4 +176,32 @@ it('supports free-text student assignment, bulk partial results, validation and 
  expect(bulk.results.map((r:any)=>r.ok)).toEqual([true,false]);expect((await f.service.repo.dataset('student'))!.assigned_to).toBe('New Student');
  expect((await f.request('/datasets/student/assignment','POST',{studentName:null})).status).toBe(200);expect(await f.service.repo.usable('plants','Plants')).toBe(1);
  expect(f.sqlite.prepare('SELECT COUNT(*) n FROM app_users').get()!.n).toBe(0);
+});
+
+
+describe('Good dataset project ideas',()=>{
+ it('persists three distinct study plans on completion and deduplicates repeated events',async()=>{
+  const f=fixture();await f.project();await f.service.queue('dataset1','analysis','alice@example.com','ideas-run');
+  const result={holdoutMetrics:{accuracy:.95}};
+  await updateRun(f.env,'ideas-run','completed',null,result);await updateRun(f.env,'ideas-run','completed',null,result);await backfillProjectIdeas(f.env);
+  const detail=await (await f.request('/datasets/dataset1')).json() as any;
+  expect(detail.projectIdeas.run_id).toBe('ideas-run');expect(detail.projectIdeas.ideas).toHaveLength(3);
+  expect(detail.projectIdeas.ideas.map((i:any)=>i.type)).toEqual(['Science fair','Publication','Applied prototype']);
+  expect(detail.projectIdeas.ideas.every((i:any)=>i.title.includes('Flowers')&&i.question&&i.method&&i.deliverable)).toBe(true);
+  expect(f.sqlite.prepare('SELECT COUNT(*) n FROM dataset_project_ideas').get()!.n).toBe(1);
+  expect(f.sqlite.prepare("SELECT COUNT(*) n FROM workspace_activity WHERE action='project_ideas_created'").get()!.n).toBe(1);
+ });
+ it('backfills existing Good datasets including archives and repairs a missed handoff',async()=>{
+  const f=fixture();for(const id of ['old','archived']){await f.project(id);await f.service.queue(id,'analysis','alice@example.com',id+'-analysis');await updateRun(f.env,id+'-analysis','completed',null,{holdoutMetrics:{accuracy:.9}});}
+  await f.service.repo.archive('archived','alice@example.com',true);
+  f.sqlite.exec('DELETE FROM dataset_project_ideas');await backfillProjectIdeas(f.env);await backfillProjectIdeas(f.env);
+  expect(f.sqlite.prepare('SELECT COUNT(*) n FROM dataset_project_ideas').get()!.n).toBe(2);
+ });
+ it('does not suggest ideas for failed, Poor, Unknown or fetch runs and preserves old ideas during retries',async()=>{
+  const f=fixture();await f.project();await f.service.queue('dataset1','analysis','alice@example.com','good');await updateRun(f.env,'good','completed',null,{holdoutMetrics:{accuracy:.9}});
+  await f.service.queue('dataset1','analysis','alice@example.com','retry');await updateRun(f.env,'retry','failed','Timeout');await saveProjectIdeas(f.env,'good');await backfillProjectIdeas(f.env);
+  expect((await f.service.repo.detail('dataset1'))!.projectIdeas).toBeNull();expect(f.sqlite.prepare('SELECT COUNT(*) n FROM dataset_project_ideas').get()!.n).toBe(1);
+  for(const [id,kind,status,result] of [['poor','analysis','completed',{holdoutMetrics:{accuracy:.2}}],['unknown','analysis','completed',{}],['fetch-only','fetch','completed',{}]] as const){await f.project(id);await f.service.queue(id,kind,'alice@example.com',id);await updateRun(f.env,id,status,null,result);await saveProjectIdeas(f.env,id);}
+  await backfillProjectIdeas(f.env);expect(f.sqlite.prepare('SELECT COUNT(*) n FROM dataset_project_ideas').get()!.n).toBe(1);
+ });
 });
