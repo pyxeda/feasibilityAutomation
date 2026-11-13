@@ -72,3 +72,11 @@ The grouping is editorial, not an AIClub ranking. It uses [AIClub's interdiscipl
 - Automatic review initially required explicit main-branch publication authorization. Amit subsequently authorized working directly on main and pushing after tests pass; the project workflow and complete release gate now record this instruction.
 
 - Expanded regression coverage for real D1 claim races, simultaneous URL submissions, dedicated handoff after archive, repeated completion timestamps and R2 artifact persistence recovery. `npm run validate:release` now gates pushes on all Worker/client, catalog, migration, build and Python checks.
+
+## Daily usable inventory and student assignment · 2026-11-12 (Pacific)
+
+- Deployed `941e6db`, Worker `6d0debc9-d61c-4119-aa9c-f81ea891e545`. All 186 tests passed (102 Worker/client, 51 catalog, 33 Python), plus type checks, migration checks and production build.
+- Assignment now accepts a free-text student name (trimmed, case-preserving, maximum 150 characters); no student account is required. Details and bulk actions provide explicit Assign/Unassign. Existing assignment values remain intact, and legacy email payloads remain compatible. Browser verification assigned and unassigned a synthetic student on an archived smoke record.
+- Added usable-inventory rules alongside existing outstanding-work rules. Ready usable means completed Good, unassigned, non-archived datasets with stored bytes. Below threshold, request the daily download cap and automatic analysis; at threshold, skip. Existing backlog does not suppress this condition. First scheduled date prevents an after-hours setup from running immediately.
+- Enabled ten audited, schema-validated rules, one per saved interest: 08:00 America/Los_Angeles starting November 13, threshold five, one successful download, three attempts and one automatic analysis per local day. Existing shared-pool limits and fetch defaults apply. D1 and browser checks confirmed all ten configurations and zero premature executions.
+- Live Healthcare preview showed one ready usable dataset and one planned new download/automatic analysis. Regression tests cover equality at five, assignment/archive exclusion, backlog independence, first-date scheduling, daily idempotency, Unicode student names, bulk partial outcomes and assignment-driven inventory changes.

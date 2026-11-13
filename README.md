@@ -70,7 +70,7 @@ Large metric summaries (>500,000 JSON characters) remain in the full R2 results/
 
 ## Legacy project API (0.2 compatibility)
 
-The legacy project API and metadata catalog remain available. The current UI uses **Datasets** and **Get datasets**; successful downloads automatically queue analysis. The normalized fetched snapshot feeds ResNet152 directly; manual download/upload is not required. Both operations use the same three-slot pool, and each has a visible capped runtime budget. No automatic recurring processing is enabled.
+The legacy project API and metadata catalog remain available. The current UI uses **Datasets** and **Get datasets**; successful downloads automatically queue analysis. The normalized fetched snapshot feeds ResNet152 directly; manual download/upload is not required. Both operations use the same three-slot pool, and each has a visible capped runtime budget. Daily processing is configured through Automation.
 
 Public fetch supports Kaggle image archives and Hugging Face embedded-image/ClassLabel Parquet, raw image folders, or a single ZIP. No credentials, gated/private access, arbitrary image URLs or remote dataset scripts. See training/README.md for formats and restrictions. Provider license metadata is informational, not a rights guarantee.
 
