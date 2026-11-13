@@ -70,3 +70,11 @@ it('does not start a job already claimed by another pool slot',async()=>{
  vi.mocked(claimRun).mockResolvedValue(false);const {trainer,fetch}=setup();
  expect((await trainer.fetch(req('shared'))).status).toBe(409);expect(fetch).not.toHaveBeenCalled();
 });
+
+it('retries artifact persistence without reporting completion or destroying the running container',async()=>{
+ const {trainer,fetch,artifacts,container,storage}=setup({runId:'persist',phase:'running',started:Date.now(),deadline:Date.now()+100000,cursor:0});
+ fetch.mockImplementation(async(url:string)=>url.includes('/events')?Response.json({events:[]}):url.endsWith('/status')?Response.json({status:'completed',result:{accuracy:1}}):new Response('artifact'));
+ artifacts.put.mockRejectedValueOnce(new Error('R2 temporarily unavailable'));await trainer.alarm();
+ expect(updateRun).not.toHaveBeenCalled();expect(container.destroy).not.toHaveBeenCalled();expect(storage.setAlarm).toHaveBeenCalled();
+ await trainer.alarm();expect(updateRun).toHaveBeenCalledWith(expect.anything(),'persist','completed',null,{accuracy:1});expect(container.destroy).toHaveBeenCalledOnce();
+});

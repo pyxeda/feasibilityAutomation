@@ -6,7 +6,7 @@ import {unzipSync,strFromU8} from 'fflate';
 import {WorkspaceService,localClock,nextRun} from '../src/worker/services/workspace';
 import {workspace} from '../src/worker/routes/workspace';
 import {projects} from '../src/worker/routes/projects';
-import {updateRun} from '../src/worker/repositories/runs';
+import {updateRun,claimRun} from '../src/worker/repositories/runs';
 import {authenticate} from '../src/worker/adapters/cloudflareAccess';
 import {ruleConfig} from '../src/shared/workspace';
 import {localKit} from '../src/worker/services/local-kit';
@@ -106,6 +106,7 @@ describe('dedicated URL imports',()=>{
   const response=await f.request('/dataset-imports','POST',body,'url-one');expect(response.status).toBe(202);const result=await response.json() as any;
   expect((await f.request('/dataset-imports','POST',body,'url-one')).status).toBe(202);
   let run=f.sqlite.prepare('SELECT * FROM feasibility_runs WHERE id=?').get(result.runId)!;expect(run.execution_mode).toBe('dedicated');expect(await f.service.repo.pending()).toBeNull();
+  await f.service.repo.archive(result.datasetId,'alice@example.com',true);
   f.objects.set(`runs/${result.runId}/dataset.zip`,'PKxx');await updateRun(f.env,result.runId,'completed',null,{kind:'fetch'});await f.service.followups();await f.service.followups();
   const child=f.sqlite.prepare('SELECT * FROM feasibility_runs WHERE parent_run_id=?').all(result.runId);expect(child).toHaveLength(1);expect(child[0].execution_mode).toBe('dedicated');
  });
@@ -120,4 +121,24 @@ describe('dedicated URL imports',()=>{
   f.env.TRAINER={idFromName:(name:string)=>name,get:(name:string)=>({fetch:async(url:string)=>{if(url.endsWith('/status'))return Response.json({busy:true});called.push(name);return new Response(null,{status:200});}})} as any;
   await f.service.dispatch();expect(called).toEqual(['ondemand-'+result.runId]);
  });
+});
+
+it('atomically grants a real database claim to one slot and retains it after service recreation',async()=>{
+ const f=fixture();await f.project('claim');await f.service.queue('claim','analysis','alice@example.com','claim-run');
+ const claims=await Promise.all([claimRun(f.env,'claim-run','slot-a'),claimRun(f.env,'claim-run','slot-b')]);
+ expect(claims.filter(Boolean)).toHaveLength(1);expect(await new WorkspaceService(f.env).repo.pending()).toBeNull();
+ await updateRun(f.env,'claim-run','completed');expect(await claimRun(f.env,'claim-run','slot-c')).toBe(false);
+});
+it('prevents simultaneous URL submissions from creating duplicate source records or jobs',async()=>{
+ const f=fixture(),body={url:'https://public.example/concurrent.zip'};
+ const responses=await Promise.all([f.request('/dataset-imports','POST',body,'one'),f.request('/dataset-imports','POST',body,'two')]);
+ expect(responses.map(r=>r.status).sort()).toEqual([202,409]);
+ expect(f.sqlite.prepare("SELECT COUNT(*) n FROM feasibility_runs WHERE execution_mode='dedicated'").get()!.n).toBe(1);
+ expect(f.sqlite.prepare('SELECT COUNT(*) n FROM source_registry').get()!.n).toBe(1);
+});
+it('retains the original completion date when a terminal event is delivered again',async()=>{
+ const f=fixture();await f.project('date');await f.service.queue('date','analysis','alice@example.com','date-run');await updateRun(f.env,'date-run','completed');
+ const first=f.sqlite.prepare("SELECT finished_at FROM feasibility_runs WHERE id='date-run'").get()!.finished_at;
+ await updateRun(f.env,'date-run','completed');expect(f.sqlite.prepare("SELECT finished_at FROM feasibility_runs WHERE id='date-run'").get()!.finished_at).toBe(first);
+ const rows=await f.service.repo.activitySummary('day','','','');expect(rows.reduce((n,r)=>n+r.completed,0)).toBe(1);
 });

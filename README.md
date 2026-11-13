@@ -45,7 +45,7 @@ Development bypass only works with ENVIRONMENT=local, ALLOW_DEV_AUTH=true and lo
 ## Deployment
 
 ```
-npm run validate
+npm run validate:release
 npm run cf:migrate:remote
 npm run cf:deploy
 ```

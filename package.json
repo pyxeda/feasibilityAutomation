@@ -15,6 +15,7 @@
     "test": "vitest run",
     "validate:migrations": "node scripts/validate-migrations.mjs",
     "validate": "npm run typecheck && npm run validate:migrations && npm test && npm run test:catalog && npm run build",
+    "validate:release": "node scripts/validate-release.mjs",
     "cf:types": "wrangler types --env-interface CloudflareBindings --include-runtime false",
     "cf:deploy": "wrangler deploy",
     "cf:deploy:dry-run": "wrangler deploy --dry-run",
