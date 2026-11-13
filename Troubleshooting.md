@@ -1,0 +1,19 @@
+# Feasibility Automation — troubleshooting
+
+Start with **Activity**, dataset **Run history**, and **Activity → Overview**. For request failures use the displayed request ID in Worker logs; for training use the run ID and retained R2 `log.jsonl`. Infrastructure checks probe Access/D1/R2 only, not training.
+
+| Symptom | Check / action |
+|---|---|
+| Sign-in / “Failed to fetch” | Use “Sign in again” or reload. Confirm API Access app retains the staff policy, Google instant authentication, cookie path scoping and the configured API audience. Do not add a bypass. |
+| External API returns redirect/401 | Send both service-token headers to `/api/*`; verify expiry, Service Auth policy and exact client-ID allowlist. Do not follow redirects while diagnosing. `/api/me`, browser handoff and UI routes intentionally reject machine identities. |
+| Batch below requested target | Inspect attempt failures and stop reason: success, attempt or search budget, or exhausted sources. Targets count validated downloads, not Good analyses. Existing/archived sources are skipped. |
+| Queued for a long time | One trainer serves all jobs. Check running work, Cron reconciliation and Queue health. Queue delivery outages retain accepted work in D1. Repeated dispatch failure is explicit; retry after fixing the cause. |
+| Fetch fails | Confirm public/supported format, repository/revision/columns, archive layout and byte/image/runtime budget. Gated/private data and arbitrary URLs embedded in datasets are unsupported. |
+| Analysis fails / Unknown | Read the error/log: labels, readable images, duplicate conflicts, class count, memory or runtime. Adjust limits/configuration and manually retry. Earlier results remain in history. |
+| Missing dataset | Check archive, subject/search filters, Activity and stored snapshot. Failed downloads without bytes are tracked in Activity; Datasets lists stored datasets. Incomplete uploads remain recoverable records. |
+| Download unavailable | Verify the snapshot's R2 object and current browser session. Local runner and dataset are separate downloads. Model/results artifacts require a completed analysis. |
+| Assignee missing | The person must sign in once. Service identities never appear. Unassign with the Unassigned option. |
+| Rule does not run / does not repeat | Check enabled state, local timezone/time, preview, today's execution, outstanding target and caps. Run now consumes today's allowance; failed analyses need manual retry. |
+| Local runner differs/fails | Use bundled pinned dependencies, Python 3.11 and matching snapshot/checksum. Initial weight download needs Internet; numerical differences by platform are possible. Local results do not update the app. |
+
+Operational commands: `npx wrangler tail`, `npx wrangler deployments list`, `npx wrangler d1 migrations list feasibility-db --remote`. Recovery procedure: [Deployment.md](Deployment.md). Known limits: CPU-only training, four hours/job, no automatic paid-training retries or artifact deletion, and no external alert delivery.

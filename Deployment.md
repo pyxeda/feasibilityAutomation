@@ -1,0 +1,37 @@
+# Feasibility Automation — deployment
+
+App: https://feasibility.schovia.work · Repository: https://github.com/pyxeda/feasibilityAutomation. Deploy from reconciled `main`; `wrangler.jsonc` is the resource/binding source of truth. Standard Schovia Access/Cloudflare setup applies.
+
+## Release
+
+```sh
+npm ci
+npm run validate
+training/.venv/bin/python -m unittest discover -s training/tests -v
+npx wrangler deploy --dry-run
+npx wrangler d1 migrations list feasibility-db --remote
+# Before a migration, record a D1 Time Travel bookmark and check active work.
+npx wrangler d1 migrations apply feasibility-db --remote
+npx wrangler deploy
+```
+
+Python environment: Python 3.11, `python3.11 -m venv training/.venv`, then install `training/requirements.txt`. The Worker deployment uses the existing immutable trainer digest. For trainer changes, test/build/publish the container first, pin its digest in Wrangler, deploy, and repeat a bounded fetch → analysis smoke. Do not replace an active trainer during rollout.
+
+Verify staff sign-in, API denial without credentials, all five pages, dataset/artifact downloads and rule preview. Keep new daily rules disabled until their preview and end-to-end checks pass. Preserve previous Worker version and schema compatibility for rollback. Detailed evidence: [release verification](docs/release-verification.md).
+
+Cloudflare Workers Builds/GitHub automatic deployment is **not connected**; releases currently use Wrangler. No GitHub Actions deployment and no external alert destination are configured.
+
+## Where to enter the API keys
+
+No keys are needed in the web app or its built-in Automation page. Store the copied pair in your external caller's secret manager/environment:
+
+| Stored value | Environment name | HTTP header |
+|---|---|---|
+| Client ID | `CF_ACCESS_CLIENT_ID` | `CF-Access-Client-Id` |
+| Client Secret | `CF_ACCESS_CLIENT_SECRET` | `CF-Access-Client-Secret` |
+
+In Postman, enter the pair under **Headers** on a request to `https://feasibility.schovia.work/api/overview`. In a script/CI runner, inject the two environment variables and send those headers on every request. Do not enter them as Kaggle/Hugging Face credentials, Worker source variables, URL parameters or frontend settings. The app already recognizes this one-year service credential; no additional app-side secret is required. See [API examples](docs/workspace-api.md).
+
+## Recovery
+
+Pause affected daily rules, inspect Activity/run logs, and retry failed work explicitly. Busy queued work requires no retry. Roll back the Worker with `npx wrangler rollback <version-id>` only after checking schema compatibility; never reverse populated migrations blindly. R2 snapshots/history remain intact. Rotate the API credential before expiry; update its exact allowlisted client ID and verify API-only scope.
