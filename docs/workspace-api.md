@@ -22,6 +22,7 @@ The UI, external callers, and daily rules use the same services. Every HTTP endp
 | POST `/api/datasets/:id/archive` or `/restore` | Hide / restore; existing work finishes |
 | POST `/api/dataset-actions` | `{ids: [...], action: "analyze|assign|archive|restore", email?: string|null}`; per-row outcomes |
 | GET `/api/activity?before=123&dataset=id&status=failed` | 50 indexed events, newest first; use last ID for older events |
+| GET `/api/activity/summary?period=day` | Completed/failed operations by day or month; optional `from`, `to`, `subject`; UTC finish dates, includes archived history |
 | GET `/api/overview?archived=all` | Full-database operational groups; archived excluded by default |
 | GET/POST `/api/automation/rules` | List / create rules; paused by default |
 | PUT `/api/automation/rules/:id` | Replace settings and enable/pause |
@@ -64,7 +65,7 @@ Successful downloads count separately from analysis outcomes. Batch work uses sn
 
 Every minute a small scheduled handler reconciles pending work and evaluates due rules. Each rule executes at most once per local calendar date. Missed days are not replayed; a missing spring-forward clock minute executes at the next eligible tick, and fall-back repeats do not duplicate the date. Disabled rules do not run automatically. Run now consumes the same daily execution.
 
-Count outstanding non-archived, non-failed first analyses plus download reservations. Reserve automatic-analysis slots for new downloads before selecting existing unprocessed datasets oldest first. A failed analysis requires manual retry. Queue processing remains single-concurrency CPU. Per-operation ceilings are 20 GiB network bytes / 1 GiB extracted or normalized snapshot / 10,000 images / four hours; these are runtime bounds, not an account billing cap.
+Count outstanding non-archived, non-failed first analyses plus download reservations. Reserve automatic-analysis slots for new downloads before selecting existing unprocessed datasets oldest first. A failed analysis requires manual retry. Queue wake-up handling is serialized; dispatch fills up to three CPU container slots. Per-operation ceilings are 20 GiB network bytes / 1 GiB extracted or normalized snapshot / 10,000 images / four hours; these are runtime bounds, not an account billing cap.
 
 ## Machine authentication setup
 
@@ -92,3 +93,9 @@ Apply migration 0012 before deploying the Worker. It reconstructs the provider c
 Publish the trainer image containing `public_zip.py`, then pin its immutable digest in Wrangler. Do not activate ZIP sources on a Worker using the old image. New rules are paused. Verify a bounded live download-to-analysis chain and download artifacts before enabling daily rules.
 
 Fetch defaults are 20 GiB cumulative network bytes, 10,000 images and 30 minutes. Saved per-dataset overrides and already accepted jobs retain their recorded controls. A single archive must fit available container disk alongside its extraction; the 20 GiB network budget is not a storage guarantee.
+
+## Dedicated URL imports
+
+`POST /api/dataset-imports` accepts `{url, name?, subjectArea?, controls?}` and an optional `Idempotency-Key`; returns `202` with `runId`, `datasetId`, `statusUrl`, and `executionMode: dedicated`. Public HTTPS ZIP URLs and Kaggle/Hugging Face repository URLs are supported. Network/redirect/archive validation is unchanged. Existing source identity is reused, archives require restore, and active datasets return a conflict.
+
+Each URL import uses its own Durable Object/container, outside the three shared slots. Automatic analysis inherits dedicated execution. Idle containers are destroyed, and the usual per-job limits apply. Dedicated imports consume additional compute and remain subject to Cloudflare capacity. Retries through the ordinary dataset action use the shared pool.

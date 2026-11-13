@@ -67,3 +67,57 @@ describe('daily replenishment',()=>{
  it('handles Pacific DST and creates future local daily times',()=>{expect(localClock(new Date('2026-11-01T08:30:00Z'),'America/Los_Angeles').time).toBe('01:30');expect(localClock(new Date('2026-11-01T09:30:00Z'),'America/Los_Angeles').time).toBe('01:30');const rule=ruleConfig.parse({name:'Daily',interestId:'plants',sourceIds:['huggingface']});expect(nextRun(rule,new Date('2026-11-01T12:00:00Z'))).toBe('2026-11-01T16:00:00.000Z');});
  it('requires a verified allowlisted machine identity and denies UI access',async()=>{const env={CF_ACCESS_TEAM_DOMAIN:'schovia.cloudflareaccess.com',CF_ACCESS_AUD:'aud',CF_ACCESS_SERVICE_IDS:'known.access'} as Env;const verify=async()=>({common_name:'known.access'});const result=await authenticate(new Request('https://feasibility.schovia.work/api/datasets',{headers:{'Cf-Access-Jwt-Assertion':'jwt'}}),env,verify);expect(result.kind).toBe('service');await expect(authenticate(new Request('https://feasibility.schovia.work/',{headers:{'Cf-Access-Jwt-Assertion':'jwt'}}),env,verify)).rejects.toThrow();await expect(authenticate(new Request('https://feasibility.schovia.work/api/datasets',{headers:{'Cf-Access-Jwt-Assertion':'jwt'}}),env,async()=>({common_name:'unknown.access'}))).rejects.toThrow();});
 });
+
+describe('trainer pool and operation summaries',()=>{
+ it('admits at most three jobs across concurrent dispatches and refills an idle slot',async()=>{
+  const f=fixture();for(let i=0;i<4;i++){await f.project('pool'+i);await f.service.queue('pool'+i,'analysis','alice@example.com','job'+i);}
+  const active=new Map<string,string>(),starts=new Map<string,number>();let peak=0;
+  f.env.TRAINER={idFromName:(name:string)=>name,get:(slot:string)=>({fetch:async(url:string,init?:RequestInit)=>{
+   if(url.endsWith('/status'))return Response.json({busy:active.has(slot)});
+   if(active.has(slot))return new Response(null,{status:409});const {runId}=JSON.parse(init!.body as string);
+   const claimed=await f.service.repo.run("UPDATE feasibility_runs SET trainer_slot=?,trainer_claimed_at=? WHERE id=? AND trainer_slot IS NULL AND status='queued'",slot,new Date().toISOString(),runId);
+   if(!claimed.meta.changes)return new Response(null,{status:409});active.set(slot,runId);peak=Math.max(peak,active.size);starts.set(runId,(starts.get(runId)??0)+1);await updateRun(f.env,runId,'running');return new Response(null,{status:200});
+  }})} as any;
+  await Promise.all([f.service.dispatch(),f.service.dispatch()]);expect(active.size).toBe(3);expect(peak).toBe(3);expect([...starts.values()]).toEqual([1,1,1]);
+  const slot='pool-2',finished=active.get(slot)!;await updateRun(f.env,finished,'completed');active.delete(slot);await f.service.dispatch();
+  expect(active.size).toBe(3);expect(starts.size).toBe(4);expect([...starts.values()].every(n=>n===1)).toBe(true);
+ });
+ it('preserves legacy singleton occupancy and recovers abandoned startup claims',async()=>{
+  const f=fixture();await f.project('stale');await f.service.queue('stale','analysis','alice@example.com','stale-job');
+  await f.service.repo.run("UPDATE feasibility_runs SET trainer_slot='lost-slot',trainer_claimed_at='2000-01-01T00:00:00Z' WHERE id='stale-job'");
+  await f.service.dispatch();expect((await f.service.repo.dataset('stale'))!.stage).toBe('failed');
+  expect(f.sqlite.prepare("SELECT error FROM feasibility_runs WHERE id='stale-job'").get()!.error).toContain('startup was interrupted');
+ });
+ it('counts finished runs by day and month, including failed fetches, retries and archives',async()=>{
+  const f=fixture();const entries=[['a','fetch','completed','2026-01-31T23:59:00Z'],['b','analysis','failed','2026-02-01T00:01:00Z'],['c','analysis','completed','2026-02-02T12:00:00Z']] as const;
+  for(const [id,kind,status,date] of entries){await f.project(id);await f.service.queue(id,kind,'alice@example.com',id+'-run');await updateRun(f.env,id+'-run',status);await f.service.repo.run('UPDATE feasibility_runs SET finished_at=? WHERE id=?',date,id+'-run');}
+  await f.service.repo.archive('b','alice@example.com',true);
+  const daily=await (await f.request('/activity/summary')).json() as any;expect(daily.items).toHaveLength(3);expect(daily.items[1]).toMatchObject({period:'2026-02-01',failed:1,analysis_failed:1});
+  const monthly=await (await f.request('/activity/summary?period=month')).json() as any;expect(monthly.items[0]).toMatchObject({period:'2026-02',completed:1,failed:1});expect(monthly.items[1]).toMatchObject({period:'2026-01',fetch_completed:1});
+  expect((await (await f.request('/activity/summary?from=2026-02-01&to=2026-02-01')).json() as any).items).toHaveLength(1);
+  expect((await f.request('/activity/summary?period=year')).status).toBe(400);expect((await f.request('/activity/summary?from=2026-02-30')).status).toBe(400);
+  expect((await f.request('/activity/summary?from=2026-02-02&to=2026-02-01')).status).toBe(400);
+ });
+});
+
+describe('dedicated URL imports',()=>{
+ it('imports a public ZIP once and carries dedicated execution through automatic analysis',async()=>{
+  const f=fixture(),body={url:'https://public.example/images.zip',name:'My images',subjectArea:'Plants'};
+  const response=await f.request('/dataset-imports','POST',body,'url-one');expect(response.status).toBe(202);const result=await response.json() as any;
+  expect((await f.request('/dataset-imports','POST',body,'url-one')).status).toBe(202);
+  let run=f.sqlite.prepare('SELECT * FROM feasibility_runs WHERE id=?').get(result.runId)!;expect(run.execution_mode).toBe('dedicated');expect(await f.service.repo.pending()).toBeNull();
+  f.objects.set(`runs/${result.runId}/dataset.zip`,'PKxx');await updateRun(f.env,result.runId,'completed',null,{kind:'fetch'});await f.service.followups();await f.service.followups();
+  const child=f.sqlite.prepare('SELECT * FROM feasibility_runs WHERE parent_run_id=?').all(result.runId);expect(child).toHaveLength(1);expect(child[0].execution_mode).toBe('dedicated');
+ });
+ it('recognizes provider repository URLs and rejects unsafe URL syntax before dispatch',async()=>{
+  const f=fixture();for(const url of ['http://public.example/data.zip','https://u:password@public.example/data.zip','https://public.example:444/data.zip','https://public.example/data.zip#fragment','https://kaggle.com/not-a-dataset'])expect((await f.request('/dataset-imports','POST',{url})).status).toBe(400);
+  const result=await (await f.request('/dataset-imports','POST',{url:'https://huggingface.co/datasets/owner/images'})).json() as any;
+  expect((await f.service.repo.dataset(result.datasetId))!.source_provider).toBe('huggingface');
+  expect((await f.request('/dataset-imports','POST',{url:'https://huggingface.co/datasets/owner/images'})).status).toBe(409);
+ });
+ it('routes dedicated jobs outside an occupied three-slot pool',async()=>{
+  const f=fixture(),result=await (await f.request('/dataset-imports','POST',{url:'https://public.example/images.zip'})).json() as any;const called:string[]=[];
+  f.env.TRAINER={idFromName:(name:string)=>name,get:(name:string)=>({fetch:async(url:string)=>{if(url.endsWith('/status'))return Response.json({busy:true});called.push(name);return new Response(null,{status:200});}})} as any;
+  await f.service.dispatch();expect(called).toEqual(['ondemand-'+result.runId]);
+ });
+});

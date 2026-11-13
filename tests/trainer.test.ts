@@ -1,20 +1,20 @@
 import {beforeEach,describe,expect,it,vi} from 'vitest';
 vi.mock('cloudflare:workers',()=>({DurableObject:class {ctx:any;env:any;constructor(ctx:any,env:any){this.ctx=ctx;this.env=env;}}}));
-vi.mock('../src/worker/repositories/runs',()=>({findRun:vi.fn(),updateRun:vi.fn(),logEvent:vi.fn()}));
+vi.mock('../src/worker/repositories/runs',()=>({findRun:vi.fn(),updateRun:vi.fn(),logEvent:vi.fn(),claimRun:vi.fn()}));
 import {Trainer} from '../src/worker/services/trainer';
-import {findRun,updateRun,logEvent} from '../src/worker/repositories/runs';
+import {findRun,updateRun,logEvent,claimRun} from '../src/worker/repositories/runs';
 function setup(active?:any){
  const data=new Map<string,any>();if(active)data.set('active',active);
  const fetch=vi.fn(async(url:string)=>new Response(JSON.stringify(url.includes('/events')?{events:[]}:{status:'running'})));
  const container={running:true,getTcpPort:()=>({fetch}),setInactivityTimeout:vi.fn(),destroy:vi.fn(),start:vi.fn(),images:{base:'image'}};
  const storage={get:vi.fn(async(k:string)=>data.get(k)),put:vi.fn(async(k:string,v:any)=>{data.set(k,structuredClone(v));}),delete:vi.fn(async(k:string)=>data.delete(k)),setAlarm:vi.fn(),deleteAlarm:vi.fn()};
- let lock=Promise.resolve();const ctx={container,storage,blockConcurrencyWhile:(fn:any)=>{const next=lock.then(fn);lock=next.catch(()=>{});return next;}};
+ let lock=Promise.resolve();const ctx={id:{toString:()=>'test-slot'},container,storage,blockConcurrencyWhile:(fn:any)=>{const next=lock.then(fn);lock=next.catch(()=>{});return next;}};
  const artifacts={get:vi.fn(async()=>({body:new ReadableStream({start(c){c.enqueue(new Uint8Array([1]));c.close();}}),size:1})),put:vi.fn()};
  const trainer=new Trainer(ctx as any,{ARTIFACTS:artifacts} as any);
  return {trainer,container,storage,fetch,artifacts,data};
 }
 const req=(runId:string)=>new Request('https://worker/start',{method:'POST',body:JSON.stringify({runId})});
-beforeEach(()=>{vi.clearAllMocks();vi.mocked(findRun).mockResolvedValue({status:'queued',config:JSON.stringify({maxRunSeconds:14400})} as any);});
+beforeEach(()=>{vi.clearAllMocks();vi.mocked(claimRun).mockResolvedValue(true);vi.mocked(findRun).mockResolvedValue({status:'queued',config:JSON.stringify({maxRunSeconds:14400})} as any);});
 describe('Trainer orchestration',()=>{
  it('rejects another job and idempotently acknowledges current one',async()=>{
   const {trainer,fetch}=setup({runId:'first',started:Date.now(),deadline:Date.now()+100000,cursor:0});
@@ -59,4 +59,14 @@ it('persists normalized fetched dataset and provenance before marking fetch comp
 });
 it('does not prematurely fail a container while bounded startup is in progress',async()=>{
  const {trainer,container,storage}=setup({runId:'f',kind:'fetch',phase:'starting',started:Date.now(),deadline:Date.now()+100000,cursor:0});container.running=false;await trainer.alarm();expect(updateRun).not.toHaveBeenCalled();expect(container.destroy).not.toHaveBeenCalled();expect(storage.setAlarm).toHaveBeenCalled();
+});
+
+it('reports persisted occupancy without starting a container',async()=>{
+ const {trainer,container}=setup({runId:'legacy',deadline:Date.now()+10000});
+ expect(await (await trainer.fetch(new Request('https://trainer/status'))).json()).toEqual({busy:true,runId:'legacy'});
+ expect(container.start).not.toHaveBeenCalled();
+});
+it('does not start a job already claimed by another pool slot',async()=>{
+ vi.mocked(claimRun).mockResolvedValue(false);const {trainer,fetch}=setup();
+ expect((await trainer.fetch(req('shared'))).status).toBe(409);expect(fetch).not.toHaveBeenCalled();
 });

@@ -1,9 +1,14 @@
 import type {Env} from '../types';
+export async function claimRun(env:Env,id:string,slot:string){
+ const result=await env.DB.prepare("UPDATE feasibility_runs SET trainer_slot=?,trainer_claimed_at=? WHERE id=? AND status='queued' AND trainer_slot IS NULL").bind(slot,new Date().toISOString(),id).run();
+ return !!result.meta.changes;
+}
 export async function findRun(env:Env,id:string,owner?:string){
  return env.DB.prepare(`SELECT * FROM feasibility_runs WHERE id=?${owner?' AND (owner=? OR project_id IS NOT NULL)':''}`).bind(...(owner?[id,owner]:[id])).first<Record<string,any>>();
 }
 export async function updateRun(env:Env,id:string,status:string,error:string|null=null,result:unknown=null){
  const json=result?JSON.stringify(result):null;
+ if(['completed','failed'].includes(status))await env.DB.prepare('UPDATE feasibility_runs SET finished_at=COALESCE(finished_at,?) WHERE id=?').bind(new Date().toISOString(),id).run();
  await env.DB.prepare('UPDATE feasibility_runs SET status=?,error=?,result=COALESCE(?,result),updated_at=? WHERE id=?').bind(status,error,json&&json.length>500000?JSON.stringify({artifact:(result as {kind?:string})?.kind==='fetch'?'fetch.json':'results.json',note:'Full details are in the referenced artifact (large result).'}):json,new Date().toISOString(),id).run();
  const run=await findRun(env,id);
  if(!run?.project_id||!['running','completed','failed'].includes(status))return;

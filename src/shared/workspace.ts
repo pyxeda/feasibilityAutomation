@@ -2,6 +2,7 @@ import {z} from 'zod';
 import {fetchLimits,sourceSpec} from './projects';
 import {runConfig} from './contracts';
 export const controls=z.object({fetchLimits:fetchLimits.optional(),analysisConfig:runConfig.optional(),qualityThreshold:z.number().min(0).max(1).optional()}).strict();
+export const urlImport=z.object({url:z.string().trim().url().max(2048),name:z.string().trim().min(1).max(150).optional(),subjectArea:z.string().trim().min(1).max(150).default('Uncategorized'),controls:controls.default({})}).strict();
 const ids=z.array(z.string().min(1).max(200)).max(30);
 export const sourceConfig=z.object({name:z.string().trim().min(1).max(150),kind:z.enum(['search','repository','zip']),provider:z.enum(['kaggle','huggingface']).optional(),query:z.string().trim().max(150).optional(),source:sourceSpec.optional(),enabled:z.boolean().default(true)}).strict().superRefine((v,c)=>{if(v.kind==='search'&&!v.provider)c.addIssue({code:'custom',message:'Choose a search provider'});if(v.kind!=='search'&&(!v.source||v.kind==='zip'&&v.source.provider!=='zip'||v.kind==='repository'&&!['kaggle','huggingface'].includes(v.source?.provider??'')))c.addIssue({code:'custom',message:'Specify a matching dataset source'});});
 export const interestConfig=z.object({name:z.string().trim().min(1).max(150),description:z.string().trim().max(500).default(''),references:z.array(z.string().url().startsWith('https://').max(500)).max(5).default([]),terms:z.array(z.string().trim().min(1).max(150)).min(1).max(10),sourceIds:ids.min(1),defaults:controls.default({})}).strict();

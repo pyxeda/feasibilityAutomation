@@ -1,5 +1,5 @@
 import {WorkspaceRepository,type Row,timestamp} from '../repositories/workspace';
-import {batchConfig,ruleConfig,sourceConfig,interestConfig,parseJSON,type BatchConfig,type RuleConfig,type Controls} from '../../shared/workspace';
+import {batchConfig,urlImport,ruleConfig,sourceConfig,interestConfig,parseJSON,type BatchConfig,type RuleConfig,type Controls} from '../../shared/workspace';
 import {sourceSpec} from '../../shared/projects';
 import type {Env} from '../types';
 import {AppError} from '../lib/errors';
@@ -16,7 +16,7 @@ export class WorkspaceService {
  async idempotent(actor:string,key:string|undefined,scope:string,payload:unknown,fn:(id:string)=>Promise<unknown>){if(!key)return fn(crypto.randomUUID());if(key.length>200)return fail('Idempotency-Key is too long',400);const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(actor+'\n'+scope+'\n'+key));const id=Array.from(new Uint8Array(digest)).map(n=>n.toString(16).padStart(2,'0')).join('');const fingerprint=JSON.stringify(payload);return this.locked('request:'+id,async()=>{const prior=await this.repo.request(id);if(prior){if(prior.fingerprint!==fingerprint)return fail('Idempotency key was already used for a different request');return parseJSON(prior.result);}const result=await fn(id);await this.repo.saveRequest(id,fingerprint,result);return result;});}
  async save(kind:string,id:string,input:unknown,actor:string){const config=kind==='source'?sourceConfig.parse(input):kind==='interest'?interestConfig.parse(input):ruleConfig.parse(input);if('sourceIds' in config)for(const sourceId of config.sourceIds)if(!await this.repo.setting(sourceId,'source'))return fail('A selected source no longer exists',400);if('interestId' in config&&!await this.repo.setting(config.interestId,'interest'))return fail('Choose an existing interest',400);return this.repo.saveSetting(id,kind,config,actor);}
  async wake(){try{await this.env.JOBS.send({runId:'workspace-dispatch'});}catch(error){console.error(JSON.stringify({event:'dispatch_wake_deferred',error:error instanceof Error?error.name:'unknown'}));}}
- async queue(id:string,kind:'fetch'|'analysis',actor:string,operationId:string=crypto.randomUUID(),overrides:Controls={},parent:string|null=null){
+ async queue(id:string,kind:'fetch'|'analysis',actor:string,operationId:string=crypto.randomUUID(),overrides:Controls={},parent:string|null=null,mode:'pool'|'dedicated'='pool'){
  const prior=await findRun(this.env,operationId);if(prior)return {runId:operationId,status:prior.status,statusUrl:`/api/feasibility/runs/${operationId}`};
  const p=await this.repo.dataset(id);if(!p)return fail('Dataset not found',404);
  if(this.env.TRAINING_ENABLED!=='true')return fail('Compute runtime is not configured',503);
@@ -24,10 +24,44 @@ export class WorkspaceService {
  if(['fetch_queued','fetching','analysis_queued','analyzing'].includes(p.stage))return fail('Dataset already has queued or running work');
  if(kind==='fetch'&&p.source_provider==='upload')return fail('Upload a new dataset instead of fetching an uploaded source',400);
  if(kind==='analysis'&&(!p.dataset_key||!await this.env.ARTIFACTS.head(p.dataset_key)))return fail('Download or upload a dataset successfully before analysis');
- await this.repo.enqueue(p,kind,actor,operationId,overrides,parent);await this.wake();return {runId:operationId,status:'queued',statusUrl:`/api/feasibility/runs/${operationId}`};
+ await this.repo.enqueue(p,kind,actor,operationId,overrides,parent,mode);await this.wake();return {runId:operationId,status:'queued',statusUrl:`/api/feasibility/runs/${operationId}`};
  }
- async followups(){for(const run of await this.repo.followups()){const p=await this.repo.dataset(run.project_id);if(!p||p.current_run_id!==run.id||p.stage!=='fetched')continue;const obj=await this.env.ARTIFACTS.head(p.dataset_key);if(!obj)continue;await this.repo.snapshot(p,run,obj,parseJSON(run.result));await this.queue(p.id,'analysis',run.owner,'analysis-'+run.id,{analysisConfig:parseJSON(run.config),qualityThreshold:parseJSON<Row>(run.input_spec).qualityThreshold},run.id);}}
- async dispatch(){const pending=await this.repo.pending();if(!pending)return;const stub=this.env.TRAINER.get(this.env.TRAINER.idFromName('singleton'));try{const response=await stub.fetch('https://trainer/start',{method:'POST',body:JSON.stringify({runId:pending.id})});await response.body?.cancel();if(response.status===409||response.ok)return;throw new Error('Trainer dispatch failed');}catch{const run=await this.repo.dispatchFailed(pending.id);if(run?.status==='queued'&&run.dispatch_attempts>=5)await updateRun(this.env,pending.id,'failed','Could not dispatch the job after five attempts. Retry manually.');}}
+ async followups(){for(const run of await this.repo.followups()){const p=await this.repo.dataset(run.project_id);if(!p||p.current_run_id!==run.id||p.stage!=='fetched')continue;const obj=await this.env.ARTIFACTS.head(p.dataset_key);if(!obj)continue;await this.repo.snapshot(p,run,obj,parseJSON(run.result));await this.queue(p.id,'analysis',run.owner,'analysis-'+run.id,{analysisConfig:parseJSON(run.config),qualityThreshold:parseJSON<Row>(run.input_spec).qualityThreshold},run.id,run.execution_mode??'pool');}}
+ async dispatch(){
+ // Keep the original slot name so an in-flight singleton job survives rollout.
+ for(const run of await this.repo.abandonedClaims())await updateRun(this.env,run.id,'failed','Trainer startup was interrupted. Retry manually.');
+ const dedicated=await this.repo.all("SELECT id FROM feasibility_runs WHERE status='queued' AND execution_mode='dedicated' AND trainer_slot IS NULL ORDER BY created_at,id LIMIT 10");
+ const poolTasks=['singleton','pool-2','pool-3'].map(async name=>{
+ const stub=this.env.TRAINER.get(this.env.TRAINER.idFromName(name));
+ try{const response=await stub.fetch('https://trainer/status');if(!response.ok){await response.body?.cancel();return;}if((await response.json() as {busy:boolean}).busy)return;}catch{return;}
+ for(let attempt=0;attempt<3;attempt++){
+ const pending=await this.repo.pending();if(!pending)return;
+ try{const response=await stub.fetch('https://trainer/start',{method:'POST',body:JSON.stringify({runId:pending.id})});await response.body?.cancel();if(response.ok)return;if(response.status===409)continue;throw new Error('Trainer dispatch failed');}
+ catch{const run=await this.repo.dispatchFailed(pending.id);if(run?.status==='queued'&&run.dispatch_attempts>=5)await updateRun(this.env,pending.id,'failed','Could not dispatch the job after five attempts. Retry manually.');return;}
+ }
+ });
+ const dedicatedTasks=dedicated.map(async pending=>{
+ const stub=this.env.TRAINER.get(this.env.TRAINER.idFromName('ondemand-'+pending.id));
+ try{const response=await stub.fetch('https://trainer/start',{method:'POST',body:JSON.stringify({runId:pending.id})});await response.body?.cancel();if(response.ok||response.status===409)return;throw new Error('Dedicated dispatch failed');}
+ catch{const run=await this.repo.dispatchFailed(pending.id);if(run?.status==='queued'&&run.dispatch_attempts>=5)await updateRun(this.env,pending.id,'failed','Could not dispatch the dedicated job after five attempts. Retry manually.');}
+ });
+ await Promise.all([...poolTasks,...dedicatedTasks]);
+ }
+
+ async importURL(input:unknown,actor:string,id:string){return this.locked('orchestration',async()=>{
+ const config=urlImport.parse(input),url=new URL(config.url);
+ if(url.protocol!=='https:'||url.username||url.password||url.hash||(url.port&&url.port!=='443'))return fail('Use a public HTTPS dataset URL without credentials or a fragment',400);
+ const parts=url.pathname.split('/').filter(Boolean);let source:Row;
+ if(['kaggle.com','www.kaggle.com','huggingface.co','www.huggingface.co'].includes(url.hostname)){
+ if(parts.length!==3||parts[0]!=='datasets')return fail('Use the dataset repository URL: https://provider/datasets/owner/name',400);
+ source={provider:url.hostname.includes('kaggle')?'kaggle':'huggingface',repository:parts.slice(1).join('/')};
+ }else source={provider:'zip',repository:url.href};
+ source=sourceSpec.parse(source);const key=sourceKey(source),existing=await this.repo.registry(key);
+ const projectId=existing?.project_id??'import-'+id;
+ if(!existing&&!await this.repo.dataset(projectId))await this.repo.insertProject(projectId,actor,config.name??parts.at(-1)?.slice(0,150)??'Imported dataset',config.subjectArea,source,config.controls,null,key);
+ const operation=await this.queue(projectId,'fetch',actor,'import-fetch-'+id,config.controls,null,'dedicated');
+ return {...operation,datasetId:projectId,executionMode:'dedicated'};
+ });}
  async createBatch(input:unknown,actor:string,id:string=crypto.randomUUID(),execution:string|null=null){
  const existing=await this.repo.batch(id);if(existing)return existing;
  const config=batchConfig.parse(input);const work:Row[]=[];

@@ -1,6 +1,6 @@
 # Feasibility Automation — engineering
 
-One Cloudflare Worker hosts React/Vite assets, Hono API, Queue consumer and Cron handler. D1 stores configuration/workflow state; private R2 stores snapshots/artifacts. A singleton Durable Object controls one Python/PyTorch Container. See [API contracts](docs/workspace-api.md) and [trainer details](training/README.md).
+One Cloudflare Worker hosts React/Vite assets, Hono API, Queue consumer and Cron handler. D1 stores configuration/workflow state; private R2 stores snapshots/artifacts. Three named Durable Objects each control one Python/PyTorch Container; idle slots start only when work is queued. See [API contracts](docs/workspace-api.md) and [trainer details](training/README.md).
 
 ## Data and execution
 
@@ -18,3 +18,7 @@ One Cloudflare Worker hosts React/Vite assets, Hono API, Queue consumer and Cron
 - Analysis containers have no Internet; fetch containers only use the importer. The image includes pretrained weights. Durable Object alarms and subprocess timeouts bound execution; a stopped container becomes an explicit failure.
 - Analysis removes exact decoded-image duplicates, rejects conflicting labels, ignores existing splits, balances classes, reserves a 10% holdout, selects learning rate with five-fold CV, then refits and evaluates holdout once. No subject-level/near-duplicate leakage detection.
 - Async APIs return operation/status URLs and accept idempotency keys for fetch/dataset actions. Legacy APIs remain. Local runner bundles pinned dependencies, configuration and snapshot metadata, never service credentials.
+
+Trainer admission uses an atomic D1 claim per run and stable slot names (including the legacy singleton). Concurrent dispatches cannot start the same run twice. Queued claims abandoned during startup fail explicitly after ten minutes; busy slots do not consume dispatch retries. Completion wakes the pool and idle containers are destroyed. Activity summaries group terminal runs by persisted finish date in UTC; daily/monthly totals include archived history and count retries separately.
+
+URL imports persist `execution_mode=dedicated`; dispatch selects a separate DO per run while pool workers ignore those runs. The automatic analysis child inherits execution mode. Source identity reuse and request idempotency avoid accidental duplicate imports. New dedicated work can start concurrently with all three pool slots; platform capacity still applies.

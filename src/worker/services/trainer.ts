@@ -1,6 +1,6 @@
 import {DurableObject} from 'cloudflare:workers';
 import type {Env} from '../types';
-import {findRun,updateRun,logEvent} from '../repositories/runs';
+import {findRun,updateRun,logEvent,claimRun} from '../repositories/runs';
 type Active={runId:string;started:number;deadline:number;cursor:number;kind?:'fetch'|'analysis';phase?:'starting'|'running'};
 export class Trainer extends DurableObject<Env>{
  private starting:Promise<void>|undefined;
@@ -20,11 +20,16 @@ export class Trainer extends DurableObject<Env>{
   throw new Error(`Container readiness timeout: ${error}`);
  }
  async fetch(req:Request){
+  if(req.method==='GET'&&new URL(req.url).pathname==='/status'){
+   const active=await this.ctx.storage.get<Active>('active');
+   return Response.json({busy:!!active,runId:active?.runId??null});
+  }
   const {runId}=await req.json() as {runId:string};let state:Active|undefined,run:Record<string,any>|null=null;
   const blocked=await this.ctx.blockConcurrencyWhile(async()=>{
    const active=await this.ctx.storage.get<Active>('active');
    if(active)return active.runId===runId?200:409;
    run=await findRun(this.env,runId);if(!run||run.status!=='queued')return 409;
+   if(!await claimRun(this.env,runId,this.ctx.id.toString()))return 409;
    const config=JSON.parse(run.config),input=JSON.parse(run.input_spec??'{}');
    const kind=run.job_kind==='fetch'?'fetch':'analysis';
    const seconds=kind==='fetch'?input.limits.maxSeconds:config.maxRunSeconds;

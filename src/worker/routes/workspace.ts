@@ -23,10 +23,17 @@ for(const kind of ['source','interest','rule']){
  workspace.post('/'+path,async c=>c.json(await new WorkspaceService(c.env).save(kind,crypto.randomUUID(),await c.req.json(),c.get('identity').email),201));
  workspace.put('/'+path+'/:id',async c=>c.json(await new WorkspaceService(c.env).save(kind,c.req.param('id')!,await c.req.json(),c.get('identity').email)));
 }
+workspace.post('/dataset-imports',async c=>{const service=new WorkspaceService(c.env),input=await c.req.json(),actor=c.get('identity').email;return c.json(await service.idempotent(actor,c.req.header('Idempotency-Key'),'dataset-imports',input,id=>service.importURL(input,actor,id)),202);});
 workspace.post('/fetch-batches',async c=>{const service=new WorkspaceService(c.env),input=await c.req.json(),actor=c.get('identity').email;return c.json(await service.idempotent(actor,c.req.header('Idempotency-Key'),'fetch-batches',input,async id=>{const batch=await service.createBatch(input,actor,id);return {id:batch!.id,status:batch!.status,statusUrl:'/api/fetch-batches/'+id};}),202);});
 workspace.get('/fetch-batches',async c=>c.json({items:await new WorkspaceService(c.env).repo.batches()}));
 workspace.get('/fetch-batches/:id',async c=>{const repo=new WorkspaceService(c.env).repo,batch=await repo.batch(c.req.param('id'));if(!batch)return fail('Batch not found',404);return c.json({...batch,config:parseJSON(batch.config),items:await repo.batchItems(batch.id)});});
 workspace.get('/activity',async c=>c.json({items:await new WorkspaceService(c.env).repo.activityPage(cursor.parse(c.req.query('before')),c.req.query('dataset'),c.req.query('status'))}));
+workspace.get('/activity/summary',async c=>{
+ const day=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(v=>!Number.isNaN(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v);
+ const q=z.object({period:z.enum(['day','month']).default('day'),from:day.optional(),to:day.optional(),subject:z.string().max(150).default('')}).strict().parse(c.req.query());
+ if(q.from&&q.to&&q.from>q.to)return fail('Date range is reversed',400);
+ return c.json({period:q.period,timezone:'UTC',items:await new WorkspaceService(c.env).repo.activitySummary(q.period,q.from??'',q.to??'',q.subject)});
+});
 workspace.get('/overview',async c=>c.json({groups:await new WorkspaceService(c.env).repo.overview(c.req.query('archived')==='all')}));
 workspace.post('/automation/preview',async c=>{const service=new WorkspaceService(c.env),rule=ruleConfig.parse(await c.req.json());return c.json({...await service.preview(rule),nextRun:nextRun(rule)});});
 workspace.get('/automation/executions',async c=>c.json({items:await new WorkspaceService(c.env).repo.executions()}));

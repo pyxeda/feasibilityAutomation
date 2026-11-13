@@ -17,7 +17,7 @@ npx wrangler deploy
 
 Python environment: Python 3.11, `python3.11 -m venv training/.venv`, then install `training/requirements.txt`. The Worker deployment uses the existing immutable trainer digest. For trainer changes, test/build/publish the container first, pin its digest in Wrangler, deploy, and repeat a bounded fetch → analysis smoke. Do not replace an active trainer during rollout.
 
-Verify staff sign-in, API denial without credentials, all five pages, dataset/artifact downloads and rule preview. Keep new daily rules disabled until their preview and end-to-end checks pass. Preserve previous Worker version and schema compatibility for rollback. Detailed evidence: [release verification](docs/release-verification.md).
+Verify staff sign-in, API denial without credentials, all workspace pages, dataset/artifact downloads and rule preview. Keep new daily rules disabled until their preview and end-to-end checks pass. Preserve previous Worker version and schema compatibility for rollback. Detailed evidence: [release verification](docs/release-verification.md).
 
 Cloudflare Workers Builds/GitHub automatic deployment is **not connected**; releases currently use Wrangler. No GitHub Actions deployment and no external alert destination are configured.
 
@@ -35,3 +35,5 @@ In Postman, enter the pair under **Headers** on a request to `https://feasibilit
 ## Recovery
 
 Pause affected daily rules, inspect Activity/run logs, and retry failed work explicitly. Busy queued work requires no retry. Roll back the Worker with `npx wrangler rollback <version-id>` only after checking schema compatibility; never reverse populated migrations blindly. R2 snapshots/history remain intact. Rotate the API credential before expiry; update its exact allowlisted client ID and verify API-only scope.
+
+Pool/reporting release: apply additive migrations 0014/0015 before deploying the Worker. Keep the original singleton DO name as the first pool slot to preserve active work. No trainer image change is needed. The pool has three CPU slots; dedicated URL imports allocate additional per-run trainers. Verify distinct run claims, daily/monthly summaries and one bounded dedicated import after rollout.
