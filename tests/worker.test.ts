@@ -117,3 +117,8 @@ it('rejects epochs unsupported by the Python trainer before creating an upload r
  const f=fixture();const response=await f.request('/api/feasibility/runs',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:'Invalid epochs',config:{...config,epochs:21}})});
  expect(response.status).toBe(400);expect(f.sqlite.prepare('SELECT COUNT(*) n FROM feasibility_runs').get()!.n).toBe(0);
 });
+it('requires verified Access for AI discussion, inventory and issue routes',async()=>{
+ const {env}=fixture();env.ENVIRONMENT='production';
+ for(const path of ['/api/datasets/example/discussion','/api/interests/inventory','/api/failures'])expect((await worker.fetch(new Request('https://feasibility.schovia.work'+path),env)).status).toBe(401);
+ expect((await worker.fetch(new Request('https://feasibility.schovia.work/api/datasets/example/discussion',{method:'POST',body:JSON.stringify({message:'Help',requestKey:crypto.randomUUID()})}),env)).status).toBe(401);
+});

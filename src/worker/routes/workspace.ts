@@ -1,3 +1,4 @@
+import {DiscussionService} from '../services/discussions';
 import {Hono} from 'hono';
 import {z} from 'zod';
 import {projectAssignment} from '../../shared/projects';
@@ -8,6 +9,11 @@ import {listQuery,bulkAction,controls,parseJSON,ruleConfig} from '../../shared/w
 export const workspace=new Hono<AppBindings>();
 workspace.onError((error,c)=>{if(error instanceof z.ZodError)return c.json({error:error.issues.map(issue=>(issue.path.length?issue.path.join('.')+': ':'')+issue.message).join('; '),requestId:c.get('requestId')},400);if(error instanceof SyntaxError)return c.json({error:'Invalid JSON request',requestId:c.get('requestId')},400);if('status' in error)return c.json({error:error.message,requestId:c.get('requestId')},(error as {status:400}).status);console.error(JSON.stringify({event:'workspace_failed',requestId:c.get('requestId'),type:error.name}));return c.json({error:'Operation failed. Retry or check Activity.',requestId:c.get('requestId')},500);});
 const cursor=z.coerce.number().int().min(0).default(0);
+workspace.get('/datasets/:id/discussion',async c=>c.json(await new DiscussionService(c.env).list(c.req.param('id'),z.coerce.number().int().positive().optional().parse(c.req.query('before')))));
+workspace.post('/datasets/:id/discussion',async c=>c.json(await new DiscussionService(c.env).ask(c.req.param('id'),await c.req.json(),c.get('identity').email)));
+workspace.get('/interests/inventory',async c=>c.json({items:await new WorkspaceService(c.env).repo.interestInventory()}));
+workspace.get('/failures',async c=>c.json(await new WorkspaceService(c.env).repo.failures(z.coerce.number().int().min(1).default(1).parse(c.req.query('page')),c.req.query('history')==='true')));
+workspace.post('/failures/:runId/retry-analysis',async c=>{const service=new WorkspaceService(c.env),input=await c.req.json(),actor=c.get('identity').email,runId=c.req.param('runId');return c.json(await service.idempotent(actor,c.req.header('Idempotency-Key'),'retry-analysis/'+runId,input,id=>service.retryAnalysis(runId,input,actor,id)),202);});
 workspace.get('/failed-imports',async c=>c.json(await new WorkspaceService(c.env).repo.failedImports(z.coerce.number().int().min(1).default(1).parse(c.req.query('page')))));
 workspace.post('/failed-imports/:runId/retry',async c=>{const service=new WorkspaceService(c.env),input=await c.req.json(),actor=c.get('identity').email,runId=c.req.param('runId');return c.json(await service.idempotent(actor,c.req.header('Idempotency-Key'),'retry-import/'+runId,input,id=>service.retryImport(runId,input,actor,id)),202);});
 workspace.get('/datasets',async c=>c.json(await new WorkspaceService(c.env).repo.datasets(listQuery.parse(c.req.query()))));

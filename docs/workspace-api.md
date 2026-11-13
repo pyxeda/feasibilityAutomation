@@ -113,3 +113,13 @@ Recovery fetch controls additionally accept `maxFiles` (20–500000), `maxExtrac
 ### Pipeline status
 
 `GET /api/pipeline` returns active inventory (`good`, `usable`, `poor`), full queued/running counts by kind/execution mode, pool capacity, up to 25 active jobs (running first), latest logged events/validation-fold counts, and the top ten failure reasons in the last 24 hours. Inventory excludes archives; active archived chains and their counts remain visible. Standard staff/service Access authorization applies. Events are not heartbeats or completion-time predictions.
+
+### Expert workflows
+
+- `GET /api/interests/inventory`: ready Good/unassigned/active and pending counts per configured area.
+- `GET /api/datasets?filter=ready`: unassigned, completed Good datasets; existing filter/API defaults unchanged.
+- `GET /api/failures?page=1&history=false`: current failures across fetch/analysis. `history=true` includes resolved and archived attempts. Existing failed-import endpoints remain compatible.
+- `GET /api/datasets/:id/discussion?before=<turn-id>`: latest 20 shared exchanges, chronological, with `hasMore`.
+- `POST /api/datasets/:id/discussion`: `{message, requestKey}` (1–3000 characters, UUID). Returns the saved turn. Request-key reuse returns the same exchange; changed content conflicts. Concurrent turns conflict. Model failure returns 503 with a request ID and saves no partial turn. Standard staff/service Access applies; actor is server-derived.
+
+`POST /failures/:runId/retry-analysis` accepts analysis controls and an idempotency key. Returns 202; stale attempts and archived projects return 409.

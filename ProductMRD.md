@@ -33,3 +33,5 @@ Good dataset Details includes three reproducible study suggestions: science fair
 Failed imports lists file-count/byte-budget attempt history, original limits and logs. Users can override limits and start a dedicated download → analysis chain; archives must be restored and newer work prevents retrying stale attempts. Normal fetch defaults stay 20 GiB, 10,000 images and 30 minutes.
 
 Pipeline progress remains visible on the Good view; Activity → Live pipeline shows running/queued work, completed validation folds and recent failure reasons. Metadata search prefers smaller known archives within a page and skips reported sizes above the transfer budget without consuming download attempts; unknown sizes remain eligible. Explicit URL imports can override these choices.
+
+Expert workflows: Find datasets shows ready/in-progress counts per area. Select across filters, compare up to four projects, assign a student, and download dataset/training code directly. Details separates ideas, shared AI discussion, results/logs and settings. Issues includes all current failures, with history and direct retry/inspection actions.

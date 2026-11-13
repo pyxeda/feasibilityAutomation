@@ -20,9 +20,10 @@ export class WorkspaceService {
  async idempotent(actor:string,key:string|undefined,scope:string,payload:unknown,fn:(id:string)=>Promise<unknown>){if(!key)return fn(crypto.randomUUID());if(key.length>200)return fail('Idempotency-Key is too long',400);const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(actor+'\n'+scope+'\n'+key));const id=Array.from(new Uint8Array(digest)).map(n=>n.toString(16).padStart(2,'0')).join('');const fingerprint=JSON.stringify(payload);return this.locked('request:'+id,async()=>{const prior=await this.repo.request(id);if(prior){if(prior.fingerprint!==fingerprint)return fail('Idempotency key was already used for a different request');return parseJSON(prior.result);}const result=await fn(id);await this.repo.saveRequest(id,fingerprint,result);return result;});}
  async save(kind:string,id:string,input:unknown,actor:string){const config=kind==='source'?sourceConfig.parse(input):kind==='interest'?interestConfig.parse(input):ruleConfig.parse(input);if('sourceIds' in config)for(const sourceId of config.sourceIds)if(!await this.repo.setting(sourceId,'source'))return fail('A selected source no longer exists',400);if('interestId' in config&&!await this.repo.setting(config.interestId,'interest'))return fail('Choose an existing interest',400);return this.repo.saveSetting(id,kind,config,actor);}
  async wake(){try{await this.env.JOBS.send({runId:'workspace-dispatch'});}catch(error){console.error(JSON.stringify({event:'dispatch_wake_deferred',error:error instanceof Error?error.name:'unknown'}));}}
- async queue(id:string,kind:'fetch'|'analysis',actor:string,operationId:string=crypto.randomUUID(),overrides:Controls={},parent:string|null=null,mode:'pool'|'dedicated'='pool'){
+ async queue(id:string,kind:'fetch'|'analysis',actor:string,operationId:string=crypto.randomUUID(),overrides:Controls={},parent:string|null=null,mode:'pool'|'dedicated'='pool',expectedRunId?:string){
  const prior=await findRun(this.env,operationId);if(prior)return {runId:operationId,status:prior.status,statusUrl:`/api/feasibility/runs/${operationId}`};
  const p=await this.repo.dataset(id);if(!p)return fail('Dataset not found',404);
+ if(expectedRunId&&(p.current_run_id!==expectedRunId||p.stage!=='failed'))return fail('This attempt has newer work. Open the dataset for its current state.');
  if(this.env.TRAINING_ENABLED!=='true')return fail('Compute runtime is not configured',503);
  if(p.archived_at&&!parent)return fail('Restore the dataset before starting new work');
  if(['fetch_queued','fetching','analysis_queued','analyzing'].includes(p.stage))return fail('Dataset already has queued or running work');
@@ -30,6 +31,12 @@ export class WorkspaceService {
  if(kind==='analysis'&&(!p.dataset_key||!await this.env.ARTIFACTS.head(p.dataset_key)))return fail('Download or upload a dataset successfully before analysis');
  if(kind==='analysis'&&!overrides.fetchLimits&&String(p.dataset_key).startsWith('runs/')){const snapshotRun=await findRun(this.env,String(p.dataset_key).split('/')[1]);if(snapshotRun&&snapshotRun.project_id===p.id)overrides={...overrides,fetchLimits:parseJSON<Row>(snapshotRun.input_spec).limits};}
  await this.repo.enqueue(p,kind,actor,operationId,overrides,parent,mode);await this.wake();return {runId:operationId,status:'queued',statusUrl:`/api/feasibility/runs/${operationId}`};
+ }
+ async retryAnalysis(runId:string,input:unknown,actor:string,operationId:string){
+ const previous=await findRun(this.env,runId);if(!previous||previous.job_kind!=='analysis'||previous.status!=='failed')return fail('Choose a failed analysis',400);
+ const accepted=await findRun(this.env,operationId);if(accepted)return {runId:accepted.id,status:accepted.status,statusUrl:'/api/feasibility/runs/'+accepted.id};
+ const p=await this.repo.dataset(previous.project_id);if(!p||p.current_run_id!==runId||p.stage!=='failed')return fail('This attempt has newer work. Open the dataset for its current state.');
+ return this.queue(p.id,'analysis',actor,operationId,controls.parse(input),null,'pool',runId);
  }
  async retryImport(runId:string,input:unknown,actor:string,operationId:string){
  const previous=await findRun(this.env,runId);if(!previous||previous.job_kind!=='fetch'||previous.status!=='failed'||!importFailureReason(previous.error))return fail('Choose a file-count or byte-budget import failure',400);

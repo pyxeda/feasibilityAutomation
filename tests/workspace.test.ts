@@ -318,3 +318,67 @@ it('reports validation folds for unique learning rates, matching Python normaliz
  const data=await f.service.repo.pipeline();expect(data.jobs[0].totalFolds).toBe(5);
  expect((await f.request('/datasets/duplicates/analyze','POST',{analysisConfig:{epochs:21}})).status).toBe(400);
 });
+
+describe('expert workflows and project discussions',()=>{
+ it('counts ready inventory and filters unassigned Good independently of assigned, archived and Poor projects',async()=>{
+  const f=fixture();await f.interest();for(const id of ['ready','assigned','archived','poor','pending'])await f.project(id);
+  await f.service.repo.run("UPDATE dataset_projects SET stage='completed',feasibility='good' WHERE id IN ('ready','assigned','archived')");await f.service.repo.assign('assigned','staff','Student');await f.service.repo.archive('archived','staff',true);
+  await f.service.repo.run("UPDATE dataset_projects SET stage='completed',feasibility='poor' WHERE id='poor'");await f.service.queue('pending','analysis','staff','pending-run');
+  const inventory=await (await f.request('/interests/inventory')).json() as any;expect(inventory.items.find((i:any)=>i.id==='plants')).toMatchObject({ready:1,pending:1});
+  const list=await (await f.request('/datasets?filter=ready')).json() as any;expect(list.datasets.map((p:any)=>p.id)).toEqual(['ready']);
+ });
+ it('shows current analysis and format failures while history retains resolved and archived attempts',async()=>{
+  const f=fixture();for(const id of ['analysis','format','archived','resolved']){await f.project(id);await f.service.queue(id,id==='format'?'fetch':'analysis','staff',id+'-failure');await updateRun(f.env,id+'-failure','failed',id==='format'?'No supported images found':'Configured job time budget reached');}
+  await f.service.repo.archive('archived','staff',true);await f.service.queue('resolved','analysis','staff','newer');
+  const current=await (await f.request('/failures')).json() as any;expect(current.total).toBe(2);expect(current.items.every((i:any)=>i.retryAvailable)).toBe(true);
+  const history=await (await f.request('/failures?history=true')).json() as any;expect(history.total).toBe(4);expect(history.items.filter((i:any)=>!i.retryAvailable)).toHaveLength(2);
+  expect((await (await f.request('/failed-imports')).json() as any).total).toBe(0);
+ });
+ it('saves shared AI exchanges once with actor-scoped idempotency and excludes student assignment from context',async()=>{
+  const f=fixture();await f.project('chat');await f.service.repo.assign('chat','staff','Student Secret');
+  const run=vi.fn(async()=>({response:'Compare two models using a group-separated holdout.'}));f.env.AI={run} as any;
+  const body={message:'Design a fair comparison.',requestKey:crypto.randomUUID()};
+  const response=await f.request('/datasets/chat/discussion','POST',body);expect(response.status).toBe(200);const turn=await response.json() as any;expect(turn).toMatchObject({actor:'alice@example.com',question:body.message,answer:expect.any(String)});
+  expect((await f.request('/datasets/chat/discussion','POST',body)).status).toBe(200);expect(run).toHaveBeenCalledTimes(1);
+  expect((await f.request('/datasets/chat/discussion','POST',{...body,message:'Different question'})).status).toBe(409);
+  const list=await (await f.request('/datasets/chat/discussion')).json() as any;expect(list.turns).toHaveLength(1);
+  const payload=JSON.stringify((run.mock.calls as any)[0]);expect(payload).toContain('Flowers');expect(payload).not.toContain('Student Secret');
+  expect(f.sqlite.prepare("SELECT COUNT(*) n FROM project_audit WHERE action='discussion_added'").get()!.n).toBe(1);
+ });
+ it('rejects invalid requests and unknown datasets before AI calls; retries an unavailable model without orphan turns',async()=>{
+  const f=fixture();await f.project('chat-errors');const run=vi.fn().mockRejectedValueOnce(new Error('provider secret')).mockResolvedValue({response:'Try a controlled comparison.'});f.env.AI={run} as any;
+  const body={message:'Help',requestKey:crypto.randomUUID()};
+  expect((await f.request('/datasets/missing/discussion','POST',body)).status).toBe(404);
+  for(const invalid of [{...body,message:''},{...body,message:'x'.repeat(3001)},{...body,role:'system'},{...body,requestKey:'invalid'}])expect((await f.request('/datasets/chat-errors/discussion','POST',invalid)).status).toBe(400);
+  expect(run).not.toHaveBeenCalled();const failed=await f.request('/datasets/chat-errors/discussion','POST',body);expect(failed.status).toBe(503);expect(await failed.text()).not.toContain('provider secret');
+  expect(f.sqlite.prepare('SELECT COUNT(*) n FROM dataset_discussion_turns').get()!.n).toBe(0);
+  expect((await f.request('/datasets/chat-errors/discussion','POST',body)).status).toBe(200);expect(f.sqlite.prepare('SELECT COUNT(*) n FROM dataset_discussion_turns').get()!.n).toBe(1);
+ });
+ it('serializes overlapping discussion turns and persists context across service recreation',async()=>{
+  const f=fixture();await f.project('concurrent-chat');let release!:(v:any)=>void,entered!:()=>void;const started=new Promise<void>(r=>entered=r);
+  const run=vi.fn().mockImplementationOnce(()=>{entered();return new Promise(r=>release=r);}).mockResolvedValue({response:'Next steps.'});f.env.AI={run} as any;
+  const first=f.request('/datasets/concurrent-chat/discussion','POST',{message:'First question',requestKey:crypto.randomUUID()});await started;
+  expect((await f.request('/datasets/concurrent-chat/discussion','POST',{message:'Overlapping',requestKey:crypto.randomUUID()})).status).toBe(409);release({response:'First answer'});expect((await first).status).toBe(200);
+  expect((await f.request('/datasets/concurrent-chat/discussion','POST',{message:'Follow up',requestKey:crypto.randomUUID()})).status).toBe(200);
+  expect(JSON.stringify((run.mock.calls as any)[1])).toContain('First answer');expect((await (await f.request('/datasets/concurrent-chat/discussion')).json() as any).turns).toHaveLength(2);
+ });
+ it('paginates saved discussion and isolates project context',async()=>{
+  const f=fixture();await f.project('history');await f.project('other');const run=vi.fn(async()=>({response:'Brief answer'}));f.env.AI={run} as any;
+  for(let i=0;i<22;i++)await f.service.repo.run('INSERT INTO dataset_discussion_turns(project_id,actor,request_key,question,answer,model,created_at) VALUES(?,?,?,?,?,?,?)','history','staff',String(i),'Question '+i,'Answer '+i,'test',new Date().toISOString());
+  const page=await (await f.request('/datasets/history/discussion')).json() as any;expect(page.turns).toHaveLength(20);expect(page.hasMore).toBe(true);
+  const earlier=await (await f.request('/datasets/history/discussion?before='+page.turns[0].id)).json() as any;expect(earlier.turns).toHaveLength(2);expect(earlier.hasMore).toBe(false);
+  await f.request('/datasets/other/discussion','POST',{message:'Different project',requestKey:crypto.randomUUID()});expect(JSON.stringify(run.mock.calls)).not.toContain('Answer 21');
+ });
+});
+
+it('retries failed analysis once and rejects stale or archived attempts',async()=>{
+ const f=fixture();await f.project('retry-analysis');await f.service.queue('retry-analysis','analysis','staff','failed-analysis');await updateRun(f.env,'failed-analysis','failed','Time limit');
+ const body={analysisConfig:{epochs:1,learningRates:[.001],seed:42,maxRunSeconds:600},qualityThreshold:.85};
+ const first=await f.request('/failures/failed-analysis/retry-analysis','POST',body,'analysis-retry');expect(first.status).toBe(202);const queued=await first.json() as any;
+ expect((await f.request('/failures/failed-analysis/retry-analysis','POST',body,'analysis-retry')).status).toBe(202);
+ expect((await f.request('/failures/failed-analysis/retry-analysis','POST',body,'stale-retry')).status).toBe(409);
+ await updateRun(f.env,queued.runId,'failed','Time limit');await f.service.repo.archive('retry-analysis','staff',true);
+ expect((await f.request('/failures/'+queued.runId+'/retry-analysis','POST',body,'archived-retry')).status).toBe(409);
+ expect(f.sqlite.prepare("SELECT COUNT(*) n FROM feasibility_runs WHERE project_id='retry-analysis'").get()!.n).toBe(2);
+ expect(JSON.parse(f.sqlite.prepare('SELECT input_spec FROM feasibility_runs WHERE id=?').get(queued.runId)!.input_spec as string).qualityThreshold).toBe(.85);
+});
