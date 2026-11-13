@@ -221,8 +221,8 @@ describe('dedicated failed import recovery',()=>{
   expect((await (await f.request('/failed-imports')).json() as any).items[0].retryAvailable).toBe(false);
   f.objects.set('runs/'+result.runId+'/dataset.zip','PKxx');await updateRun(f.env,result.runId,'completed',null,{kind:'fetch'});await f.service.followups();await f.service.followups();
   const child=f.sqlite.prepare('SELECT * FROM feasibility_runs WHERE parent_run_id=?').get(result.runId)!;expect(child.execution_mode).toBe('dedicated');expect(JSON.parse(child.input_spec as string).limits).toMatchObject(overrides.fetchLimits);
-  const kit=unzipSync(localKit((await f.service.repo.dataset('failed-budget'))!,{provenance:JSON.stringify({provenance:{limits:overrides.fetchLimits}})},'test'));
-  expect(JSON.parse(strFromU8(kit['dataset.json'])).dataLimits.maxExtractedBytes).toBe(2*1024**3);
+  const kit=unzipSync(localKit((await f.service.repo.dataset('failed-budget'))!,{provenance:JSON.stringify({provenance:{limits:overrides.fetchLimits}})},'test',JSON.stringify({epochs:1,learningRates:[.001],seed:42,maxRunSeconds:300})));
+  expect(JSON.parse(strFromU8(kit['dataset.json'])).dataLimits.maxExtractedBytes).toBe(2*1024**3);expect(JSON.parse(strFromU8(kit['config.json']))).toMatchObject({epochs:1,maxRunSeconds:300});
  });
  it('rejects unrelated failures, missing attempts, archives, invalid limits and stale simultaneous retries',async()=>{
   const f=fixture(),run=await failed(f);await failed(f,'format','Unsupported source');

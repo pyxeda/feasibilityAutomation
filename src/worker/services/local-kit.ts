@@ -2,8 +2,8 @@ import {zipSync,strToU8} from 'fflate';
 import sources from '../generated/local-runner.json';
 import {parseJSON} from '../../shared/workspace';
 import type {Row} from '../repositories/workspace';
-export function localKit(dataset:Row,snapshot:Row|undefined,version:string){
- const config=parseJSON(dataset.analysis_config);
+export function localKit(dataset:Row,snapshot:Row|undefined,version:string,selectedConfig?:string){
+ const config=parseJSON(selectedConfig??dataset.analysis_config);
  const files:Record<string,Uint8Array>={};for(const [name,text] of Object.entries(sources))files[name]=strToU8(text);
  files['config.json']=strToU8(JSON.stringify(config,null,2));
  files['dataset.json']=strToU8(JSON.stringify({id:dataset.id,name:dataset.name,snapshotId:snapshot?.id,sha256:snapshot?.checksum??null,bytes:snapshot?.bytes,version,source:parseJSON(dataset.source_spec),dataLimits:parseJSON<any>(snapshot?.provenance).provenance?.limits?{maxFiles:Math.max(parseJSON<any>(snapshot?.provenance).provenance.limits.maxFiles??100000,(parseJSON<any>(snapshot?.provenance).provenance.limits.maxImages??10000)+1),maxExtractedBytes:parseJSON<any>(snapshot?.provenance).provenance.limits.maxSnapshotBytes}:undefined},null,2));

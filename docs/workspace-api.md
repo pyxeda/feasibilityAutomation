@@ -13,7 +13,9 @@ The UI, external callers, and daily rules use the same services. Every HTTP endp
 | POST `/api/fetch-batches` | Start bounded discovery/download with automatic analysis |
 | GET `/api/fetch-batches[/:id]` | Recent batches / individual attempts and outcomes |
 | GET `/api/datasets` | Paginated stored datasets; filters described below |
-| GET `/api/datasets/:id?page=1` | Dataset, immutable snapshots, and 25 historical runs per page |
+| GET `/api/datasets/:id?page=1` | Dataset, current-run `projectIdeas`, immutable snapshots, and 25 historical runs per page |
+| GET `/api/failed-imports?page=1` | File/byte failures, original run input, retry eligibility; 25 per page and full total |
+| POST `/api/failed-imports/:runId/retry` | Controls body with `fetchLimits`; idempotent dedicated fetch → analysis; stale/archived conflicts return 409 |
 | GET `/api/datasets/:id/download` | Stream the current stored dataset ZIP |
 | GET `/api/datasets/:id/local-runner` | Download Python engine, selected settings, snapshot metadata and instructions |
 | POST `/api/datasets/:id/analyze` | Queue analysis; optional fetch/analysis controls in body |
@@ -105,3 +107,5 @@ Each URL import uses its own Durable Object/container, outside the three shared 
 Rules support `inventory: usable|outstanding` (default outstanding), `target`, and optional `startsOn` (local YYYY-MM-DD). Usable rules count completed Good, unassigned, non-archived stored datasets; below target they request up to maxDatasets new downloads with reserved automatic analyses, independent of backlog, and do not enqueue existing datasets. At/above target they skip. First scheduled execution waits until startsOn; explicit Run now retains the once-per-local-date allowance.
 
 Dataset/project assignment accepts `{studentName: "Student name"}` or `{studentName: null}`. Names are trimmed, case-preserving and limited to 150 characters. Bulk assign accepts the same field. Legacy email payloads remain accepted for compatibility, without account membership checks. Supplying both name and email is rejected.
+
+Recovery fetch controls additionally accept `maxFiles` (20–500000), `maxExtractedBytes` and `maxSnapshotBytes` (1024–4294967296 each). Recovery transfer/image ceilings are 107374182400 bytes and 100000 selected images; defaults remain 20 GiB, 10000 images, 1800 seconds, 100000 source files and 1 GiB extraction/snapshot. Limits describe budgets, not guaranteed disk capacity. The retry preserves the failed attempt and its source; overrides apply to the new run chain and immutable snapshot, not saved defaults. `projectIdeas` contains its originating `run_id`, `generator_version`, `created_at` and exactly three study plans; it is absent until the current Good run is processed.
