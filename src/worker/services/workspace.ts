@@ -7,6 +7,7 @@ import {sourceSpec,fetchLimits} from '../../shared/projects';
 import {trainingSlots,downloadSlots} from '../../shared/pipeline';
 import type {Env} from '../types';
 import {AppError} from '../lib/errors';
+import {relevanceReason} from './dataset-preflight';
 import {discoverProjects} from './project-discovery';
 import {findRun,updateRun} from '../repositories/runs';
 export const fail=(message:string,status:400|401|403|404|409|413|503=409):never=>{throw new AppError(status,'workspace_error',message);};
@@ -94,7 +95,7 @@ export class WorkspaceService {
  if(!candidates.length&&!exhausted){
  if(work.source.kind==='search'){
  if(batch.searches>=30)return null;
- try{const found=await discoverProjects(work.source.provider,work.term,50,cursor??undefined);candidates=found.candidates.map(c=>({name:c.name,bytes:c.bytes,source:{provider:c.provider,repository:c.repository}}));cursor=found.nextCursor;exhausted=!cursor;}
+ try{const found=await discoverProjects(work.source.provider,work.term,50,cursor??undefined);candidates=found.candidates.map(c=>({name:c.name,description:c.description,bytes:c.bytes,preflightReason:c.preflightReason,source:{provider:c.provider,repository:c.repository}}));cursor=found.nextCursor;exhausted=!cursor;}
  catch(error){exhausted=false;await this.repo.activity(batch.id,'system','source_search_failed',{source:work.source.name,error:error instanceof Error?error.message:'Search failed'},'failed');}
  batch.searches++;
  }else{candidates=[{name:work.source.name,source:work.source.source}];exhausted=true;}
@@ -102,8 +103,11 @@ export class WorkspaceService {
  // Prefer smaller known archives within each source page; unknown sizes still get a turn.
  candidates.sort((a,b)=>(a.bytes??Number.MAX_SAFE_INTEGER)-(b.bytes??Number.MAX_SAFE_INTEGER));
  const limit=fetchLimits.parse({...work.interest.defaults?.fetchLimits,...parseJSON<BatchConfig>(batch.config).overrides?.fetchLimits}).maxDownloadBytes;
- while(candidates.length&&typeof candidates[0].bytes==='number'&&candidates[0].bytes>limit){
- const skipped=candidates.shift()!;await this.repo.activity(batch.id,'system','candidate_skipped',{name:skipped.name,source:skipped.source,reportedBytes:skipped.bytes,maxDownloadBytes:limit,reason:'Provider-reported size exceeds download budget. Import the URL with an override to try it explicitly.'},'completed');
+ while(candidates.length){
+ const current=candidates[0];
+ const reason=typeof current.bytes==='number'&&current.bytes>limit?'Provider-reported size exceeds download budget. Import the URL with an override to try it explicitly.':work.source.kind==='search'?(relevanceReason({...current,repository:current.source.repository},work.interest)??current.preflightReason):undefined;
+ if(!reason)break;
+ const skipped=candidates.shift()!;await this.repo.activity(batch.id,'system','candidate_skipped',{name:skipped.name,source:skipped.source,reportedBytes:skipped.bytes,maxDownloadBytes:limit,reason},'completed');
  }
  const candidate=candidates.shift()??null;await this.repo.saveCursor(work.cursorKey,cursor,exhausted,candidates);return candidate;
  }

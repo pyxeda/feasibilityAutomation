@@ -2,6 +2,8 @@
 from __future__ import annotations
 import hashlib, io, json, math, random, re, shutil, time, urllib.error, urllib.parse, urllib.request, zipfile
 from collections import Counter
+from preflight import check_metadata, check_file_sizes
+import resource, sys
 from public_zip import public_url, download_zip
 from pathlib import Path
 from PIL import Image, ImageOps
@@ -37,7 +39,7 @@ def validate_fetch(payload):
         value=source.get(key)
         if value is not None and (not isinstance(value,str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,100}',value)): raise ValueError(f'Invalid {key}')
     limits=payload.get('limits',{})
-    for key,default,low,high in [('maxDownloadBytes',20*1024**3,1024,MAX_DOWNLOAD_BYTES),('maxImages',10000,20,100000),('maxSeconds',1800,60,14400),('maxFiles',100000,20,500000),('maxExtractedBytes',1024**3,1024,4*1024**3),('maxSnapshotBytes',1024**3,1024,4*1024**3)]:
+    for key,default,low,high in [('maxDownloadBytes',20*1024**3,1024,MAX_DOWNLOAD_BYTES),('maxImages',2000,20,100000),('maxSeconds',1800,60,14400),('maxFiles',100000,20,500000),('maxExtractedBytes',1024**3,1024,4*1024**3),('maxSnapshotBytes',1024**3,1024,4*1024**3)]:
         value=limits.get(key,default)
         if isinstance(value,bool) or not isinstance(value,int) or not low<=value<=high: raise ValueError(f'{key} must be {low}–{high}')
         limits[key]=value
@@ -176,6 +178,7 @@ def fetch_dataset(payload,work,emit):
     provenance={'provider':provider,'repository':repo,'fetchedAt':time.time(),'license':None,'licenseVerified':False,'publicOnly':True,'executedDatasetCode':False,'originalSplits':[]}
     if provider=='kaggle':
         metadata=fetch.json(f'https://www.kaggle.com/api/v1/datasets/view/{repo}',downloads/'metadata.json')
+        check_metadata(provider,metadata,source,limits,emit)
         provenance['sourceUrl']=f'https://www.kaggle.com/datasets/{repo}'
         provenance['license']=metadata.get('licenseName') or metadata.get('licenses')
         provenance['version']=metadata.get('currentVersionNumber')
@@ -191,8 +194,8 @@ def fetch_dataset(payload,work,emit):
         rows,splits=folder_rows(raw,limits)
     else:
         revision=source.get('revision','main');encoded=urllib.parse.quote(revision,safe='')
-        metadata=fetch.json(f'https://huggingface.co/api/datasets/{repo}/revision/{encoded}',downloads/'metadata.json')
-        if metadata.get('private') or metadata.get('gated'):raise ValueError('Dataset is gated/private; public-only ingestion cannot continue')
+        metadata=fetch.json(f'https://huggingface.co/api/datasets/{repo}/revision/{encoded}?blobs=true',downloads/'metadata.json')
+        check_metadata(provider,metadata,source,limits,emit)
         provenance.update(sourceUrl=f'https://huggingface.co/datasets/{repo}',revision=metadata.get('sha') or revision,license=(metadata.get('cardData') or {}).get('license'))
         if isinstance(metadata.get('sha'),str) and re.fullmatch(r'[a-fA-F0-9]{40,64}',metadata['sha']):encoded=metadata['sha']
         # The public repository metadata gives the complete sibling list without executing a loader.
@@ -226,6 +229,7 @@ def fetch_dataset(payload,work,emit):
                     chosen.append((str(split),url))
             if len(chosen)>limits['maxFiles']:raise ValueError('Too many Parquet shards')
             parquet=True
+        if not converted:check_file_sizes(siblings,chosen,limits,emit)
         downloaded=[]
         for index,name in enumerate(chosen):
             if converted:
@@ -247,6 +251,8 @@ def fetch_dataset(payload,work,emit):
     if splits:emit('warning',message='Existing source splits/folds were merged for ingestion; training will ignore them',splits=splits)
     result=normalize_rows(rows,output,limits,provenance,emit)
     result['downloadBytes']=fetch.total;result['elapsedSeconds']=time.monotonic()-fetch.started
+    usage=resource.getrusage(resource.RUSAGE_SELF)
+    result['resourceUsage']={'cpuSeconds':usage.ru_utime+usage.ru_stime,'peakMemoryBytes':usage.ru_maxrss*(1 if sys.platform=='darwin' else 1024)}
     if provenance.get('versionWarning'):result['warnings'].append(provenance['versionWarning'])
     result['warnings'].append('Provider license metadata is informational; confirm permitted use before using the dataset')
     (output/'fetch.json').write_text(json.dumps(result,indent=2,ensure_ascii=False))

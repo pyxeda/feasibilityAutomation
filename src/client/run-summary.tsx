@@ -9,10 +9,11 @@ export function summarizeResult(value:unknown){
 }
 export function RunSummary({raw}:{raw:string}){
  let result:unknown;try{result=JSON.parse(raw);}catch{return <p role="alert" className="notice error">Saved results could not be displayed. Download results.json to inspect them.</p>;}
- const summary=summarizeResult(result);
+ const summary=summarizeResult(result);const sampling=(result as any)?.sampling;
  return <section aria-label="Experiment results"><h3>Holdout results</h3>
  <div className="table-wrap"><table><thead><tr><th>Accuracy</th><th>Precision (macro)</th><th>Recall (macro)</th><th>F1 (macro)</th></tr></thead><tbody><tr><td>{summary.accuracy}</td><td>{summary.precision}</td><td>{summary.recall}</td><td>{summary.f1}</td></tr></tbody></table></div>
  <p>Selected learning rate: <strong>{summary.learningRate}</strong> · Mean five-fold validation accuracy: <strong>{summary.meanCV}</strong>{summary.support!==null&&<> · Holdout: <strong>{summary.support} images</strong></>}</p>
+ {sampling?.mode==='adaptive'&&<p>Balanced sample: {sampling.finalTrainImages} training · {sampling.holdoutImages} holdout · {sampling.expanded?'expanded after screening':'screening size retained'}.</p>}
  <details><summary>Full results, per-fold metrics and confusion matrices (JSON)</summary><pre>{JSON.stringify(result,null,2)}</pre></details>
  </section>;
 }

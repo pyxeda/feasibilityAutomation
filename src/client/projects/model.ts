@@ -1,6 +1,6 @@
 export type Source = {provider:'kaggle'|'huggingface';repository:string;revision?:string;subset?:string;imageColumn?:string;labelColumn?:string};
 export type FormValues = {name:string;subjectArea:string;provider:Source['provider'];repository:string;revision:string;subset:string;imageColumn:string;labelColumn:string;maxMiB:string;maxImages:string;fetchMinutes:string;epochs:string;rates:string;analysisMinutes:string;qualityPercent:string;seed?:number;catalogDatasetId?:string};
-export const defaults:FormValues={name:'',subjectArea:'General',provider:'huggingface',repository:'',revision:'',subset:'',imageColumn:'',labelColumn:'',maxMiB:'20480',maxImages:'10000',fetchMinutes:'30',epochs:'3',rates:'0.001, 0.0001',analysisMinutes:'240',qualityPercent:'80'};
+export const defaults:FormValues={name:'',subjectArea:'General',provider:'huggingface',repository:'',revision:'',subset:'',imageColumn:'',labelColumn:'',maxMiB:'20480',maxImages:'2000',fetchMinutes:'30',epochs:'3',rates:'0.001, 0.0001',analysisMinutes:'240',qualityPercent:'80'};
 export const stageNames:Record<string,string>={discovered:'Discovered',fetch_queued:'Fetch queued',fetching:'Fetching',fetched:'Fetched',analysis_queued:'Analysis queued',analyzing:'Analyzing',completed:'Completed',failed:'Failed'};
 export const repositoryPattern=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}\/[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$/;
 export const activeStages=['fetch_queued','fetching','analysis_queued','analyzing'];

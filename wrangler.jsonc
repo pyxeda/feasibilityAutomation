@@ -61,6 +61,9 @@
         },
         "recovery": {
           "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-recovery@sha256:c6b2e1f649ca69af0ee72344daaa329b6f0c4e471ea12bd56b6875429a55166b"
+        },
+        "economy": {
+          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-economy@sha256:e2eb7ab9ac30fd185f47fb4591dee3f9f9002130def4340e4059b8b64bdd08b0"
         }
       }
     }

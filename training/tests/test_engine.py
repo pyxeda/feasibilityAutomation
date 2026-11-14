@@ -65,3 +65,41 @@ class EngineTests(unittest.TestCase):
         self.assertTrue(torch.isfinite(loss));self.assertIsNotNone(model.fc.weight.grad)
 
 if __name__=='__main__':unittest.main()
+
+class AdaptiveTests(unittest.TestCase):
+    def test_balanced_nested_sample_and_bounds(self):
+        from engine import balanced_sample,should_expand
+        rows=[{'category':c,'sha256':str(i)} for c in ['a','b'] for i in range(1200)]
+        small=balanced_sample(rows,1000,42);large=balanced_sample(rows,2000,42)
+        self.assertEqual([sum(r['category']==c for r in small) for c in ['a','b']],[500,500])
+        self.assertTrue({(r['category'],r['sha256']) for r in small}<={(r['category'],r['sha256']) for r in large})
+        self.assertFalse(should_expand([{'meanAccuracy':.5,'stdAccuracy':.01}],.8))
+        self.assertTrue(should_expand([{'meanAccuracy':.77,'stdAccuracy':.01}],.8))
+        self.assertTrue(should_expand([{'meanAccuracy':.6,'stdAccuracy':.15}],.8))
+        self.assertTrue(should_expand([{'meanAccuracy':.9,'stdAccuracy':.01}],.8))
+        self.assertFalse(should_expand([{'meanAccuracy':.8,'stdAccuracy':.01}],.95))
+        for config in [{'samplingMode':'bad'},{'maxAnalysisImages':999},{'maxAnalysisImages':True}]:
+            with self.assertRaises(ValueError):validate_config(config)
+        self.assertNotIn('samplingMode',validate_config({}))
+    def test_adaptive_stages_keep_holdout_untouched_and_reproducible(self):
+        import torch
+        from unittest.mock import patch
+        class Tiny(torch.nn.Module):
+            def __init__(self,n):super().__init__();self.net=torch.nn.Sequential(torch.nn.AdaptiveAvgPool2d(1),torch.nn.Flatten(),torch.nn.Linear(3,n))
+            def forward(self,x):return self.net(x)
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);data=root/'data';data.mkdir();Image.new('RGB',(4,4)).save(data/'x.png')
+            rows=[{'path':str(data/'x.png'),'relativePath':f'{c}/{i}.png','sha256':f'{c}-{i}','category':c} for c in ['a','b'] for i in range(600)]
+            for expand in [False,True]:
+                events=[];out=root/str(expand)
+                with patch('engine.inspect_dataset',return_value=(rows,{'warnings':[]})),patch('engine.should_expand',return_value=expand),patch('torchvision.transforms.Compose',return_value=lambda image:torch.zeros(3,4,4)):
+                    result=run_experiment(data,out,{'epochs':1,'learningRates':[.001],'samplingMode':'adaptive','maxAnalysisImages':2000},events.append,Tiny)
+                manifest=json.loads((out/'manifest.json').read_text())
+                self.assertEqual(len(manifest['holdout']),120)
+                self.assertFalse({r['sha256'] for r in manifest['train']}&{r['sha256'] for r in manifest['holdout']})
+                self.assertEqual(len(manifest['train']),1080 if expand else 1000)
+                self.assertEqual(result['sampling']['expanded'],expand)
+                self.assertEqual(len([e for e in events if e['event']=='fold_metrics']),10 if expand else 5)
+                self.assertEqual(len([e for e in events if e['event']=='holdout_metrics']),1)
+                if not expand:holdout=manifest['holdout']
+                else:self.assertEqual(holdout,manifest['holdout'])

@@ -22,7 +22,7 @@ describe('dataset project controls',()=>{
  });
  it('validates override guardrails and sends the server contract',()=>{
   const form={...defaults,name:'Cells',repository:'team/cells',maxMiB:'1024',analysisMinutes:'240',fetchMinutes:'2',qualityPercent:'75',catalogDatasetId:'catalog1'};
-  expect(formPayload(form)).toMatchObject({catalogDatasetId:'catalog1',fetchLimits:{maxDownloadBytes:1073741824,maxSeconds:120,maxImages:10000},analysisConfig:{maxRunSeconds:14400,epochs:3,seed:42},qualityThreshold:.75});
+  expect(formPayload(form)).toMatchObject({catalogDatasetId:'catalog1',fetchLimits:{maxDownloadBytes:1073741824,maxSeconds:120,maxImages:2000},analysisConfig:{maxRunSeconds:14400,epochs:3,seed:42},qualityThreshold:.75});
   for(const change of [{maxMiB:'102401'},{maxImages:'100001'},{analysisMinutes:'241'},{fetchMinutes:'0'},{rates:'0.001,'},{epochs:'1.5'},{repository:'../cells'},{repository:'https://huggingface.co/datasets/a/b'},{name:''},{qualityPercent:'101'}])expect(()=>formPayload({...form,...change})).toThrow();
  });
  it('round trips existing project controls without resetting saved limits',()=>{

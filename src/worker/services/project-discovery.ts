@@ -1,3 +1,4 @@
+import {inspectMetadata} from './dataset-preflight';
 import {sourceSpec} from '../../shared/projects';
 
 export class DiscoveryError extends Error {
@@ -32,7 +33,8 @@ export async function discoverProjects(provider:'kaggle'|'huggingface',query:str
    const card=item.cardData??{};
    const license=provider==='kaggle'?item.licenseName??item.license:card.license??item.tags?.find((tag:unknown)=>typeof tag==='string'&&tag.startsWith('license:'))?.slice(8);
    const totalBytes=provider==='kaggle'?item.totalBytes:undefined;
-   candidates.push({name:clean(provider==='kaggle'?item.title:card.pretty_name,200)||repository,repository,provider,url:provider==='kaggle'?`https://www.kaggle.com/datasets/${repository}`:`https://huggingface.co/datasets/${repository}`,description:clean(item.description??item.subtitle??card.description),license:clean(Array.isArray(license)?license.join(', '):license,300)||'Not specified',...(typeof totalBytes==='number'&&Number.isSafeInteger(totalBytes)&&totalBytes>=0?{bytes:totalBytes}:{})});
+   const preflightReason=inspectMetadata(provider,item,{provider,repository}).reason;
+   candidates.push({name:clean(provider==='kaggle'?item.title:card.pretty_name,200)||repository,repository,provider,url:provider==='kaggle'?`https://www.kaggle.com/datasets/${repository}`:`https://huggingface.co/datasets/${repository}`,description:clean(item.description??item.subtitle??card.description),...(preflightReason?{preflightReason}:{}),license:clean(Array.isArray(license)?license.join(', '):license,300)||'Not specified',...(typeof totalBytes==='number'&&Number.isSafeInteger(totalBytes)&&totalBytes>=0?{bytes:totalBytes}:{})});
    if(candidates.length>=limit)break;
   }
   let nextCursor:string|null=null;

@@ -27,6 +27,9 @@ def validate_request(payload):
     if isinstance(seconds,bool) or not isinstance(seconds,int) or not 60<=seconds<=14400: raise ValueError('maxRunSeconds must be 60–14400')
     payload['maxRunSeconds']=seconds
     payload['dataLimits']=validate_data_limits(payload.get('dataLimits'))
+    threshold=payload.get('qualityThreshold',.8)
+    if isinstance(threshold,bool) or not isinstance(threshold,(int,float)) or not 0<=threshold<=1:raise ValueError('Invalid quality threshold')
+    payload['qualityThreshold']=threshold
     return payload
 
 def execute(payload):

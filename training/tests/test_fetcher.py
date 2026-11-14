@@ -23,7 +23,7 @@ class FetchTests(unittest.TestCase):
             with self.assertRaises(ValueError):validate_fetch(p)
     def test_new_fetch_defaults(self):
         p=validate_fetch({'runId':'test','pullMode':True,'source':{'provider':'kaggle','repository':'owner/data'}})
-        self.assertEqual(p['limits'],{'maxDownloadBytes':20*1024**3,'maxImages':10000,'maxSeconds':1800,'maxFiles':100000,'maxExtractedBytes':1024**3,'maxSnapshotBytes':1024**3})
+        self.assertEqual(p['limits'],{'maxDownloadBytes':20*1024**3,'maxImages':2000,'maxSeconds':1800,'maxFiles':100000,'maxExtractedBytes':1024**3,'maxSnapshotBytes':1024**3})
     def test_large_transfer_budget_and_disk_guard(self):
         response=MagicMock();response.headers={'Content-Length':str(2*1024**3)};response.read.side_effect=[b'123',b''];response.__enter__.return_value=response
         fetch=Downloader({'maxDownloadBytes':20*1024**3,'maxSeconds':1800,'maxFiles':100000,'maxExtractedBytes':1024**3,'maxSnapshotBytes':1024**3})
@@ -111,3 +111,17 @@ class FetchTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'gated'):fetch_dataset(request(),Path(d),lambda *a,**kw:None)
             download.assert_not_called()
 if __name__=='__main__':unittest.main()
+
+class PreflightTests(unittest.TestCase):
+    def test_unsupported_schema_and_over_budget_sources_never_download(self):
+        cases=[('huggingface',{'cardData':{'dataset_info':{'features':[{'name':'image','dtype':'image'},{'name':'caption','dtype':'string'}]}}},'classification label'),('huggingface',{'tags':['task_categories:text-classification']},'image classification'),('kaggle',{'totalBytes':20000000},'byte budget'),('kaggle',{'resources':[{'name':'data.csv'}]},'supported images')]
+        for provider,metadata,message in cases:
+            payload=request();payload['source']['provider']=provider
+            with tempfile.TemporaryDirectory() as d,patch.object(Downloader,'json',return_value=metadata),patch.object(Downloader,'download') as download:
+                with self.assertRaisesRegex(ValueError,message):fetch_dataset(payload,Path(d),lambda *a,**kw:None)
+                download.assert_not_called()
+    def test_shard_sizes_checked_before_any_shard_download(self):
+        metadata={'siblings':[{'rfilename':'data/train.parquet','size':20000000}]}
+        with tempfile.TemporaryDirectory() as d,patch.object(Downloader,'json',return_value=metadata),patch.object(Downloader,'download') as download:
+            with self.assertRaisesRegex(ValueError,'byte budget'):fetch_dataset(request(),Path(d),lambda *a,**kw:None)
+            download.assert_not_called()

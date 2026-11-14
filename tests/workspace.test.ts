@@ -42,8 +42,8 @@ describe('shared dataset workflow',()=>{
  it('seeds ten editable AIClub areas with image searches and no automatic work',async()=>{const f=fixture();const interests=await f.service.repo.settings('interest');expect(interests).toHaveLength(10);expect(interests.every(i=>i.terms.length>=3&&i.references.length&&i.sourceIds.includes('kaggle')&&i.sourceIds.includes('huggingface'))).toBe(true);expect(await f.service.repo.settings('rule')).toEqual([]);expect(await f.service.repo.batches()).toEqual([]);});
  it('retains a validated snapshot and hands completed fetches to exactly one analysis, including archived work',async()=>{const f=fixture(),p=await f.project();await f.service.queue(p.id,'fetch','alice@example.com','fetch1');await f.service.repo.archive(p.id,'alice@example.com',true);f.objects.set('runs/fetch1/dataset.zip','DATA');await updateRun(f.env,'fetch1','completed',null,{kind:'fetch',zipBytes:4,sha256:'a'.repeat(64)});await f.service.followups();await f.service.followups();expect(f.sqlite.prepare("SELECT COUNT(*) n FROM feasibility_runs WHERE parent_run_id='fetch1'").get()!.n).toBe(1);expect((await f.service.repo.dataset(p.id))!.stage).toBe('analysis_queued');expect((await f.service.repo.detail(p.id))!.snapshots).toHaveLength(1);await updateRun(f.env,'analysis-fetch1','completed',null,{holdoutMetrics:{accuracy:.91}});expect((await f.service.repo.dataset(p.id))!.feasibility).toBe('good');expect((await f.request('/datasets')).status).toBe(200);expect((await (await f.request('/datasets')).json() as any).total).toBe(0);expect((await (await f.request('/datasets?archived=yes')).json() as any).total).toBe(1);});
  it('keeps pending jobs after queue outages and busy trainer responses',async()=>{const f=fixture(),p=await f.project();f.JOBS.send.mockRejectedValue(new Error('outage'));await f.service.queue(p.id,'analysis','alice@example.com','run1');for(let n=0;n<5;n++)await f.service.dispatch();expect(f.sqlite.prepare('SELECT status,dispatch_attempts FROM feasibility_runs WHERE id=\'run1\'').get()).toMatchObject({status:'queued',dispatch_attempts:0});});
- it('replaces failed downloads, reaches the success target, and skips imported or archived sources',async()=>{const f=fixture();await f.interest();vi.stubGlobal('fetch',vi.fn(async()=>new Response(JSON.stringify([{id:'owner/a'},{id:'owner/b'},{id:'owner/c'}]),{headers:{'Content-Type':'application/json'}})));try{await f.service.createBatch({interestIds:['plants'],maxDatasets:1,maxAttempts:3},'alice@example.com','batch');await f.service.reconcile();let items=await f.service.repo.batchItems('batch');expect(items).toHaveLength(1);await updateRun(f.env,items[0].run_id,'failed','Invalid labels');await f.service.reconcile();items=await f.service.repo.batchItems('batch');expect(items).toHaveLength(2);const fetched=items.find(i=>i.status!=='failed')!;f.objects.set(`runs/${fetched.run_id}/dataset.zip`,'PKxx');await updateRun(f.env,fetched.run_id,'completed',null,{kind:'fetch'});await f.service.reconcile();expect((await f.service.repo.batch('batch'))!.reason).toBe('Successful-download target reached');expect((await f.service.repo.batchItems('batch')).filter(i=>i.status==='completed')).toHaveLength(1);await f.service.repo.archive(fetched.project_id,'alice@example.com',true);await f.service.createBatch({interestIds:['plants'],maxDatasets:1,maxAttempts:1},'alice@example.com','batch2');await f.service.reconcile();expect((await f.service.repo.batchItems('batch2'))[0].project_id).not.toBe(fetched.project_id);}finally{vi.unstubAllGlobals();}});
- it('retries temporary discovery failures without permanently exhausting the source',async()=>{const f=fixture();await f.interest();const fetch=vi.fn().mockRejectedValueOnce(new Error('Temporary outage')).mockResolvedValue(new Response(JSON.stringify([{id:'owner/recovered'}]),{headers:{'Content-Type':'application/json'}}));vi.stubGlobal('fetch',fetch);try{await f.service.createBatch({interestIds:['plants'],maxDatasets:1,maxAttempts:1},'alice@example.com','recovery');await f.service.reconcile();expect((await f.service.repo.batch('recovery'))!.status).toBe('running');await f.service.reconcile();expect(await f.service.repo.batchItems('recovery')).toHaveLength(1);}finally{vi.unstubAllGlobals();}});
+ it('replaces failed downloads, reaches the success target, and skips imported or archived sources',async()=>{const f=fixture();await f.interest();vi.stubGlobal('fetch',vi.fn(async()=>new Response(JSON.stringify([{id:'owner/a',description:'flowers'},{id:'owner/b',description:'flowers'},{id:'owner/c',description:'flowers'}]),{headers:{'Content-Type':'application/json'}})));try{await f.service.createBatch({interestIds:['plants'],maxDatasets:1,maxAttempts:3},'alice@example.com','batch');await f.service.reconcile();let items=await f.service.repo.batchItems('batch');expect(items).toHaveLength(1);await updateRun(f.env,items[0].run_id,'failed','Invalid labels');await f.service.reconcile();items=await f.service.repo.batchItems('batch');expect(items).toHaveLength(2);const fetched=items.find(i=>i.status!=='failed')!;f.objects.set(`runs/${fetched.run_id}/dataset.zip`,'PKxx');await updateRun(f.env,fetched.run_id,'completed',null,{kind:'fetch'});await f.service.reconcile();expect((await f.service.repo.batch('batch'))!.reason).toBe('Successful-download target reached');expect((await f.service.repo.batchItems('batch')).filter(i=>i.status==='completed')).toHaveLength(1);await f.service.repo.archive(fetched.project_id,'alice@example.com',true);await f.service.createBatch({interestIds:['plants'],maxDatasets:1,maxAttempts:1},'alice@example.com','batch2');await f.service.reconcile();expect((await f.service.repo.batchItems('batch2'))[0].project_id).not.toBe(fetched.project_id);}finally{vi.unstubAllGlobals();}});
+ it('retries temporary discovery failures without permanently exhausting the source',async()=>{const f=fixture();await f.interest();const fetch=vi.fn().mockRejectedValueOnce(new Error('Temporary outage')).mockResolvedValue(new Response(JSON.stringify([{id:'owner/recovered',description:'flowers'}]),{headers:{'Content-Type':'application/json'}}));vi.stubGlobal('fetch',fetch);try{await f.service.createBatch({interestIds:['plants'],maxDatasets:1,maxAttempts:1},'alice@example.com','recovery');await f.service.reconcile();expect((await f.service.repo.batch('recovery'))!.status).toBe('running');await f.service.reconcile();expect(await f.service.repo.batchItems('recovery')).toHaveLength(1);}finally{vi.unstubAllGlobals();}});
  it('reports exhausted sources and attempt limits without claiming the success target',async()=>{const f=fixture();await f.interest();vi.stubGlobal('fetch',vi.fn(async()=>new Response('[]',{headers:{'Content-Type':'application/json'}})));try{await f.service.createBatch({interestIds:['plants'],maxDatasets:2,maxAttempts:2},'alice@example.com','empty');await f.service.reconcile();expect((await f.service.repo.batch('empty'))!.reason).toBe('Selected sources exhausted');}finally{vi.unstubAllGlobals();}});
  it('makes concurrent request keys safe and rejects conflicting reuse',async()=>{const f=fixture(),p=await f.project();const response=await f.request('/datasets/'+p.id+'/analyze','POST',{},'same');expect(response.status).toBe(202);expect((await f.request('/datasets/'+p.id+'/analyze','POST',{},'same')).status).toBe(202);expect((await f.request('/datasets/'+p.id+'/analyze','POST',{qualityThreshold:.7},'same')).status).toBe(409);expect(f.sqlite.prepare('SELECT COUNT(*) n FROM feasibility_runs').get()!.n).toBe(1);});
  it('paginates all stored datasets and handles partial bulk conflicts',async()=>{const f=fixture();for(let i=0;i<28;i++)await f.project('p'+String(i).padStart(2,'0'));const result=await (await f.request('/datasets?page=2&pageSize=25&sort=name')).json() as any;expect(result.total).toBe(28);expect(result.datasets).toHaveLength(3);await f.service.repo.archive('p00','alice@example.com',true);const bulk=await (await f.request('/dataset-actions','POST',{ids:['p00','p01'],action:'analyze'})).json() as any;expect(bulk.results.map((r:any)=>r.ok)).toEqual([false,true]);expect((await f.request('/datasets?page=-1')).status).toBe(400);});
@@ -268,7 +268,7 @@ describe('throughput review regressions',()=>{
  });
  it('rotates waiting batches and isolates a broken batch from later discovery',async()=>{
   const f=fixture();await f.interest();
-  vi.stubGlobal('fetch',vi.fn(async()=>Response.json([{id:'owner/a'},{id:'owner/b'},{id:'owner/c'}])));
+  vi.stubGlobal('fetch',vi.fn(async()=>Response.json([{id:'owner/a',description:'flowers'},{id:'owner/b',description:'flowers'},{id:'owner/c',description:'flowers'}])));
   try{
    for(const id of ['first','second','third'])await f.service.createBatch({interestIds:['plants'],maxDatasets:1,maxAttempts:2},'alice@example.com',id);
    await f.service.reconcile();expect((await f.service.repo.batchItems('first')).length+(await f.service.repo.batchItems('second')).length).toBe(2);
@@ -283,7 +283,7 @@ describe('throughput review regressions',()=>{
  });
  it('uses provider sizes to avoid doomed downloads without spending attempts, dropping unknown sizes or reserving skipped sources',async()=>{
   const f=fixture();await f.service.save('interest','sized',{name:'Sized',terms:['images'],sourceIds:['kaggle'],defaults:{fetchLimits:{maxDownloadBytes:2048}}},'alice@example.com');
-  vi.stubGlobal('fetch',vi.fn(async()=>Response.json([{ref:'owner/large',title:'Large',totalBytes:9999},{ref:'owner/small',title:'Small',totalBytes:1024},{ref:'owner/unknown',title:'Unknown'}])));
+  vi.stubGlobal('fetch',vi.fn(async()=>Response.json([{ref:'owner/large',title:'Large',subtitle:'Sized',totalBytes:9999},{ref:'owner/small',title:'Small',subtitle:'Sized',totalBytes:1024},{ref:'owner/unknown',title:'Unknown',subtitle:'Sized'}])));
   try{
    await f.service.createBatch({interestIds:['sized'],maxDatasets:2,maxAttempts:2},'alice@example.com','sized-batch');
    await f.service.reconcile();let items=await f.service.repo.batchItems('sized-batch');expect(items[0].name).toBe('Small');
@@ -295,7 +295,7 @@ describe('throughput review regressions',()=>{
  });
  it('finishes discovery when only over-budget entries remain and applies per-batch overrides before filtering',async()=>{
   const f=fixture();await f.service.save('source','sized-source',{name:'Sized source',kind:'search',provider:'kaggle'},'alice@example.com');await f.service.save('interest','sizes',{name:'Sizes',terms:['images'],sourceIds:['sized-source'],defaults:{fetchLimits:{maxDownloadBytes:2048}}},'alice@example.com');
-  const fetch=vi.fn(async(url:URL)=>Response.json(new URL(url).searchParams.get('page')==='1'?[{ref:'owner/big',totalBytes:4096}]:[]));vi.stubGlobal('fetch',fetch);
+  const fetch=vi.fn(async(url:URL)=>Response.json(new URL(url).searchParams.get('page')==='1'?[{ref:'owner/big',subtitle:'Sizes',totalBytes:4096}]:[]));vi.stubGlobal('fetch',fetch);
   try{
    await f.service.createBatch({interestIds:['sizes']},'alice@example.com','oversized');await f.service.reconcile();await f.service.reconcile();
    expect(await f.service.repo.batchItems('oversized')).toHaveLength(0);expect((await f.service.repo.batch('oversized'))!.reason).toBe('Selected sources exhausted');
@@ -314,7 +314,7 @@ describe('throughput review regressions',()=>{
  });
 });
 it('reports validation folds for unique learning rates, matching Python normalization',async()=>{
- const f=fixture();await f.project('duplicates');await f.service.queue('duplicates','analysis','alice@example.com','duplicates-run',{analysisConfig:{epochs:1,learningRates:[.001,.001],seed:42,maxRunSeconds:60}});
+ const f=fixture();await f.project('duplicates');await f.service.queue('duplicates','analysis','alice@example.com','duplicates-run',{analysisConfig:{epochs:1,learningRates:[.001,.001],seed:42,maxRunSeconds:60,samplingMode:'adaptive',maxAnalysisImages:2000}});
  const data=await f.service.repo.pipeline();expect(data.jobs[0].totalFolds).toBe(5);
  expect((await f.request('/datasets/duplicates/analyze','POST',{analysisConfig:{epochs:21}})).status).toBe(400);
 });
@@ -381,4 +381,29 @@ it('retries failed analysis once and rejects stale or archived attempts',async()
  expect((await f.request('/failures/'+queued.runId+'/retry-analysis','POST',body,'archived-retry')).status).toBe(409);
  expect(f.sqlite.prepare("SELECT COUNT(*) n FROM feasibility_runs WHERE project_id='retry-analysis'").get()!.n).toBe(2);
  expect(JSON.parse(f.sqlite.prepare('SELECT input_spec FROM feasibility_runs WHERE id=?').get(queued.runId)!.input_spec as string).qualityThreshold).toBe(.85);
+});
+
+it('skips irrelevant metadata without reserving sources or consuming download attempts',async()=>{
+ const f=fixture();
+ vi.stubGlobal('fetch',vi.fn(async()=>Response.json([{id:'owner/medical-ocr',cardData:{pretty_name:'Noisy Medical Document Images (OCR)'}},{id:'owner/galaxy10',cardData:{pretty_name:'Galaxy10 DECaLS'}}])));
+ try{
+ await f.service.createBatch({interestIds:['aiclub-space'],sourceIds:['huggingface'],maxDatasets:1,maxAttempts:1},'alice@example.com','relevance');await f.service.reconcile();
+ expect((await f.service.repo.batchItems('relevance')).map(i=>i.name)).toEqual(['Galaxy10 DECaLS']);
+ expect(await f.service.repo.registry(JSON.stringify(['huggingface','owner/medical-ocr','main','']))).toBeNull();
+ const skipped=(await f.service.repo.activityPage(0)).find(r=>r.action==='candidate_skipped');expect(JSON.parse(skipped!.details).reason).toContain('No subject evidence');
+ expect((await f.request('/dataset-imports','POST',{url:'https://huggingface.co/datasets/owner/medical-ocr',subjectArea:'Healthcare & medical imaging'})).status).toBe(202);
+ }finally{vi.unstubAllGlobals();}
+});
+it('preserves explicit full sampling, defaults new work to adaptive, and retains threshold in local kits',async()=>{
+ const f=fixture();const p=await f.project('adaptive');await f.service.queue(p.id,'analysis','alice@example.com','adaptive-run');
+ const r=await f.service.repo.first('SELECT config FROM feasibility_runs WHERE id=?','adaptive-run');expect(JSON.parse(r!.config)).toMatchObject({samplingMode:'adaptive',maxAnalysisImages:2000});
+ const kit=unzipSync(localKit(p,undefined,'test',r!.config,.91));expect(JSON.parse(strFromU8(kit['dataset.json'])).qualityThreshold).toBe(.91);
+ const q=await f.project('full');await f.service.queue(q.id,'analysis','alice@example.com','full-run',{analysisConfig:{epochs:1,learningRates:[.001],seed:42,maxRunSeconds:60,samplingMode:'full',maxAnalysisImages:2000}});
+ expect(JSON.parse((await f.service.repo.first('SELECT config FROM feasibility_runs WHERE id=?','full-run'))!.config).samplingMode).toBe('full');
+});
+it('counts both adaptive validation stages in progress without inflating legacy totals',async()=>{
+ const f=fixture();await f.project('expanded');await f.service.queue('expanded','analysis','alice@example.com','expanded-run');
+ await f.service.repo.run("UPDATE feasibility_runs SET status='running' WHERE id='expanded-run'");
+ await f.service.repo.run("INSERT INTO feasibility_events(run_id,sequence,payload) VALUES('expanded-run',1,?)",JSON.stringify({event:'sampling_decision',expand:true}));
+ expect((await f.service.repo.pipeline()).jobs.find((r:any)=>r.id==='expanded-run')!.totalFolds).toBe(20);
 });

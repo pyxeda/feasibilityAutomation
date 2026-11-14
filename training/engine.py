@@ -121,10 +121,34 @@ def validate_config(config):
     if not isinstance(rates,list) or not 1<=len(rates)<=5 or any(isinstance(r,bool) or not isinstance(r,(int,float)) or not math.isfinite(r) or not 0<r<=1 for r in rates): raise ValueError('Provide 1–5 learning rates in (0, 1]')
     if isinstance(epochs,bool) or not isinstance(epochs,int) or not 1<=epochs<=20: raise ValueError('epochs must be 1–20')
     if isinstance(seed,bool) or not isinstance(seed,int) or not 0<=seed<2**32: raise ValueError('seed must be a nonnegative 32-bit integer')
-    return {'learningRates':list(dict.fromkeys(rates)), 'epochs':epochs,'seed':seed}
+    result={'learningRates':list(dict.fromkeys(rates)), 'epochs':epochs,'seed':seed}
+    # Missing fields retain the historical protocol for old runs and local kits.
+    mode=config.get('samplingMode','full');cap=config.get('maxAnalysisImages',2000)
+    if mode not in ('adaptive','full'):raise ValueError('Invalid sampling mode')
+    if isinstance(cap,bool) or not isinstance(cap,int) or not 1000<=cap<=100000:raise ValueError('maxAnalysisImages must be 1000–100000')
+    if 'samplingMode' in config or 'maxAnalysisImages' in config:result.update(samplingMode=mode,maxAnalysisImages=cap)
+    return result
 
 
-def run_experiment(root: Path, output: Path, config: dict, event=None, model_factory=None, data_limits=None):
+def balanced_sample(rows, cap, seed, minimum=10):
+    groups={c:sorted([r for r in rows if r['category']==c],key=lambda r:r['sha256']) for c in sorted({r['category'] for r in rows})}
+    quota=min(min(map(len,groups.values())),cap//len(groups))
+    if quota<minimum:raise ValueError('Analysis image cap cannot retain enough images per category; increase the cap or use full sampling')
+    rng=random.Random(seed);selected=[]
+    for group in groups.values():
+        rng.shuffle(group);selected.extend(group[:quota])
+    return selected
+
+
+def should_expand(trials, threshold):
+    # A deliberately conservative heuristic, not a confidence interval. CV only;
+    # the holdout is never used for sample-size or model selection.
+    best=max(trials,key=lambda t:t['meanAccuracy'])
+    return best['meanAccuracy']+max(.05,2*best['stdAccuracy'])>=threshold
+
+
+
+def run_experiment(root: Path, output: Path, config: dict, event=None, model_factory=None, data_limits=None, quality_threshold=.8):
     import numpy as np
     import torch
     from torch.utils.data import Dataset,DataLoader
@@ -151,7 +175,16 @@ def run_experiment(root: Path, output: Path, config: dict, event=None, model_fac
             for row in rows:row['category']=mapping.get(row['category'],row['category'])
             inspection['originalCounts']=dict(Counter(r['category'] for r in rows))
     for warning in inspection['warnings']: emit('warning',message=warning)
+    available_count=len(rows)
+    adaptive=config.get('samplingMode')=='adaptive'
+    if adaptive:rows=balanced_sample(rows,config['maxAnalysisImages'],seed)
     train,holdout,balance=partition(rows,seed)
+    expanded_train=train
+    # Split once before screening. Both stages share an untouched holdout.
+    if adaptive and len(train)>1000:train=balanced_sample(train,1000,seed,minimum=5)
+    sampling={'mode':config.get('samplingMode','full'),'availableImages':available_count,'snapshotSampleImages':len(rows),'screeningTrainImages':len(train),'expanded':False}
+    if adaptive:emit('sampling_started',**sampling)
+
     emit('dataset_inspected',**inspection); emit('downsampled',message='Dataset balanced by downsampling to smallest category',**balance)
     categories=sorted({r['category'] for r in rows}); lookup={c:i for i,c in enumerate(categories)}
     # Same fixed ImageNet normalization throughout; no fitted preprocessing on holdout.
@@ -188,24 +221,35 @@ def run_experiment(root: Path, output: Path, config: dict, event=None, model_fac
             for x,y in DataLoader(Images(data),batch_size=4,num_workers=0):
                 predicted.extend(model(x).argmax(1).tolist());actual.extend(y.tolist())
         return metrics(actual,predicted,categories)
-    manifest={'seed':seed,'train':[dict(r,path=r['relativePath']) for r in train], 'holdout':[dict(r,path=r['relativePath']) for r in holdout]}
+    def cross_validate(data,stage):
+        folds=list(StratifiedKFold(5,shuffle=True,random_state=seed).split(data,[lookup[r['category']] for r in data]))
+        trials=[]
+        for rate in config['learningRates']:
+            scores=[]
+            for fold,(fit_ids,val_ids) in enumerate(folds,1):
+                model=fit([data[i] for i in fit_ids],rate,f'{stage}-fold-{fold}')
+                score=evaluate(model,[data[i] for i in val_ids]);scores.append(score)
+                emit('fold_metrics',stage=stage,learningRate=rate,fold=fold,metrics=score)
+                del model
+            trial={'learningRate':rate,'folds':scores,'meanAccuracy':float(np.mean([s['accuracy'] for s in scores])), 'stdAccuracy':float(np.std([s['accuracy'] for s in scores]))}
+            trials.append(trial);emit('trial_completed',stage=stage,**trial)
+        return trials
+    trials=cross_validate(train,'screening' if adaptive else 'full');screening_trials=None
+    if adaptive and len(expanded_train)>len(train):
+        expand=should_expand(trials,quality_threshold)
+        emit('sampling_decision',expand=expand,threshold=quality_threshold,reason='CV mean plus max(5 percentage points, 2 fold standard deviations) reaches threshold' if expand else 'CV remains below expansion threshold')
+        if expand:
+            screening_trials=trials;train=expanded_train;sampling['expanded']=True
+            trials=cross_validate(train,'expanded')
+    sampling.update(finalTrainImages=len(train),holdoutImages=len(holdout))
+    balance.update(availableBalancedImageCount=balance['balancedImageCount'],balancedImageCount=len(train)+len(holdout),trainCount=len(train),holdoutFraction=len(holdout)/(len(train)+len(holdout)))
+    manifest={'seed':seed,'sampling':sampling,'train':[dict(r,path=r['relativePath']) for r in train], 'holdout':[dict(r,path=r['relativePath']) for r in holdout]}
     (output/'manifest.json').write_text(json.dumps(manifest,indent=2))
-    folds=list(StratifiedKFold(5,shuffle=True,random_state=seed).split(train,[lookup[r['category']] for r in train]))
-    trials=[]
-    for rate in config['learningRates']:
-        scores=[]
-        for fold,(fit_ids,val_ids) in enumerate(folds,1):
-            model=fit([train[i] for i in fit_ids],rate,f'fold-{fold}')
-            score=evaluate(model,[train[i] for i in val_ids]); scores.append(score)
-            emit('fold_metrics',learningRate=rate,fold=fold,metrics=score)
-            del model
-        trial={'learningRate':rate,'folds':scores,'meanAccuracy':float(np.mean([s['accuracy'] for s in scores])), 'stdAccuracy':float(np.std([s['accuracy'] for s in scores]))}
-        trials.append(trial);emit('trial_completed',**trial)
     best=max(trials,key=lambda x:(x['meanAccuracy'],-x['learningRate']))
     emit('model_selected',learningRate=best['learningRate'],meanCVAccuracy=best['meanAccuracy'],selection='Highest mean five-fold validation accuracy; ties prefer lower learning rate')
     final=fit(train,best['learningRate'],'refit-all-training')
     score=evaluate(final,holdout)
     torch.save({'state_dict':final.state_dict(),'categories':categories,'learningRate':best['learningRate'],'config':config,'architecture':'resnet152','weights':'IMAGENET1K_V2'},output/'model.pt')
-    result={'architecture':'resnet152','pretrainedWeights':'IMAGENET1K_V2','config':config,'inspection':inspection,'balance':balance,'trials':trials,'selectedLearningRate':best['learningRate'],'selectionMetric':'meanCVAccuracy','holdoutMetrics':score,'categories':categories,'caveats':['Small holdouts give uncertain accuracy estimates.','Exact decoded-image duplicates removed before splitting; near duplicates and related subjects may still leak.','Existing folds ignored as requested; original group/subject boundaries are not preserved.']}
+    result={'sampling':sampling,'screeningTrials':screening_trials,'architecture':'resnet152','pretrainedWeights':'IMAGENET1K_V2','config':config,'inspection':inspection,'balance':balance,'trials':trials,'selectedLearningRate':best['learningRate'],'selectionMetric':'meanCVAccuracy','holdoutMetrics':score,'categories':categories,'caveats':['Small holdouts give uncertain accuracy estimates.','Exact decoded-image duplicates removed before splitting; near duplicates and related subjects may still leak.','Existing folds ignored as requested; original group/subject boundaries are not preserved.']}
     (output/'results.json').write_text(json.dumps(result,indent=2,allow_nan=False)); emit('holdout_metrics',metrics=score)
     return result

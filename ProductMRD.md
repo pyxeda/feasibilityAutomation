@@ -19,7 +19,7 @@ Dataset details expose provenance, settings, results, artifacts and run history.
 
 - Search connectors: public Kaggle and Hugging Face. Saved repositories and public HTTPS ZIPs identify specific datasets; arbitrary sites are not searchable connectors.
 - Fetch defaults: 10 validated successes / 30 attempts; maxima 50 / 150, plus 30 metadata searches per batch. Failed downloads consume attempts and can be replaced. Analysis failure does not undo a successful download.
-- Per-dataset defaults: 20 GiB download budget, 10,000 images, 30-minute fetch, 80% accuracy threshold. Advanced controls expose separate source-file, extraction and snapshot budgets (1 GiB defaults, up to 4 GiB); dedicated recovery supports larger transfer/image caps. Four hours per job; browser uploads remain 100 MiB. Three analysis CPU slots and two independent download slots, no GPU.
+- Per-dataset defaults: 20 GiB download budget, 2,000 images, 30-minute fetch, 80% accuracy threshold. Advanced controls expose separate source-file, extraction and snapshot budgets (1 GiB defaults, up to 4 GiB); dedicated recovery supports larger transfer/image caps. Four hours per job; browser uploads remain 100 MiB. Three analysis CPU slots and two independent download slots, no GPU.
 - Download, analysis, Good/Poor/Unknown, assignee and archive state are separate. Failed analysis is Unknown and requires manual retry; earlier runs remain available.
 - Daily defaults: disabled, 08:00 America/Los_Angeles, outstanding target 10, download cap 5, attempt budget 15, total analysis cap 10. New downloads reserve analysis slots; remaining capacity processes existing unprocessed datasets oldest first. Run now uses the same daily allowance.
 - Local runner uses the same Python engine; dataset download is separate and local results are not uploaded.
@@ -30,8 +30,10 @@ Student assignment is free text (up to 150 characters), with explicit Assign and
 
 Good dataset Details includes three reproducible study suggestions: science fair, publication-oriented benchmark and applied prototype. These are proposals based on name/subject, not claims of novelty or suitability; users must verify labels, license and study design.
 
-Failed imports lists file-count/byte-budget attempt history, original limits and logs. Users can override limits and start a dedicated download → analysis chain; archives must be restored and newer work prevents retrying stale attempts. Normal fetch defaults stay 20 GiB, 10,000 images and 30 minutes.
+Failed imports lists file-count/byte-budget attempt history, original limits and logs. Users can override limits and start a dedicated download → analysis chain; archives must be restored and newer work prevents retrying stale attempts. Normal fetch defaults stay 20 GiB, 2,000 images and 30 minutes.
 
 Pipeline progress remains visible on the Good view; Activity → Live pipeline shows running/queued work, completed validation folds and recent failure reasons. Metadata search prefers smaller known archives within a page and skips reported sizes above the transfer budget without consuming download attempts; unknown sizes remain eligible. Explicit URL imports can override these choices.
 
 Expert workflows: Find datasets shows ready/in-progress counts per area. Select across filters, compare up to four projects, assign a student, and download dataset/training code directly. Details separates ideas, shared AI discussion, results/logs and settings. Issues includes all current failures, with history and direct retry/inspection actions.
+
+Cost controls: new analyses screen a balanced 1,000 training images, expanding to the configured sample (2,000 total images by default) when cross-validation is promising or uncertain. Holdout is reserved once and evaluated once. Advanced settings allow full-snapshot training. Search imports require subject evidence; explicit URL imports bypass relevance filtering. Metadata checks reject unsupported classification schemas/tasks and known oversized sources before dataset download. Small known downloads use 1-vCPU/6-GiB containers; unknown/large/heavy imports retain 4-vCPU/12-GiB.

@@ -66,7 +66,7 @@ def main(path):
         def event(item):
             send_json(payload,{'runId':payload['runId'],'status':'running','event':item})
             upload_artifact(payload,output/'events.jsonl','log.jsonl')
-        result=run_experiment(work/'dataset',output,payload['config'],event,data_limits=payload.get('dataLimits'))
+        result=run_experiment(work/'dataset',output,payload['config'],event,data_limits=payload.get('dataLimits'),quality_threshold=payload.get('qualityThreshold',.8))
         for name in ('model.pt','manifest.json','results.json'): upload_artifact(payload,output/name,name)
         upload_artifact(payload,output/'events.jsonl','log.jsonl')
         send_json(payload,{'runId':payload['runId'],'status':'completed','result':result})
