@@ -26,7 +26,7 @@ export class Trainer extends DurableObject<Env>{
    const active=await this.ctx.storage.get<Active>('active');
    return Response.json({busy:!!active,runId:active?.runId??null});
   }
-  const {runId}=await req.json() as {runId:string};let state:Active|undefined,run:Record<string,any>|null=null;
+  const {runId}=await req.json() as {runId:string};let state:Active|undefined,run:Record<string,any>|null=null;let preflightLogged=false;
   const blocked=await this.ctx.blockConcurrencyWhile(async()=>{
    const active=await this.ctx.storage.get<Active>('active');
    if(active)return active.runId===runId?200:409;
@@ -44,7 +44,7 @@ export class Trainer extends DurableObject<Env>{
    const economy=!!config.samplingMode;let instance:'standard-2'|'standard-4'='standard-4';
    if(economy&&state!.kind==='fetch'){
     const preflight=await preflightSource(sourceSpec.parse(input.source),input.limits.maxDownloadBytes);
-    await logEvent(this.env,runId,-1,{event:'source_preflight',...preflight,instance:downloadInstance(input.limits,preflight)});
+    await logEvent(this.env,runId,0,{event:'source_preflight',timestamp:Date.now()/1000,...preflight,instance:downloadInstance(input.limits,preflight)});preflightLogged=true;
     if(preflight.reason)throw new Error('Preflight: '+preflight.reason);
     instance=downloadInstance(input.limits,preflight);
    }
@@ -73,7 +73,7 @@ export class Trainer extends DurableObject<Env>{
     const active=await this.ctx.storage.get<Active>('active');
     if(active?.runId===runId&&active.started===state!.started){
      const error=e instanceof Error?e.message:'Start failed';
-     await logEvent(this.env,runId,0,{event:'startup_failed',error});
+     await logEvent(this.env,runId,preflightLogged?1:0,{event:'startup_failed',error});
      await this.env.ARTIFACTS.put(`runs/${runId}/log.jsonl`,JSON.stringify({event:'startup_failed',error})+'\n');
      await updateRun(this.env,runId,'failed',error);await this.stop();
     }

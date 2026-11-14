@@ -96,11 +96,11 @@ it('preflights new fetches on a smaller instance while leaving training and old 
  const f=setup();(f.container.images as any).economy='economy-image';f.container.running=false;f.fetch.mockImplementation(async()=>new Response('{}'));
  expect((await f.trainer.fetch(req('small-fetch'))).status).toBe(200);
  expect(f.container.start).toHaveBeenCalledWith(expect.objectContaining({instance:'standard-2',image:'economy-image'}));
- expect(logEvent).toHaveBeenCalledWith(expect.anything(),'small-fetch',-1,expect.objectContaining({event:'source_preflight',instance:'standard-2'}));
+ expect(logEvent).toHaveBeenCalledWith(expect.anything(),'small-fetch',0,expect.objectContaining({event:'source_preflight',instance:'standard-2'}));
  }finally{vi.unstubAllGlobals();}
 });
 it('fails unsupported new imports without starting any container or downloading dataset bytes',async()=>{
  vi.mocked(findRun).mockResolvedValue({status:'queued',job_kind:'fetch',config:JSON.stringify({samplingMode:'adaptive'}),input_spec:JSON.stringify({source:{provider:'huggingface',repository:'owner/text'},limits:{maxSeconds:900,maxDownloadBytes:21474836480,maxImages:2000}})} as any);
  vi.stubGlobal('fetch',vi.fn(async()=>Response.json({tags:['task_categories:text-classification']})));
- try{const f=setup();f.container.running=false;expect((await f.trainer.fetch(req('text-fetch'))).status).toBe(500);expect(f.container.start).not.toHaveBeenCalled();expect(f.fetch).not.toHaveBeenCalled();expect(updateRun).toHaveBeenCalledWith(expect.anything(),'text-fetch','failed',expect.stringContaining('Preflight'));}finally{vi.unstubAllGlobals();}
+ try{const f=setup();f.container.running=false;expect((await f.trainer.fetch(req('text-fetch'))).status).toBe(500);expect(f.container.start).not.toHaveBeenCalled();expect(f.fetch).not.toHaveBeenCalled();expect(logEvent).toHaveBeenCalledWith(expect.anything(),'text-fetch',1,expect.objectContaining({event:'startup_failed'}));expect(updateRun).toHaveBeenCalledWith(expect.anything(),'text-fetch','failed',expect.stringContaining('Preflight'));}finally{vi.unstubAllGlobals();}
 });
