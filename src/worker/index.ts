@@ -18,8 +18,8 @@ app.use('*',requireAuth);
 // Only a fragment is accepted, so the sign-in return can never leave this app.
 app.get('/api/auth/complete',c=>{
  const identity=c.get('identity');if(identity.kind==='service')return c.json({error:'User sign-in required'},403);
- const view=c.req.query('view')??'#datasets';
- const fragment=view.startsWith('#')&&view.length<=2048&&!/[\u0000-\u0020\u007f]/.test(view)?view:'#datasets';
+ const view=c.req.query('view')??'#dashboard';
+ const fragment=view.startsWith('#')&&view.length<=2048&&!/[\u0000-\u0020\u007f]/.test(view)?view:'#dashboard';
  return c.redirect('/?api_signin=complete'+fragment,302);
 });
 app.get('/api/me',async c=>{const identity=c.get('identity');if(identity.kind==='service')return c.json({error:'User sign-in required'},403);await c.env.DB.prepare('INSERT INTO app_users(email,display_name,last_seen) VALUES(?,?,?) ON CONFLICT(email) DO UPDATE SET display_name=excluded.display_name,last_seen=excluded.last_seen').bind(identity.email,identity.displayName,new Date().toISOString()).run();return c.json(identity);});

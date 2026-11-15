@@ -7,6 +7,7 @@ describe('staff API sign-in handoff',()=>{
   await loadIdentity(new URL('https://feasibility.schovia.work/#datasets/example'),request as typeof fetch,navigate);
   expect(request).toHaveBeenCalledWith('/api/me',{credentials:'same-origin',redirect:'manual'});
   expect(navigate).toHaveBeenCalledWith('/api/auth/complete?view=%23datasets%2Fexample');
+  expect(signInUrl('')).toBe('/api/auth/complete?view=%23dashboard');
   expect(signInUrl('#get?interest=one&two')).toBe('/api/auth/complete?view=%23get%3Finterest%3Done%26two');
  });
  it('handles blocked fetch redirects and refuses a sign-in redirect loop',async()=>{

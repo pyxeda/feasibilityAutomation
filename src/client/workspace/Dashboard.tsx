@@ -1,28 +1,38 @@
 import {useEffect,useRef,useState} from 'react';
 import {dashboardLabels,dashboardStates,type DashboardData,type DashboardState} from '../../shared/dashboard';
 import {useData,title} from './api';
+import {etaLabel,lastCompletedStep} from '../../shared/pipeline';
+import {FailureRecovery} from './FailureRecovery';
 import {Header,Notice} from './common';
+import {percentage} from './selection';
+import {QualityOverride} from './QualityOverride';
 
 type Selection={subject?:string;state?:DashboardState};
 const selectionTitle=({subject,state}:Selection)=>[subject??'All categories',state?dashboardLabels[state]:'All states'].join(' · ');
 
-function DatasetList({selection,onClose}:{selection:Selection;onClose:()=>void}){
- const dialog=useRef<HTMLDialogElement>(null),[page,setPage]=useState(1);
+function DatasetList({selection,onClose,onChanged}:{selection:Selection;onClose:()=>void;onChanged:()=>void}){
+ const dialog=useRef<HTMLDialogElement>(null),[page,setPage]=useState(1),[revision,setRevision]=useState(0),[message,setMessage]=useState('');
  const query=new URLSearchParams({...selection,page:String(page)});
- const {data,error}=useData('/dashboard/datasets?'+query,0,false);
+ const {data,error}=useData('/dashboard/datasets?'+query,revision,selection.state==='in_progress');
  useEffect(()=>{const trigger=document.activeElement as HTMLElement|null;dialog.current?.showModal();return()=>{dialog.current?.close();trigger?.focus();};},[]);
  return <dialog ref={dialog} className="dataset-modal" aria-labelledby="dashboard-list-title" onCancel={onClose}>
   <header><h2 id="dashboard-list-title">{selectionTitle(selection)}</h2><button onClick={onClose} aria-label="Close dataset list">Close</button></header>
-  <Notice error={error}/>
+  <Notice error={error} message={message}/>
   {!data&&!error?<p role="status">Loading…</p>:data&&<>
    <p>{data.total} datasets</p>
-   <div className="table-wrap"><table><thead><tr><th>Dataset</th><th>Category</th><th>Status</th><th>Student</th></tr></thead><tbody>
-    {data.datasets.map((dataset:any)=><tr key={dataset.id}><td><a onClick={onClose} href={'#datasets/'+encodeURIComponent(dataset.id)}>{dataset.name}</a>{dataset.error&&<small className="dashboard-error">{dataset.error}</small>}</td><td>{dataset.subject_area}</td><td>{dashboardLabels[dataset.dashboard_state as DashboardState]}{title(dataset.stage)!==dashboardLabels[dataset.dashboard_state as DashboardState]&&<small className="dashboard-stage">{title(dataset.stage)}</small>}</td><td>{dataset.assigned_to??'—'}</td></tr>)}
-    {!data.datasets.length&&<tr><td colSpan={4}>No datasets</td></tr>}
-   </tbody></table></div>
+   <DashboardDatasetTable datasets={data.datasets} state={selection.state} onClose={onClose} onSaved={()=>{setMessage('Updated.');setPage(1);setRevision(n=>n+1);onChanged();dialog.current?.querySelector<HTMLButtonElement>('header button')?.focus();}}/>
    <div className="dashboard-pagination"><button disabled={page===1} onClick={()=>setPage(page-1)}>Previous</button><span>Page {page} of {Math.max(1,Math.ceil(data.total/data.pageSize))}</span><button disabled={page*data.pageSize>=data.total} onClick={()=>setPage(page+1)}>Next</button></div>
   </>}
  </dialog>;
+}
+
+export function DashboardDatasetTable({datasets,state,onClose,onSaved}:{datasets:any[];state?:DashboardState;onClose:()=>void;onSaved:()=>void}){
+ const failed=state==='failed',running=state==='in_progress';
+ const columns=failed?['Dataset','Category','Failure reason','Recovery']:running?['Dataset','Category','Status','ETA remaining','Last step completed']:['Dataset','Category','Status','Accuracy','Student',''];
+ return <div className="table-wrap"><table><thead><tr>{columns.map((label,i)=><th key={i}>{label}</th>)}</tr></thead><tbody>{datasets.map(p=><tr key={p.id}>
+ <td><a onClick={onClose} href={'#datasets/'+encodeURIComponent(p.id)}>{p.name}</a></td><td>{p.subject_area}</td>
+ {failed?<><td className="failure-reason">{p.error||'Failure details unavailable'}</td><td><FailureRecovery dataset={p} onSaved={onSaved}/></td></>:<><td>{title(p.stage)}{p.quality_override&&<small>Manual override</small>}</td>{running?<><td title={p.progress?.eta?.basis}>{etaLabel(p.progress?.eta)}</td><td>{lastCompletedStep(p.progress?.lastCompletedEvent)}</td></>:<><td>{percentage(p.accuracy)}</td><td>{p.assigned_to??'—'}</td><td><QualityOverride dataset={p} onSaved={onSaved}/></td></>}</>}
+ </tr>)}{!datasets.length&&<tr><td colSpan={columns.length}>No datasets</td></tr>}</tbody></table></div>;
 }
 
 export function dashboardShade(value:number,max:number){
@@ -37,9 +47,10 @@ export function DashboardMatrix({dashboard,onSelect}:{dashboard:DashboardData;on
   </tbody><tfoot><tr><th scope="row">Total</th>{dashboardStates.map(state=><td key={state}>{count(dashboard.totals[state],{state})}</td>)}<td>{count(dashboard.totals.total,{})}</td></tr></tfoot></table></div></>;
 }
 export function Dashboard(){
- const {data,error}=useData('/dashboard'),[selection,setSelection]=useState<Selection|null>(null);
+ const [revision,setRevision]=useState(0);
+ const {data,error}=useData('/dashboard',revision),[selection,setSelection]=useState<Selection|null>(null);
  return <><Header title="Dashboard"/><Notice error={error}/>
   {!data&&!error?<p role="status">Loading…</p>:data&&<DashboardMatrix dashboard={data} onSelect={setSelection}/>}
-  {selection&&<DatasetList selection={selection} onClose={()=>setSelection(null)}/>}
+  {selection&&<DatasetList selection={selection} onClose={()=>setSelection(null)} onChanged={()=>setRevision(n=>n+1)}/>}
  </>;
 }

@@ -471,3 +471,45 @@ it('exposes a persisted continuation event after service reconstruction',async()
  await f.service.repo.run('INSERT INTO feasibility_events(run_id,sequence,payload) VALUES(?,?,?)','continued-run',1,JSON.stringify(event));
  const fresh=new WorkspaceService(f.env);expect((await fresh.repo.pipeline()).jobs.find((j:any)=>j.id==='continued-run')?.timeExtension).toMatchObject({event:'time_budget_extended',deadline:event.deadline});
 });
+
+describe('manual quality review and contextual dashboard',()=>{
+ async function poor(){const f=fixture(),p=await f.project();await f.service.queue(p.id,'analysis','alice@example.com','review-run');await updateRun(f.env,'review-run','completed',null,{holdoutMetrics:{accuracy:.78947}});return {...f,p};}
+ it('persists an audited override without changing measurements, supports replay and undo',async()=>{
+  const f=await poor(),path='/datasets/'+f.p.id;const before=await f.service.repo.first("SELECT result FROM feasibility_runs WHERE id='review-run'");
+  expect((await f.request(path+'/mark-good','POST',{runId:'review-run'},'accept')).status).toBe(200);
+  expect((await f.request(path+'/mark-good','POST',{runId:'review-run'},'accept')).status).toBe(200);
+  const p=await new WorkspaceService(f.env).repo.dataset(f.p.id);expect(p).toMatchObject({feasibility:'good',accuracy:.78947,quality_threshold:.8});expect(JSON.parse(p!.quality_override)).toMatchObject({by:'alice@example.com',runId:'review-run',accuracy:.78947});
+  expect(await f.service.repo.first("SELECT result FROM feasibility_runs WHERE id='review-run'")).toEqual(before);
+  expect((await f.service.repo.all("SELECT * FROM project_audit WHERE action='quality_overridden'")).length).toBe(1);
+  expect((await f.request(path+'/mark-good','POST',{runId:'review-run'})).status).toBe(409);
+  await updateRun(f.env,'review-run','completed',null,{holdoutMetrics:{accuracy:.78947}});expect((await f.service.repo.dataset(f.p.id))!.feasibility).toBe('good');
+  expect((await f.request(path+'/undo-quality-override','POST',{runId:'review-run'})).status).toBe(200);expect(await f.service.repo.dataset(f.p.id)).toMatchObject({feasibility:'poor',accuracy:.78947,quality_override:null});
+ });
+ it('rejects stale, archived and spoofed reviews and atomically rolls back audit on failure',async()=>{
+  const f=await poor(),path='/datasets/'+f.p.id+'/mark-good';expect((await f.request(path,'POST',{runId:'old'})).status).toBe(409);expect((await f.request(path,'POST',{runId:'review-run',by:'admin'})).status).toBe(400);
+  f.sqlite.exec("CREATE TRIGGER reject_override BEFORE UPDATE OF quality_override ON dataset_projects WHEN NEW.quality_override IS NOT NULL BEGIN SELECT RAISE(ABORT,'test rejection'); END;");expect((await f.request(path,'POST',{runId:'review-run'})).status).toBe(500);expect(await f.service.repo.all("SELECT * FROM project_audit WHERE action='quality_overridden'")).toHaveLength(0);f.sqlite.exec('DROP TRIGGER reject_override');
+  await f.service.repo.archive(f.p.id,'alice',true);expect((await f.request(path,'POST',{runId:'review-run'})).status).toBe(409);
+ });
+ it('guards competing reviews and resets acceptance for new analysis',async()=>{
+  const f=await poor(),p=(await f.service.repo.dataset(f.p.id))!;await f.service.overrideQuality(p.id,{runId:'review-run'},'alice','first');await expect(f.service.repo.setQualityOverride(p,{runId:'review-run'},'bob','stale')).rejects.toThrow('Dataset changed');expect(await f.service.repo.all("SELECT * FROM project_audit WHERE action='quality_overridden'")).toHaveLength(1);
+  await f.service.queue(p.id,'analysis','alice','next-run');expect((await f.service.repo.dataset(p.id))!.quality_override).toBeNull();await updateRun(f.env,'review-run','completed',null,{holdoutMetrics:{accuracy:.78947}});expect((await f.service.repo.dataset(p.id))!.feasibility).toBe('unknown');await updateRun(f.env,'next-run','completed',null,{holdoutMetrics:{accuracy:.78}});expect((await f.service.repo.dataset(p.id))!.feasibility).toBe('poor');
+ });
+ it('uses persisted holdout metrics when the result is stored in R2',async()=>{
+  const f=await poor();await f.service.repo.run("UPDATE feasibility_runs SET result='{}' WHERE id='review-run'");await f.service.repo.run('INSERT INTO feasibility_events(run_id,sequence,payload) VALUES(?,?,?)','review-run',1,JSON.stringify({event:'holdout_metrics',metrics:{accuracy:.78947}}));const data=await (await f.request('/dashboard/datasets?state=poor')).json() as any;expect(data.datasets[0].accuracy).toBe(.78947);expect((await f.request('/datasets/'+f.p.id+'/mark-good','POST',{runId:'review-run'})).status).toBe(200);
+ });
+ it('enriches paginated active rows with their own last completed step, ignoring later warnings',async()=>{
+  const f=fixture();for(let i=0;i<26;i++){const id='progress'+String(i).padStart(2,'0');await f.project(id);await f.service.queue(id,'analysis','alice','run-'+id);}
+  await f.service.repo.run('INSERT INTO feasibility_events(run_id,sequence,payload) VALUES(?,?,?)','run-progress25',1,JSON.stringify({event:'epoch',epoch:2,phase:'final',timestamp:new Date().toISOString()}));await f.service.repo.run('INSERT INTO feasibility_events(run_id,sequence,payload) VALUES(?,?,?)','run-progress25',2,JSON.stringify({event:'warning'}));
+  const data=await (await f.request('/dashboard/datasets?state=in_progress&page=2')).json() as any;expect(data.datasets).toHaveLength(1);expect(data.datasets[0].progress.lastCompletedEvent).toMatchObject({event:'epoch',epoch:2});expect(data.datasets[0].progress.eta.state).toBe('waiting');
+ });
+ it('offers bounded time-limit recovery and rejects a stale retry',async()=>{
+  const f=fixture(),p=await f.project();await f.service.queue(p.id,'fetch','alice','timeout');await updateRun(f.env,'timeout','failed','Public download time limit exceeded');const data=await (await f.request('/dashboard/datasets?state=failed')).json() as any;expect(data.datasets[0]).toMatchObject({current_run_kind:'fetch',current_run_status:'failed',error:'Public download time limit exceeded'});
+  const input={fetchLimits:{maxSeconds:3600}};expect((await f.request('/failed-imports/timeout/retry','POST',input,'recovery')).status).toBe(202);expect((await f.request('/failed-imports/timeout/retry','POST',input,'recovery')).status).toBe(202);expect((await f.request('/failed-imports/timeout/retry','POST',input)).status).toBe(409);const run=await f.service.repo.first("SELECT * FROM feasibility_runs WHERE id LIKE 'recovery-%'");expect(run!.execution_mode).toBe('dedicated');expect(JSON.parse(run!.input_spec).limits.maxSeconds).toBe(3600);
+ });
+});
+
+it('adds quality metadata to populated records without changing existing runs or assignment',()=>{
+ const db=new DatabaseSync(':memory:');for(const file of readdirSync('migrations').filter(f=>f.endsWith('.sql')&&f<'0019').sort())db.exec(readFileSync('migrations/'+file,'utf8'));
+ db.exec("INSERT INTO dataset_projects(id,name,subject_area,source_provider,source_repository,source_spec,fetch_limits,analysis_config,created_by,created_at,updated_at,assigned_to,feasibility) VALUES('p','Images','Plants','huggingface','owner/images','{}','{}','{}','a','then','then','Student','poor'); INSERT INTO project_audit VALUES('a','p','a','created','{}','then'); INSERT INTO feasibility_runs(id,owner,name,config,result,created_at,updated_at,project_id) VALUES('r','a','r','{}','{\"holdoutMetrics\":{\"accuracy\":0.78}}','then','then','p');");
+ db.exec(readFileSync('migrations/0019_quality_override.sql','utf8'));expect(db.prepare('SELECT assigned_to,feasibility,quality_override FROM dataset_projects').get()).toMatchObject({assigned_to:'Student',feasibility:'poor',quality_override:null});expect(db.prepare('SELECT result FROM feasibility_runs').get()!.result).toContain('0.78');expect(db.prepare('SELECT id FROM project_audit').get()!.id).toBe('a');expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+});

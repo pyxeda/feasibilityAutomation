@@ -19,8 +19,8 @@ export async function updateRun(env:Env,id:string,status:string,error:string|nul
  const stage=status==='running'?(fetch?'fetching':'analyzing'):status==='failed'?'failed':fetch?'fetched':'completed';
  const accuracy=(result as {holdoutMetrics?:{accuracy?:number}}|null)?.holdoutMetrics?.accuracy;
  const quality=!fetch&&status==='completed'&&typeof accuracy==='number'&&Number.isFinite(accuracy)&&accuracy>=0&&accuracy<=1?accuracy>=(JSON.parse(run.input_spec??'{}').qualityThreshold??project.quality_threshold)?'good':'poor':'unknown';
- await env.DB.prepare(`UPDATE dataset_projects SET stage=?,feasibility=?,error=?,updated_at=?,fetched_at=CASE WHEN ? THEN ? ELSE fetched_at END,analyzed_at=CASE WHEN ? THEN ? ELSE analyzed_at END,dataset_key=CASE WHEN ? THEN ? ELSE dataset_key END WHERE id=? AND current_run_id=?`).bind(stage,quality,error,now,fetch&&status==='completed'?1:0,now,!fetch&&status==='completed'?1:0,now,fetch&&status==='completed'?1:0,`runs/${id}/dataset.zip`,run.project_id,id).run();
- if(quality==='good')await saveProjectIdeas(env,id);
+ await env.DB.prepare(`UPDATE dataset_projects SET stage=?,feasibility=CASE WHEN ? AND json_extract(quality_override,'$.runId')=? THEN 'good' ELSE ? END,error=?,updated_at=?,fetched_at=CASE WHEN ? THEN ? ELSE fetched_at END,analyzed_at=CASE WHEN ? THEN ? ELSE analyzed_at END,dataset_key=CASE WHEN ? THEN ? ELSE dataset_key END WHERE id=? AND current_run_id=?`).bind(stage,!fetch&&status==='completed'?1:0,id,quality,error,now,fetch&&status==='completed'?1:0,now,!fetch&&status==='completed'?1:0,now,fetch&&status==='completed'?1:0,`runs/${id}/dataset.zip`,run.project_id,id).run();
+ if(!fetch&&status==='completed')await saveProjectIdeas(env,id);
  if(fetch&&status==='completed'){
   const metadata=result as {zipBytes?:number;sha256?:string}|null;
   await env.DB.prepare('INSERT OR IGNORE INTO dataset_snapshots(id,project_id,run_id,dataset_key,created_at,bytes,checksum,provenance) VALUES(?,?,?,?,?,?,?,?)').bind(id,run.project_id,id,`runs/${id}/dataset.zip`,now,metadata?.zipBytes??null,metadata?.sha256??null,JSON.stringify(result??{})).run();

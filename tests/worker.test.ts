@@ -24,12 +24,14 @@ function fixture(){
 }
 async function token(overrides:{aud?:string;iss?:string;exp?:number;email?:string}={}){return new SignJWT({email:overrides.email??'Staff@Example.com',name:'Staff'}).setProtectedHeader({alg:'RS256',kid:'test'}).setSubject('staff-id').setIssuer(overrides.iss??'https://schovia.cloudflareaccess.com').setAudience(overrides.aud??'test-audience').setExpirationTime(overrides.exp??Math.floor(Date.now()/1000)+3600).sign(privateKey);}
 describe('Access authentication',()=>{
+ it('requires verified authentication for quality review and recovery',async()=>{const {env}=fixture();env.ENVIRONMENT='production';for(const path of ['/api/datasets/p/mark-good','/api/datasets/p/undo-quality-override','/api/failed-imports/r/retry'])expect((await worker.fetch(new Request('https://feasibility.schovia.work'+path,{method:'POST',headers:{'content-type':'application/json'},body:'{}'}),env)).status).toBe(401);});
+
  it('returns browser sign-in to this app only and preserves the selected view',async()=>{
   const {request}=fixture();
   const response=await request('/api/auth/complete?view=%23datasets%2Fexample');
   expect(response.status).toBe(302);expect(response.headers.get('location')).toBe('/?api_signin=complete#datasets/example');
   for(const view of ['https://attacker.example','//attacker.example','#bad\r\nLocation: evil']){
-   expect((await request('/api/auth/complete?view='+encodeURIComponent(view))).headers.get('location')).toBe('/?api_signin=complete#datasets');
+   expect((await request('/api/auth/complete?view='+encodeURIComponent(view))).headers.get('location')).toBe('/?api_signin=complete#dashboard');
   }
  });
  it('verifies the dedicated API audience and does not register service tokens as users',async()=>{

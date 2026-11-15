@@ -1,5 +1,5 @@
 import {importFailureReason} from '../../shared/import-failures';
-import {controls} from '../../shared/workspace';
+import {controls,qualityOverrideInput} from '../../shared/workspace';
 import {backfillProjectIdeas} from '../repositories/project-ideas';
 import {WorkspaceRepository,type Row,timestamp} from '../repositories/workspace';
 import {batchConfig,urlImport,ruleConfig,sourceConfig,interestConfig,parseJSON,type BatchConfig,type RuleConfig,type Controls} from '../../shared/workspace';
@@ -33,6 +33,15 @@ export class WorkspaceService {
  if(kind==='analysis'&&!overrides.fetchLimits&&String(p.dataset_key).startsWith('runs/')){const snapshotRun=await findRun(this.env,String(p.dataset_key).split('/')[1]);if(snapshotRun&&snapshotRun.project_id===p.id)overrides={...overrides,fetchLimits:parseJSON<Row>(snapshotRun.input_spec).limits};}
  await this.repo.enqueue(p,kind,actor,operationId,overrides,parent,mode);await this.wake();return {runId:operationId,status:'queued',statusUrl:`/api/feasibility/runs/${operationId}`};
  }
+ async overrideQuality(id:string,input:unknown,actor:string,operationId:string,undo=false){
+ const body=qualityOverrideInput.parse(input),p=await this.repo.dataset(id);if(!p)return fail('Dataset not found',404);
+ if(p.current_run_id!==body.runId||p.stage!=='completed'||p.current_run_status!=='completed'||p.current_run_kind!=='analysis'||p.archived_at||!p.dataset_key)return fail('Only the current completed, active dataset can be reviewed. Refresh the dataset.');
+ const prior=parseJSON<Row>(p.quality_override);
+ if(undo){if(p.feasibility!=='good'||prior.runId!==body.runId)return fail('There is no current manual override to undo.');}
+ else if(p.feasibility!=='poor')return fail('Only Poor datasets can be marked Good.');
+ if(typeof p.accuracy!=='number'||!Number.isFinite(p.accuracy)||p.accuracy<0||p.accuracy>1)return fail('A measured holdout accuracy is required.');
+ return this.repo.setQualityOverride(p,undo?null:{id:operationId,runId:body.runId,by:actor,at:timestamp(),accuracy:p.accuracy,threshold:p.measured_threshold,reason:body.reason||'Accepted for project use',previousFeasibility:'poor'},actor,operationId);
+ }
  async retryAnalysis(runId:string,input:unknown,actor:string,operationId:string){
  const previous=await findRun(this.env,runId);if(!previous||previous.job_kind!=='analysis'||previous.status!=='failed')return fail('Choose a failed analysis',400);
  const accepted=await findRun(this.env,operationId);if(accepted)return {runId:accepted.id,status:accepted.status,statusUrl:'/api/feasibility/runs/'+accepted.id};
@@ -40,12 +49,12 @@ export class WorkspaceService {
  return this.queue(p.id,'analysis',actor,operationId,controls.parse(input),null,'pool',runId);
  }
  async retryImport(runId:string,input:unknown,actor:string,operationId:string){
- const previous=await findRun(this.env,runId);if(!previous||previous.job_kind!=='fetch'||previous.status!=='failed'||!importFailureReason(previous.error))return fail('Choose a file-count or byte-budget import failure',400);
+ const previous=await findRun(this.env,runId);if(!previous||previous.job_kind!=='fetch'||previous.status!=='failed'||!importFailureReason(previous.error))return fail('Choose an import limit failure',400);
  const accepted=await findRun(this.env,'recovery-'+operationId);if(accepted)return {runId:accepted.id,status:accepted.status,statusUrl:'/api/feasibility/runs/'+accepted.id};
  const p=await this.repo.dataset(previous.project_id);if(!p||p.current_run_id!==runId||p.stage!=='failed')return fail('This attempt has newer work. Open the dataset for its current state.');
  const overrides=controls.parse(input);if(!overrides.fetchLimits)return fail('Specify retry limits',400);
  overrides.fetchLimits={maxFiles:100000,maxExtractedBytes:1073741824,maxSnapshotBytes:1073741824,...overrides.fetchLimits};
- return this.queue(p.id,'fetch',actor,'recovery-'+operationId,overrides,null,'dedicated');
+ return this.queue(p.id,'fetch',actor,'recovery-'+operationId,overrides,null,'dedicated',runId);
  }
  async followups(){for(const run of await this.repo.followups()){const p=await this.repo.dataset(run.project_id);if(!p||p.current_run_id!==run.id||p.stage!=='fetched')continue;const obj=await this.env.ARTIFACTS.head(p.dataset_key);if(!obj)continue;await this.repo.snapshot(p,run,obj,parseJSON(run.result));await this.queue(p.id,'analysis',run.owner,'analysis-'+run.id,{fetchLimits:parseJSON<Row>(run.input_spec).limits,analysisConfig:parseJSON(run.config),qualityThreshold:parseJSON<Row>(run.input_spec).qualityThreshold},run.id,run.execution_mode??'pool');}}
  async dispatch(){

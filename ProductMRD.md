@@ -45,3 +45,5 @@ Dashboard: category rows; Unassigned good, In progress, Unprocessed, Failed, Poo
 Progress shows live approximate time remaining for running analyses, refreshed every five seconds. Queue/startup and unmeasured download phases show no numeric estimate; estimates are for the current operation only.
 
 New analyses can earn one extra base time budget after more than half of planned validation folds finish and a complete five-fold trial averages within 5 percentage points of the Good threshold (75% at the default 80%). Maximum total analysis time is eight hours. Holdout results never determine continuation. Progress labels the estimate “ETA remaining” and shows “Time limit extended” when earned. Existing active runs retain their original watchdog.
+
+Dashboard is the home page. Poor drill-downs show measured accuracy and audited Mark Good/Undo override. Failed drill-downs show causes with editable limit recovery or analysis retry; In Progress shows ETA remaining and the last completed milestone.

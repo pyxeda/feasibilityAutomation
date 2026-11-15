@@ -58,3 +58,5 @@ Single-pass/dashboard rollout: no migration. Publish and pin a new `singlepass` 
 ETA/visibility update needs only a Worker/UI deployment; no schema or trainer-image changes. Verify running-job ETA refresh and nonzero dashboard drill-downs while active jobs continue.
 
 Promising continuation: add the tested `continuation` image alias; retain every earlier digest. Deploy the compatible Worker after image publication. Only newly admitted analyses use this image/policy. Check active claims survive, a bounded analysis emits at most one extension and completes final evaluation, and the local kit includes `time_budget.py`. No migration.
+
+Dashboard review release: apply additive migration 0019 before the Worker. Retain all trainer digests and active claims. Verify Mark Good → Undo restores the original score/status; check Failed recovery and live modal ETA. No new training is required for this reporting/review release.

@@ -1,7 +1,7 @@
 import {describe,it,expect} from 'vitest';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {DashboardMatrix,dashboardShade} from '../src/client/workspace/Dashboard';
+import {DashboardMatrix,DashboardDatasetTable,dashboardShade} from '../src/client/workspace/Dashboard';
 import type {DashboardCounts} from '../src/shared/dashboard';
 const empty:DashboardCounts={unassigned_good:0,in_progress:0,unprocessed:0,failed:0,poor:0,assigned_good:0,archived:0,total:0};
 describe('dashboard visibility',()=>{
@@ -20,4 +20,12 @@ describe('dashboard visibility',()=>{
   expect(dashboardShade(4,16)).toBe('rgb(235, 235, 235)');expect(dashboardShade(16,16)).toBe('rgb(215, 215, 215)');
   const html=renderToStaticMarkup(createElement(DashboardMatrix,{dashboard:{rows:[],totals:empty},onSelect:()=>{}}));expect(html).not.toContain('<button');
  });
+});
+
+describe('dashboard drill-down actions',()=>{
+ const p={id:'p',name:'Images',subject_area:'Space',stage:'completed',feasibility:'poor',accuracy:.78947,dataset_key:'snapshot',current_run_id:'r',current_run_kind:'analysis',current_run_status:'completed'};
+ const render=(state:any,dataset:any)=>renderToStaticMarkup(createElement(DashboardDatasetTable,{datasets:[dataset],state,onClose:()=>{},onSaved:()=>{}}));
+ it('shows original accuracy and reversible acceptance for Poor',()=>{const html=render('poor',p);expect(html).toContain('78.9%');expect(html).toContain('Mark Good');const accepted=render('unassigned_good',{...p,feasibility:'good',quality_override:JSON.stringify({runId:'r'})});expect(accepted).toContain('78.9%');expect(accepted).toContain('Undo override');});
+ it('shows failure causes and supported recovery without Student or Status',()=>{const html=render('failed',{...p,stage:'failed',current_run_status:'failed',current_run_kind:'fetch',error:'Download byte budget exceeded'});expect(html).toContain('Download byte budget exceeded');expect(html).toContain('Adjust limits &amp; retry');expect(html).not.toContain('<th>Student');expect(html).not.toContain('<th>Status');expect(html).not.toContain('Mark Good');const invalid=render('failed',{...p,stage:'failed',current_run_kind:'fetch',error:'Missing labels'});expect(invalid).toContain('Inspect dataset');expect(invalid).not.toContain('Adjust limits');});
+ it('shows remaining time and completed milestones without Student',()=>{const html=render('in_progress',{...p,stage:'analyzing',progress:{eta:{state:'estimated',remainingSeconds:120,basis:'epochs'},lastCompletedEvent:{event:'epoch',phase:'final training',epoch:2}}});expect(html).toContain('ETA remaining');expect(html).toContain('~2 min');expect(html).toContain('final training · epoch 2 complete');expect(html).not.toContain('<th>Student');expect(html).not.toContain('Mark Good');});
 });

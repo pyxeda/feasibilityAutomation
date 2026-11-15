@@ -22,3 +22,20 @@ export function etaLabel(eta?:RunEta){
  const duration=(seconds:number)=>{const minutes=Math.ceil(seconds/60);return seconds<60?'<1 min':minutes<60?`${minutes} min`:`${Math.floor(minutes/60)} h`+(minutes%60?` ${minutes%60} min`:'');};
  return eta.upperSeconds?`~${duration(eta.remainingSeconds!)}–${duration(eta.upperSeconds)}`:`~${duration(eta.remainingSeconds!)}`;
 }
+
+export function lastCompletedStep(event?:Record<string,any>|null){
+ if(!event)return 'No completed step yet';
+ switch(event.event){
+  case 'epoch':return `${event.phase??'Training'} · epoch ${event.epoch} complete`;
+  case 'fold_metrics':return `${event.stage??'Validation'} · fold ${event.fold} evaluated`;
+  case 'features_extracted':return `${event.images} image features extracted · ${event.phase??'training'}`;
+  case 'file_downloaded':return `File ${event.index} downloaded`;
+  case 'model_selected':return 'Best model selected';
+  case 'holdout_metrics':return 'Holdout evaluated';
+  case 'dataset_inspected':return 'Dataset inspected';
+  case 'downsampled':return 'Dataset balanced';
+  case 'fetch_completed':return 'Download validated';
+  case 'source_preflight':return 'Source checked';
+  default:return 'No completed step yet';
+ }
+}

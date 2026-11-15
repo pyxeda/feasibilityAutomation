@@ -1,7 +1,7 @@
 export const signInMarker = 'api_signin';
 
 export function signInUrl(hash: string): string {
-  return '/api/auth/complete?view=' + encodeURIComponent(hash);
+  return '/api/auth/complete?view=' + encodeURIComponent(hash||'#dashboard');
 }
 
 /** Access redirects cannot complete inside fetch; establish its API cookie by navigation. */

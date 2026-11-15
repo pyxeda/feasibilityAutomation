@@ -1,3 +1,4 @@
+import {measuredAccuracy} from './quality';
 import {estimateRunEta} from '../services/progress-eta';
 import {dashboardStates,type DashboardCounts,type DashboardData,type dashboardQuery} from '../../shared/dashboard';
 import {importFailureReason} from '../../shared/import-failures';
@@ -35,7 +36,7 @@ export class WorkspaceRepository {
  async settings(kind:string):Promise<Row[]>{return (await this.all('SELECT * FROM workspace_settings WHERE kind=? ORDER BY name,id',kind)).map(r=>({...parseJSON<Row>(r.config),id:r.id,name:r.name}));}
  async setting(id:string,kind:string):Promise<Row|null>{const r=await this.first('SELECT * FROM workspace_settings WHERE id=? AND kind=?',id,kind);return r?{...parseJSON<Row>(r.config),id:r.id,name:r.name}:null;}
  async saveSetting(id:string,kind:string,config:Row,actor:string){const existing=await this.first('SELECT kind FROM workspace_settings WHERE id=?',id);if(existing&&existing.kind!==kind)throw new AppError(409,'conflict','This identifier is already used by another setting');const now=timestamp();await this.env.DB.batch([this.statement('INSERT INTO workspace_settings(id,kind,name,config,created_at,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,config=excluded.config,updated_at=excluded.updated_at WHERE kind=excluded.kind',id,kind,config.name,JSON.stringify(config),now,now),this.statement('INSERT INTO workspace_activity(entity_id,actor,action,status,details,created_at) VALUES(?,?,?,\'completed\',?,?)',id,actor,kind+'_saved',JSON.stringify(config),now)]);return {id,...config};}
- dataset(id:string){return this.first('SELECT * FROM dataset_projects WHERE id=?',id);}
+ dataset(id:string){return this.first(`SELECT p.*,${measuredAccuracy} AS accuracy,r.status AS current_run_status,r.job_kind AS current_run_kind,COALESCE(json_extract(r.input_spec,'$.qualityThreshold'),p.quality_threshold) AS measured_threshold FROM dataset_projects p LEFT JOIN feasibility_runs r ON r.id=p.current_run_id WHERE p.id=?`,id);}
  async dashboard():Promise<DashboardData>{
   const groups=await this.all(`SELECT ${dashboardSubject} subject,${dashboardState} state,COUNT(*) count FROM dataset_projects p GROUP BY subject,state`);
   const interests=await this.all("SELECT DISTINCT name FROM workspace_settings WHERE kind='interest'");
@@ -50,8 +51,9 @@ export class WorkspaceRepository {
   if(q.state){conditions.push(`(${dashboardState})=?`);args.push(q.state);}
   const where=conditions.length?' WHERE '+conditions.join(' AND '):'';
   const count=await this.first('SELECT COUNT(*) total FROM dataset_projects p'+where,...args);
-  const datasets=await this.all(`SELECT p.id,p.name,${dashboardSubject} subject_area,p.stage,p.feasibility,p.assigned_to,p.error,p.archived_at,${dashboardState} dashboard_state FROM dataset_projects p${where} ORDER BY p.name COLLATE NOCASE,p.id LIMIT ? OFFSET ?`,...args,q.pageSize,(q.page-1)*q.pageSize);
-  return {datasets,total:count?.total??0,page:q.page,pageSize:q.pageSize};
+  const datasets=await this.all(`SELECT p.id,p.name,${dashboardSubject} subject_area,p.stage,p.feasibility,p.assigned_to,COALESCE(p.error,r.error) AS error,p.archived_at,p.current_run_id,p.dataset_key,p.quality_override,r.job_kind AS current_run_kind,r.status AS current_run_status,r.input_spec,r.config,${measuredAccuracy} AS accuracy,${dashboardState} dashboard_state FROM dataset_projects p LEFT JOIN feasibility_runs r ON r.id=p.current_run_id${where} ORDER BY p.name COLLATE NOCASE,p.id LIMIT ? OFFSET ?`,...args,q.pageSize,(q.page-1)*q.pageSize);
+  const progress=await this.progressForRuns(datasets.filter(p=>p.dashboard_state==='in_progress'&&p.current_run_id).map(p=>p.current_run_id));
+  return {datasets:datasets.map(p=>({...p,progress:progress.jobs.find((r:Row)=>r.id===p.current_run_id)??null})),total:count?.total??0,page:q.page,pageSize:q.pageSize};
  }
  async datasets(q:z.infer<typeof listQuery>){
  const conditions=['p.dataset_key IS NOT NULL'],args:unknown[]=[];
@@ -61,11 +63,22 @@ export class WorkspaceRepository {
  const filters:Record<string,string>={ready:"p.stage='completed' AND p.feasibility='good' AND p.assigned_to IS NULL",needs:"p.stage='fetched' AND NOT EXISTS(SELECT 1 FROM feasibility_runs x WHERE x.project_id=p.id AND x.job_kind='analysis' AND x.status IN ('queued','running','completed','failed'))",running:"p.stage IN ('fetch_queued','fetching','analysis_queued','analyzing')",good:"p.feasibility='good'",poor:"p.feasibility='poor'",failed:"p.stage='failed'",unassigned:"p.stage='completed' AND p.assigned_to IS NULL"};
  if(q.filter)conditions.push(filters[q.filter]);const where=conditions.join(' AND ');
  const count=await this.first('SELECT COUNT(*) AS n FROM dataset_projects p WHERE '+where,...args);
- const rows=await this.all(`SELECT p.*,u.display_name AS assigned_name,r.status AS run_status,r.job_kind,r.error AS run_error,json_extract(r.result,'$.holdoutMetrics.accuracy') AS accuracy FROM dataset_projects p LEFT JOIN app_users u ON u.email=p.assigned_to LEFT JOIN feasibility_runs r ON r.id=p.current_run_id WHERE ${where} ORDER BY p.${q.sort} ${q.direction},p.id ${q.direction} LIMIT ? OFFSET ?`,...args,q.pageSize,(q.page-1)*q.pageSize);
+ const rows=await this.all(`SELECT p.*,u.display_name AS assigned_name,r.status AS run_status,r.job_kind,r.error AS run_error,${measuredAccuracy} AS accuracy FROM dataset_projects p LEFT JOIN app_users u ON u.email=p.assigned_to LEFT JOIN feasibility_runs r ON r.id=p.current_run_id WHERE ${where} ORDER BY p.${q.sort} ${q.direction},p.id ${q.direction} LIMIT ? OFFSET ?`,...args,q.pageSize,(q.page-1)*q.pageSize);
  return {datasets:rows,total:count?.n??0,page:q.page,pageSize:q.pageSize};
  }
  async detail(id:string,page=1){const p=await this.dataset(id);if(!p)return null;const ideas=await this.first('SELECT * FROM dataset_project_ideas WHERE project_id=? AND run_id=?',id,p.current_run_id);return {dataset:p,projectIdeas:ideas?{...ideas,ideas:parseJSON(ideas.ideas,[])}:null,snapshots:await this.all('SELECT * FROM dataset_snapshots WHERE project_id=? ORDER BY created_at DESC',id),runs:await this.all('SELECT * FROM feasibility_runs WHERE project_id=? ORDER BY created_at DESC,id LIMIT 25 OFFSET ?',id,(page-1)*25),runCount:(await this.first('SELECT COUNT(*) n FROM feasibility_runs WHERE project_id=?',id))?.n??0};}
  async archive(id:string,actor:string,archived:boolean){const p=await this.dataset(id);if(!p)return false;if(!!p.archived_at===archived)return true;await this.env.DB.batch([this.statement('UPDATE dataset_projects SET archived_at=?,archived_by=?,updated_at=? WHERE id=?',archived?timestamp():null,archived?actor:null,timestamp(),id),this.audit(id,actor,archived?'archived':'restored',{})]);return true;}
+ async setQualityOverride(p:Row,override:Row|null,actor:string,operationId:string){
+ const now=timestamp(),guard="id=? AND current_run_id=? AND updated_at=? AND stage='completed' AND feasibility=? AND archived_at IS NULL AND dataset_key IS NOT NULL AND EXISTS(SELECT 1 FROM feasibility_runs reviewed WHERE reviewed.id=dataset_projects.current_run_id AND reviewed.status='completed' AND reviewed.job_kind='analysis') AND NOT EXISTS(SELECT 1 FROM feasibility_runs active WHERE active.project_id=dataset_projects.id AND active.status IN ('queued','running'))";
+ const args=[p.id,p.current_run_id,p.updated_at,p.feasibility];
+ const details={runId:p.current_run_id,accuracy:p.accuracy,threshold:p.measured_threshold,previousFeasibility:p.feasibility,feasibility:override?'good':'poor',override:override??parseJSON(p.quality_override)};
+ const results=await this.env.DB.batch([
+  this.statement(`INSERT OR IGNORE INTO project_audit(id,project_id,actor,action,details,created_at) SELECT ?,id,?,?,?,? FROM dataset_projects WHERE ${guard}`,operationId+'-quality',actor,override?'quality_overridden':'quality_override_removed',JSON.stringify(details),now,...args),
+  this.statement(`UPDATE dataset_projects SET feasibility=?,quality_override=?,updated_at=? WHERE ${guard}`,override?'good':'poor',override?JSON.stringify(override):null,now,...args)
+ ]);
+ if(!results[1].meta.changes)throw new AppError(409,'conflict','Dataset changed. Refresh before marking it Good.');
+ return {id:p.id,status:'completed',feasibility:override?'good':'poor',accuracy:p.accuracy,qualityOverride:override};
+ }
  async assign(id:string,actor:string,email:string|null){if(!await this.dataset(id))return false;await this.env.DB.batch([this.statement('UPDATE dataset_projects SET assigned_to=?,updated_at=? WHERE id=?',email,timestamp(),id),this.audit(id,actor,'assignment_changed',{studentName:email})]);return true;}
  async interestInventory(){return this.all(`SELECT s.id,s.name,
  COUNT(CASE WHEN p.stage='completed' AND p.feasibility='good' AND p.assigned_to IS NULL AND p.dataset_key IS NOT NULL THEN 1 END) AS ready,
@@ -89,7 +102,7 @@ export class WorkspaceRepository {
  const prior=await this.first('SELECT * FROM feasibility_runs WHERE id=?',id);if(prior)return prior;
  const time=timestamp(),config=runConfig.parse(controls.analysisConfig??parseJSON(p.analysis_config)),limits=controls.fetchLimits??parseJSON(p.fetch_limits);
  const input=kind==='fetch'?{source:parseJSON(p.source_spec),limits,qualityThreshold:controls.qualityThreshold??p.quality_threshold}:{datasetKey:p.dataset_key,limits,qualityThreshold:controls.qualityThreshold??p.quality_threshold};
- const statements=[this.statement("UPDATE dataset_projects SET stage=?,feasibility='unknown',current_run_id=?,error=NULL,updated_at=? WHERE id=? AND updated_at=? AND stage NOT IN ('fetch_queued','fetching','analysis_queued','analyzing')",kind==='fetch'?'fetch_queued':'analysis_queued',id,time,p.id,p.updated_at),this.statement("INSERT OR IGNORE INTO feasibility_runs(id,owner,name,status,config,created_at,updated_at,project_id,job_kind,input_spec,auto_analyze,parent_run_id,execution_mode) SELECT ?,?,name,'queued',?,?,?,id,?,?,?,?,? FROM dataset_projects WHERE id=? AND current_run_id=?",id,actor,JSON.stringify(config),time,time,kind,JSON.stringify(input),kind==='fetch'?1:0,parent,mode,p.id,id),this.statement('INSERT OR IGNORE INTO project_audit(id,project_id,actor,action,details,created_at) SELECT ?,?,?,?,?,? FROM dataset_projects WHERE id=? AND current_run_id=?',id+'-queued',p.id,actor,kind+'_queued',JSON.stringify({runId:id}),time,p.id,id)];
+ const statements=[this.statement("UPDATE dataset_projects SET stage=?,feasibility='unknown',quality_override=NULL,current_run_id=?,error=NULL,updated_at=? WHERE id=? AND updated_at=? AND stage NOT IN ('fetch_queued','fetching','analysis_queued','analyzing')",kind==='fetch'?'fetch_queued':'analysis_queued',id,time,p.id,p.updated_at),this.statement("INSERT OR IGNORE INTO feasibility_runs(id,owner,name,status,config,created_at,updated_at,project_id,job_kind,input_spec,auto_analyze,parent_run_id,execution_mode) SELECT ?,?,name,'queued',?,?,?,id,?,?,?,?,? FROM dataset_projects WHERE id=? AND current_run_id=?",id,actor,JSON.stringify(config),time,time,kind,JSON.stringify(input),kind==='fetch'?1:0,parent,mode,p.id,id),this.statement('INSERT OR IGNORE INTO project_audit(id,project_id,actor,action,details,created_at) SELECT ?,?,?,?,?,? FROM dataset_projects WHERE id=? AND current_run_id=?',id+'-queued',p.id,actor,kind+'_queued',JSON.stringify({runId:id}),time,p.id,id)];
  const results=await this.env.DB.batch(statements);if(!results[0].meta.changes)throw new Error('Dataset changed or already has an active operation');return this.first('SELECT * FROM feasibility_runs WHERE id=?',id);
  }
  async snapshot(p:Row,run:Row,obj:{size:number;uploaded?:Date;checksums?:{sha256?:ArrayBuffer}},provenance:unknown={}){
@@ -114,9 +127,27 @@ export class WorkspaceRepository {
  const counts=await this.all("SELECT job_kind,status,execution_mode,COUNT(*) AS count FROM feasibility_runs WHERE status IN ('queued','running') GROUP BY job_kind,status,execution_mode");
  const jobs=await this.all(`SELECT r.id,r.project_id,r.name,r.status,r.job_kind,r.execution_mode,r.trainer_slot,r.trainer_claimed_at,r.created_at,r.config,p.archived_at,
  (SELECT payload FROM feasibility_events e WHERE e.run_id=r.id ORDER BY sequence DESC LIMIT 1) AS latest_event,
+ (SELECT json_object('event',json_extract(e.payload,'$.event'),'phase',json_extract(e.payload,'$.phase'),'epoch',json_extract(e.payload,'$.epoch'),'fold',json_extract(e.payload,'$.fold'),'stage',json_extract(e.payload,'$.stage'),'images',json_extract(e.payload,'$.images'),'index',json_extract(e.payload,'$.index'),'timestamp',json_extract(e.payload,'$.timestamp')) FROM feasibility_events e WHERE e.run_id=r.id AND json_extract(e.payload,'$.event') IN ('epoch','fold_metrics','features_extracted','model_selected','holdout_metrics','dataset_inspected','downsampled','file_downloaded','fetch_completed','source_preflight') ORDER BY sequence DESC LIMIT 1) AS last_completed_event,
  (SELECT COUNT(*) FROM feasibility_events e WHERE e.run_id=r.id AND json_extract(e.payload,'$.event')='fold_metrics') AS completedFolds,
  (SELECT COUNT(*) FROM feasibility_events e WHERE e.run_id=r.id AND json_extract(e.payload,'$.event')='sampling_decision' AND json_extract(e.payload,'$.expand')=1) AS expandedSample
  FROM feasibility_runs r LEFT JOIN dataset_projects p ON p.id=r.project_id WHERE r.status IN ('queued','running') ORDER BY CASE r.status WHEN 'running' THEN 0 ELSE 1 END,r.created_at,r.id LIMIT 25`);
+ const progress=await this.progressDetails(jobs);
+ const failures=await this.all("SELECT job_kind,error,COUNT(*) AS count FROM feasibility_runs WHERE status='failed' AND COALESCE(finished_at,updated_at)>=? GROUP BY job_kind,error ORDER BY count DESC LIMIT 10",new Date(Date.now()-86400000).toISOString());
+ const recent=await this.first("SELECT COALESCE(SUM(job_kind='fetch' AND status='completed'),0) downloads,COALESCE(SUM(job_kind='analysis' AND status='completed'),0) analyses,COALESCE(SUM(status='failed'),0) failed FROM feasibility_runs WHERE status IN ('completed','failed') AND COALESCE(finished_at,updated_at)>=?",new Date(Date.now()-86400000).toISOString());
+ const openFailures=(await this.first("SELECT COUNT(*) n FROM dataset_projects WHERE stage='failed' AND archived_at IS NULL"))?.n??0;
+ return {inventory,counts,recent,openFailures,capacity:{analysis:trainingSlots.length,fetch:downloadSlots.length},...progress,failures};
+ }
+ async progressForRuns(ids:string[]){
+ if(!ids.length)return {jobs:[],asOf:timestamp()};
+ const jobs=await this.all(`SELECT r.id,r.project_id,r.name,r.status,r.job_kind,r.execution_mode,r.trainer_slot,r.trainer_claimed_at,r.created_at,r.config,p.archived_at,
+ (SELECT payload FROM feasibility_events e WHERE e.run_id=r.id ORDER BY sequence DESC LIMIT 1) AS latest_event,
+ (SELECT json_object('event',json_extract(e.payload,'$.event'),'phase',json_extract(e.payload,'$.phase'),'epoch',json_extract(e.payload,'$.epoch'),'fold',json_extract(e.payload,'$.fold'),'stage',json_extract(e.payload,'$.stage'),'images',json_extract(e.payload,'$.images'),'index',json_extract(e.payload,'$.index'),'timestamp',json_extract(e.payload,'$.timestamp')) FROM feasibility_events e WHERE e.run_id=r.id AND json_extract(e.payload,'$.event') IN ('epoch','fold_metrics','features_extracted','model_selected','holdout_metrics','dataset_inspected','downsampled','file_downloaded','fetch_completed','source_preflight') ORDER BY sequence DESC LIMIT 1) AS last_completed_event,
+ (SELECT COUNT(*) FROM feasibility_events e WHERE e.run_id=r.id AND json_extract(e.payload,'$.event')='fold_metrics') AS completedFolds,
+ (SELECT COUNT(*) FROM feasibility_events e WHERE e.run_id=r.id AND json_extract(e.payload,'$.event')='sampling_decision' AND json_extract(e.payload,'$.expand')=1) AS expandedSample
+ FROM feasibility_runs r LEFT JOIN dataset_projects p ON p.id=r.project_id WHERE r.id IN (${ids.map(()=>'?').join(',')})`,...ids);
+ return this.progressDetails(jobs);
+ }
+ async progressDetails(jobs:Row[]){
  const timingIds=jobs.filter(r=>r.status==='running').map(r=>r.id);
  // Bound both the selected runs and events per kind; do not return metric payloads to the client.
  const timings=timingIds.length?await this.all(`SELECT run_id,json_object(
@@ -132,10 +163,7 @@ export class WorkspaceRepository {
  ) WHERE rank<=32 ORDER BY run_id,sequence`,...timingIds):[];
  const asOf=timestamp(),byRun=new Map<string,any[]>();
  for(const row of timings){const list=byRun.get(row.run_id)??[],event=parseJSON<Row>(row.timing);if(event.expand!==null)event.expand=!!event.expand;list.push(event);byRun.set(row.run_id,list);}
- const failures=await this.all("SELECT job_kind,error,COUNT(*) AS count FROM feasibility_runs WHERE status='failed' AND COALESCE(finished_at,updated_at)>=? GROUP BY job_kind,error ORDER BY count DESC LIMIT 10",new Date(Date.now()-86400000).toISOString());
- const recent=await this.first("SELECT COALESCE(SUM(job_kind='fetch' AND status='completed'),0) downloads,COALESCE(SUM(job_kind='analysis' AND status='completed'),0) analyses,COALESCE(SUM(status='failed'),0) failed FROM feasibility_runs WHERE status IN ('completed','failed') AND COALESCE(finished_at,updated_at)>=?",new Date(Date.now()-86400000).toISOString());
- const openFailures=(await this.first("SELECT COUNT(*) n FROM dataset_projects WHERE stage='failed' AND archived_at IS NULL"))?.n??0;
- return {inventory,counts,recent,openFailures,capacity:{analysis:trainingSlots.length,fetch:downloadSlots.length},jobs:jobs.map(({config,latest_event,...r})=>({...r,timeExtension:(byRun.get(r.id)??[]).find(e=>e.event==='time_budget_extended')??null,eta:estimateRunEta({...r,status:r.status,job_kind:r.job_kind,config:parseJSON<Row>(config)},byRun.get(r.id)??[],Date.parse(asOf)),totalFolds:5*(parseJSON<Row>(config).trainingProtocol==='feature-screen-v1'?3:new Set(parseJSON<Row>(config).learningRates??[.001,.0001]).size)*(r.expandedSample?2:1),latestEvent:parseJSON(latest_event,null)})),failures,asOf};
+ return {jobs:jobs.map(({config,latest_event,last_completed_event,...r})=>({...r,lastCompletedEvent:parseJSON(last_completed_event,null),timeExtension:(byRun.get(r.id)??[]).find(e=>e.event==='time_budget_extended')??null,eta:estimateRunEta({...r,status:r.status,job_kind:r.job_kind,config:parseJSON<Row>(config)},byRun.get(r.id)??[],Date.parse(asOf)),totalFolds:5*(parseJSON<Row>(config).trainingProtocol==='feature-screen-v1'?3:new Set(parseJSON<Row>(config).learningRates??[.001,.0001]).size)*(r.expandedSample?2:1),latestEvent:parseJSON(latest_event,null)})),asOf};
  }
  async overview(archived=false){return this.all('SELECT subject_area,stage,feasibility,source_provider,substr(fetched_at,1,10) AS fetched_date,COUNT(*) AS count FROM dataset_projects'+(archived?'':' WHERE archived_at IS NULL')+' GROUP BY subject_area,stage,feasibility,source_provider,substr(fetched_at,1,10) ORDER BY subject_area,fetched_date DESC');}
  async activitySummary(period:'day'|'month',from:string,to:string,subject:string){

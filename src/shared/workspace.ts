@@ -16,3 +16,5 @@ export type SourceConfig=z.infer<typeof sourceConfig>;
 export type InterestConfig=z.infer<typeof interestConfig>;
 export type Controls=z.infer<typeof controls>;
 export const parseJSON=<T=Record<string,unknown>>(text:string|null|undefined,fallback:T={} as T):T=>{try{return text?JSON.parse(text):fallback;}catch{return fallback;}};
+
+export const qualityOverrideInput=z.object({runId:z.string().min(1).max(150),reason:z.string().trim().max(500).optional()}).strict();
