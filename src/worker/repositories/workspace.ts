@@ -1,3 +1,4 @@
+import {dashboardStates,type DashboardCounts,type DashboardData,type dashboardQuery} from '../../shared/dashboard';
 import {importFailureReason} from '../../shared/import-failures';
 import {AppError} from '../lib/errors';
 import type {Env} from '../types';
@@ -9,6 +10,17 @@ import {runConfig} from '../../shared/contracts';
 import {trainingSlots,downloadSlots} from '../../shared/pipeline';
 export type Row=Record<string,any>;
 export const timestamp=()=>new Date().toISOString();
+// Used by both matrix and drill-downs: every record belongs to exactly one state.
+const dashboardSubject="COALESCE(NULLIF(TRIM(p.subject_area),''),'Uncategorized')";
+const dashboardState=`CASE
+ WHEN p.archived_at IS NOT NULL THEN 'archived'
+ WHEN p.stage IN ('fetch_queued','fetching','analysis_queued','analyzing') THEN 'in_progress'
+ WHEN p.stage='failed' THEN 'failed'
+ WHEN p.stage='completed' AND p.feasibility='good' THEN
+  CASE WHEN NULLIF(TRIM(p.assigned_to),'') IS NULL THEN 'unassigned_good' ELSE 'assigned_good' END
+ WHEN p.stage='completed' AND p.feasibility='poor' THEN 'poor'
+ ELSE 'unprocessed' END`;
+const emptyCounts=():DashboardCounts=>({unassigned_good:0,in_progress:0,unprocessed:0,failed:0,poor:0,assigned_good:0,archived:0,total:0});
 export class WorkspaceRepository {
  constructor(readonly env:Env){}
  statement(sql:string,...args:unknown[]){return this.env.DB.prepare(sql).bind(...args);}
@@ -23,6 +35,23 @@ export class WorkspaceRepository {
  async setting(id:string,kind:string):Promise<Row|null>{const r=await this.first('SELECT * FROM workspace_settings WHERE id=? AND kind=?',id,kind);return r?{...parseJSON<Row>(r.config),id:r.id,name:r.name}:null;}
  async saveSetting(id:string,kind:string,config:Row,actor:string){const existing=await this.first('SELECT kind FROM workspace_settings WHERE id=?',id);if(existing&&existing.kind!==kind)throw new AppError(409,'conflict','This identifier is already used by another setting');const now=timestamp();await this.env.DB.batch([this.statement('INSERT INTO workspace_settings(id,kind,name,config,created_at,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,config=excluded.config,updated_at=excluded.updated_at WHERE kind=excluded.kind',id,kind,config.name,JSON.stringify(config),now,now),this.statement('INSERT INTO workspace_activity(entity_id,actor,action,status,details,created_at) VALUES(?,?,?,\'completed\',?,?)',id,actor,kind+'_saved',JSON.stringify(config),now)]);return {id,...config};}
  dataset(id:string){return this.first('SELECT * FROM dataset_projects WHERE id=?',id);}
+ async dashboard():Promise<DashboardData>{
+  const groups=await this.all(`SELECT ${dashboardSubject} subject,${dashboardState} state,COUNT(*) count FROM dataset_projects p GROUP BY subject,state`);
+  const interests=await this.all("SELECT DISTINCT name FROM workspace_settings WHERE kind='interest'");
+  const rows=new Map<string,DashboardCounts>();for(const interest of interests)rows.set(interest.name,emptyCounts());
+  const totals=emptyCounts();
+  for(const group of groups){const state=dashboardStates.find(s=>s===group.state)!;const row=rows.get(group.subject)??emptyCounts();row[state]+=group.count;row.total+=group.count;rows.set(group.subject,row);totals[state]+=group.count;totals.total+=group.count;}
+  return {rows:Array.from(rows,([subject,counts])=>({subject,...counts})).sort((a,b)=>a.subject.localeCompare(b.subject)),totals};
+ }
+ async dashboardDatasets(q:z.infer<typeof dashboardQuery>){
+  const conditions:string[]=[],args:unknown[]=[];
+  if(q.subject){conditions.push(`${dashboardSubject}=?`);args.push(q.subject);}
+  if(q.state){conditions.push(`(${dashboardState})=?`);args.push(q.state);}
+  const where=conditions.length?' WHERE '+conditions.join(' AND '):'';
+  const count=await this.first('SELECT COUNT(*) total FROM dataset_projects p'+where,...args);
+  const datasets=await this.all(`SELECT p.id,p.name,${dashboardSubject} subject_area,p.stage,p.feasibility,p.assigned_to,p.error,p.archived_at,${dashboardState} dashboard_state FROM dataset_projects p${where} ORDER BY p.name COLLATE NOCASE,p.id LIMIT ? OFFSET ?`,...args,q.pageSize,(q.page-1)*q.pageSize);
+  return {datasets,total:count?.total??0,page:q.page,pageSize:q.pageSize};
+ }
  async datasets(q:z.infer<typeof listQuery>){
  const conditions=['p.dataset_key IS NOT NULL'],args:unknown[]=[];
  if(q.archived!=='all')conditions.push(q.archived==='yes'?'p.archived_at IS NOT NULL':'p.archived_at IS NULL');

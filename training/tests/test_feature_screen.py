@@ -30,6 +30,22 @@ class ScreenTests(unittest.TestCase):
                 manifest=json.loads((out/'manifest.json').read_text());self.assertFalse({r['sha256'] for r in manifest['train']}&{r['sha256'] for r in manifest['holdout']})
                 checkpoint=torch.load(out/'model.pt',weights_only=True);self.assertEqual(checkpoint['protocol'],'feature-screen-v1');results.append(result['holdoutMetrics'])
             self.assertEqual(*results)
+    def test_single_pass_selects_best_trial_and_refits_without_expansion(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);info,train,hold,balance=self.data(root/'data');out=root/'out';out.mkdir();events=[]
+            screened=train[:10]+train[27:37]
+            with patch('engine.should_expand',side_effect=AssertionError('No expansion decision')):
+                result=run_screen(out,{'seed':42,'maxRunSeconds':100,'expandSample':False},info,screened,train,hold,balance,{'mode':'adaptive','expanded':False},['a','b'],lambda event,**kw:events.append({'event':event,**kw}),.8,feature_factory=Features)
+            self.assertEqual(sum(e['event']=='fold_metrics' for e in events),15)
+            self.assertFalse(any(e.get('stage')=='expanded' or e['event']=='sampling_decision' for e in events))
+            best=max(result['trials'],key=lambda t:(t['meanAccuracy'],-t['regularizationAlpha']))
+            self.assertEqual(result['selectedRegularizationAlpha'],best['regularizationAlpha'])
+            checkpoint=torch.load(out/'model.pt',weights_only=True)
+            self.assertEqual(checkpoint['regularizationAlpha'],best['regularizationAlpha'])
+            self.assertEqual(result['sampling']['finalTrainImages'],20)
+            self.assertEqual(sum(e['event']=='holdout_metrics' for e in events),1)
+            manifest=json.loads((out/'manifest.json').read_text())
+            self.assertFalse({r['sha256'] for r in manifest['train']}&{r['sha256'] for r in manifest['holdout']})
     def test_time_reserve_keeps_completed_trial_and_prevents_expansion(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);info,train,hold,balance=self.data(root/'data');out=root/'out';out.mkdir();now=[0];events=[]
@@ -49,7 +65,7 @@ class ScreenTests(unittest.TestCase):
             self.assertFalse((out/'results.json').exists())
     def test_engine_protocol_and_legacy_default(self):
         self.assertNotIn('trainingProtocol',validate_config({}))
-        for config in [{'trainingProtocol':'other'},{'maxRunSeconds':False},{'maxRunSeconds':59}]:
+        for config in [{'trainingProtocol':'other'},{'maxRunSeconds':False},{'maxRunSeconds':59},{'expandSample':'false'}]:
             with self.assertRaises(ValueError):validate_config(config)
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);self.data(root/'data')

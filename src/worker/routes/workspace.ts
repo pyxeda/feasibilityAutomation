@@ -1,3 +1,4 @@
+import {dashboardQuery} from '../../shared/dashboard';
 import {DiscussionService} from '../services/discussions';
 import {Hono} from 'hono';
 import {z} from 'zod';
@@ -16,6 +17,8 @@ workspace.get('/failures',async c=>c.json(await new WorkspaceService(c.env).repo
 workspace.post('/failures/:runId/retry-analysis',async c=>{const service=new WorkspaceService(c.env),input=await c.req.json(),actor=c.get('identity').email,runId=c.req.param('runId');return c.json(await service.idempotent(actor,c.req.header('Idempotency-Key'),'retry-analysis/'+runId,input,id=>service.retryAnalysis(runId,input,actor,id)),202);});
 workspace.get('/failed-imports',async c=>c.json(await new WorkspaceService(c.env).repo.failedImports(z.coerce.number().int().min(1).default(1).parse(c.req.query('page')))));
 workspace.post('/failed-imports/:runId/retry',async c=>{const service=new WorkspaceService(c.env),input=await c.req.json(),actor=c.get('identity').email,runId=c.req.param('runId');return c.json(await service.idempotent(actor,c.req.header('Idempotency-Key'),'retry-import/'+runId,input,id=>service.retryImport(runId,input,actor,id)),202);});
+workspace.get('/dashboard',async c=>c.json(await new WorkspaceService(c.env).repo.dashboard()));
+workspace.get('/dashboard/datasets',async c=>c.json(await new WorkspaceService(c.env).repo.dashboardDatasets(dashboardQuery.parse(c.req.query()))));
 workspace.get('/datasets',async c=>c.json(await new WorkspaceService(c.env).repo.datasets(listQuery.parse(c.req.query()))));
 workspace.get('/datasets/:id',async c=>{const detail=await new WorkspaceService(c.env).repo.detail(c.req.param('id'),z.coerce.number().int().min(1).default(1).parse(c.req.query('page')));if(!detail)return fail('Dataset not found',404);return c.json(detail);});
 workspace.get('/datasets/:id/download',async c=>{const p=await new WorkspaceService(c.env).repo.dataset(c.req.param('id'));if(!p?.dataset_key)return fail('Dataset not available',404);const object=await c.env.ARTIFACTS.get(p.dataset_key);if(!object)return fail('Stored dataset is missing',404);return new Response(object.body,{headers:{'Content-Type':'application/zip','Content-Disposition':'attachment; filename="dataset.zip"','Cache-Control':'no-store'}});});

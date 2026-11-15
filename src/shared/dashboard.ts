@@ -1,0 +1,13 @@
+import {z} from 'zod';
+
+export const dashboardStates=['unassigned_good','in_progress','unprocessed','failed','poor','assigned_good','archived'] as const;
+export type DashboardState=typeof dashboardStates[number];
+export const dashboardLabels:Record<DashboardState,string>={unassigned_good:'Unassigned good',in_progress:'In progress',unprocessed:'Unprocessed',failed:'Failed',poor:'Poor',assigned_good:'Assigned good',archived:'Archived'};
+export const dashboardQuery=z.object({
+ subject:z.string().min(1).max(150).optional(),
+ state:z.enum(dashboardStates).optional(),
+ page:z.coerce.number().int().min(1).max(1000000).default(1),
+ pageSize:z.coerce.number().int().min(1).max(100).default(25),
+}).strict();
+export type DashboardCounts=Record<DashboardState,number>&{total:number};
+export type DashboardData={rows:(DashboardCounts&{subject:string})[];totals:DashboardCounts};

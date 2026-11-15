@@ -123,3 +123,5 @@ Recovery fetch controls additionally accept `maxFiles` (20–500000), `maxExtrac
 - `POST /api/datasets/:id/discussion`: `{message, requestKey}` (1–3000 characters, UUID). Returns the saved turn. Request-key reuse returns the same exchange; changed content conflicts. Concurrent turns conflict. Model failure returns 503 with a request ID and saves no partial turn. Standard staff/service Access applies; actor is server-derived.
 
 `POST /failures/:runId/retry-analysis` accepts analysis controls and an idempotency key. Returns 202; stale attempts and archived projects return 409.
+
+Dashboard: `GET /api/dashboard` returns category rows and totals. `GET /api/dashboard/datasets?subject=…&state=…&page=1&pageSize=25` returns matching records and total; omit either filter for row/column totals, both for grand total. States: `unassigned_good`, `in_progress`, `unprocessed`, `failed`, `poor`, `assigned_good`, `archived`. Page size 1–100. Both endpoints require existing staff/machine authentication. New analysis configs require `expandSample:false` (default); queued analyses receive this at admission.

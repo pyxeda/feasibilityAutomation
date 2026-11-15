@@ -52,3 +52,5 @@ Cost-control rollout: no database migration. Publish/test the `economy` image an
 STS categories: apply additive migration 0018, deploy the validated build, then verify both interests through Sources and Find datasets before replenishing inventory. Trainer images and active jobs are unchanged.
 
 Six-slot/screening rollout: append pool-4/5/6; retain singleton/pool-2/3 and both download slots. Add the tested screening image alongside base/recovery/economy digests; never replace active images. No migration. Verify old run claims survive, six analyses are admitted, and a bounded new-protocol fetch → snapshot → analysis exports artifacts and a matching local runner.
+
+Single-pass/dashboard rollout: no migration. Publish and pin a new `singlepass` image alias, retaining all existing aliases. Admission applies the no-expansion policy to queued analyses; active jobs are untouched. Validate matrix totals/drill-downs and a bounded live analysis before completion.

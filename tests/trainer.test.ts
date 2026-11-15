@@ -6,7 +6,7 @@ import {findRun,updateRun,logEvent,claimRun} from '../src/worker/repositories/ru
 function setup(active?:any){
  const data=new Map<string,any>();if(active)data.set('active',active);
  const fetch=vi.fn(async(url:string)=>new Response(JSON.stringify(url.includes('/events')?{events:[]}:{status:'running'})));
- const container={running:true,getTcpPort:()=>({fetch}),setInactivityTimeout:vi.fn(),destroy:vi.fn(),start:vi.fn(),images:{base:'image',recovery:'recovery-image'}};
+ const container={running:true,getTcpPort:()=>({fetch}),setInactivityTimeout:vi.fn(),destroy:vi.fn(),start:vi.fn(),images:{base:'image',recovery:'recovery-image',singlepass:'singlepass-image'}};
  const storage={get:vi.fn(async(k:string)=>data.get(k)),put:vi.fn(async(k:string,v:any)=>{data.set(k,structuredClone(v));}),delete:vi.fn(async(k:string)=>data.delete(k)),setAlarm:vi.fn(),deleteAlarm:vi.fn()};
  let lock=Promise.resolve();const ctx={id:{toString:()=>'test-slot'},container,storage,blockConcurrencyWhile:(fn:any)=>{const next=lock.then(fn);lock=next.catch(()=>{});return next;}};
  const artifacts={get:vi.fn(async()=>({body:new ReadableStream({start(c){c.enqueue(new Uint8Array([1]));c.close();}}),size:1})),put:vi.fn()};
@@ -79,11 +79,11 @@ it('retries artifact persistence without reporting completion or destroying the 
  await trainer.alarm();expect(updateRun).toHaveBeenCalledWith(expect.anything(),'persist','completed',null,{accuracy:1});expect(container.destroy).toHaveBeenCalledOnce();
 });
 
-it('selects the recovery image and propagates bounded snapshot limits to analysis',async()=>{
+it('selects the single-pass image for queued legacy recovery and propagates bounded snapshot limits to analysis',async()=>{
  vi.mocked(findRun).mockResolvedValue({status:'queued',job_kind:'analysis',config:JSON.stringify({maxRunSeconds:600}),input_spec:JSON.stringify({datasetKey:'snapshot',limits:{maxFiles:200000,maxImages:100000,maxSnapshotBytes:2*1024**3}})} as any);
  const f=setup();f.container.running=false;f.fetch.mockImplementation(async()=>new Response('{}'));
  expect((await f.trainer.fetch(req('recovery-analysis'))).status).toBe(200);
- expect(f.container.start).toHaveBeenCalledWith({image:'recovery-image',instance:'standard-4',enableInternet:false});
+ expect(f.container.start).toHaveBeenCalledWith({image:'singlepass-image',instance:'standard-4',enableInternet:false});
  const calls=vi.mocked(f.fetch).mock.calls as unknown as [string,RequestInit][];
  const payload=JSON.parse(calls.find(([url])=>url.endsWith('/run'))![1].body as string);
  expect(payload.dataLimits).toEqual({maxFiles:200000,maxExtractedBytes:2*1024**3});
@@ -110,7 +110,7 @@ it.each(['feature-screen-v1','resnet152-v1'])('selects the updated image for new
  const f=setup();f.container.running=false;(f.container.images as any).screening='screen-image';
  f.fetch.mockImplementation(async()=>new Response('{}'));
  expect((await f.trainer.fetch(req('screen-run'))).status).toBe(200);
- expect(f.container.start).toHaveBeenCalledWith({image:'screen-image',instance:'standard-4',enableInternet:false});
+ expect(f.container.start).toHaveBeenCalledWith({image:'singlepass-image',instance:'standard-4',enableInternet:false});
  const call=(f.fetch.mock.calls as any[]).find(([url])=>url.endsWith('/run'));const payload=JSON.parse(call[1].body);
- expect(payload.analysisDeadline).toBe(f.data.get('active').deadline/1000);expect(payload.maxRunSeconds).toBe(60);
+ expect(payload.config.expandSample).toBe(false);expect(payload.analysisDeadline).toBe(f.data.get('active').deadline/1000);expect(payload.maxRunSeconds).toBe(60);
 });

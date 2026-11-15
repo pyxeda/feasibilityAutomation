@@ -25,6 +25,42 @@ function fixture(){
  return {sqlite,env,service,request,project,interest,objects,JOBS,start};
 }
 describe('shared dataset workflow',()=>{
+ it('partitions dashboard records and matches every cell, row, column and grand total drill-down',async()=>{
+  const f=fixture();await f.interest();
+  const states=[['completed','good',null,null,'unassigned_good'],['analyzing','good','Student',null,'in_progress'],['fetched','unknown',null,null,'unprocessed'],['failed','good',null,null,'failed'],['completed','poor',null,null,'poor'],['completed','good','Student',null,'assigned_good'],['analyzing','good','Student','2026-11-01','archived'],['discovered','unknown',null,null,'unprocessed']];
+  for(let i=0;i<states.length;i++){await f.project('matrix'+i);const [stage,quality,assigned,archived]=states[i];await f.service.repo.run('UPDATE dataset_projects SET stage=?,feasibility=?,assigned_to=?,archived_at=?,subject_area=?,dataset_key=NULL WHERE id=?',stage,quality,assigned,archived,i%2?'Legacy':'Plants','matrix'+i);}
+  const matrix=await (await f.request('/dashboard')).json() as any;
+  expect(matrix.totals).toEqual({unassigned_good:1,in_progress:1,unprocessed:2,failed:1,poor:1,assigned_good:1,archived:1,total:8});
+  expect(matrix.rows.some((r:any)=>r.total===0)).toBe(true);
+  for(const row of [...matrix.rows,{subject:undefined,...matrix.totals}]){
+   for(const state of ['unassigned_good','in_progress','unprocessed','failed','poor','assigned_good','archived',undefined]){
+    const q=new URLSearchParams();if(row.subject)q.set('subject',row.subject);if(state)q.set('state',state);
+    const list=await (await f.request('/dashboard/datasets?'+q)).json() as any;
+    expect(list.total).toBe(row[state??'total']);expect(list.datasets).toHaveLength(list.total);
+    for(const dataset of list.datasets){if(state)expect(dataset.dashboard_state).toBe(state);if(row.subject)expect(dataset.subject_area).toBe(row.subject);}
+   }
+  }
+ });
+ it('paginates the complete dashboard including unstored imports and validates drill-down filters',async()=>{
+  const f=fixture();for(let i=0;i<28;i++)await f.project('dash'+String(i).padStart(2,'0'));
+  await f.service.repo.run("UPDATE dataset_projects SET subject_area='',dataset_key=NULL");
+  const first=await (await f.request('/dashboard/datasets?subject=Uncategorized&state=unprocessed')).json() as any;
+  const second=await (await f.request('/dashboard/datasets?subject=Uncategorized&state=unprocessed&page=2')).json() as any;
+  expect(first.total).toBe(28);expect(second.total).toBe(28);expect(first.datasets).toHaveLength(25);expect(second.datasets).toHaveLength(3);
+  expect(new Set([...first.datasets,...second.datasets].map(d=>d.id)).size).toBe(28);
+  for(const q of ['state=unknown','page=0','pageSize=101','subject=','extra=x'])expect((await f.request('/dashboard/datasets?'+q)).status).toBe(400);
+  expect((await (await f.request('/dashboard/datasets?subject='+encodeURIComponent("Plants' OR 1=1 --"))).json() as any).total).toBe(0);
+ });
+ it('persists single-pass policy at admission once, preserves active jobs and rejects expansion in new requests',async()=>{
+  const f=fixture(),p=await f.project();await f.service.queue(p.id,'analysis','alice@example.com','policy');
+  await f.service.repo.run("UPDATE feasibility_runs SET config=json_set(config,'$.expandSample',json('true')) WHERE id='policy'");
+  expect(await Promise.all([claimRun(f.env,'policy','one'),claimRun(f.env,'policy','two')])).toEqual([true,false]);
+  const claimed=await f.service.repo.first("SELECT config,trainer_slot FROM feasibility_runs WHERE id='policy'");expect(JSON.parse(claimed!.config).expandSample).toBe(false);expect(claimed!.trainer_slot).toBe('one');
+  await f.service.repo.run("UPDATE feasibility_runs SET config=json_set(config,'$.expandSample',json('true')),status='running' WHERE id='policy'");
+  expect(await claimRun(f.env,'policy','three')).toBe(false);expect(JSON.parse((await f.service.repo.first("SELECT config FROM feasibility_runs WHERE id='policy'"))!.config).expandSample).toBe(true);
+  expect((await f.request('/datasets/'+p.id+'/analyze','POST',{analysisConfig:{expandSample:true}})).status).toBe(400);
+  const other=await f.project('new-policy');await f.service.queue(other.id,'analysis','alice@example.com','new-policy-run');expect(JSON.parse((await f.service.repo.first("SELECT config FROM feasibility_runs WHERE id='new-policy-run'"))!.config).expandSample).toBe(false);
+ });
  it('keeps legacy-created and edited source identities out of new discovery, including archives',async()=>{
   const f=fixture();await f.interest();
   const created=await f.request('/projects','POST',{name:'Legacy flowers',subjectArea:'Plants',source:{provider:'huggingface',repository:'owner/flowers'}});
@@ -326,7 +362,7 @@ describe('throughput review regressions',()=>{
  });
 });
 it('reports validation folds for unique learning rates, matching Python normalization',async()=>{
- const f=fixture();await f.project('duplicates');await f.service.queue('duplicates','analysis','alice@example.com','duplicates-run',{analysisConfig:{trainingProtocol:'resnet152-v1',epochs:1,learningRates:[.001,.001],seed:42,maxRunSeconds:60,samplingMode:'adaptive',maxAnalysisImages:2000}});
+ const f=fixture();await f.project('duplicates');await f.service.queue('duplicates','analysis','alice@example.com','duplicates-run',{analysisConfig:{expandSample:false,trainingProtocol:'resnet152-v1',epochs:1,learningRates:[.001,.001],seed:42,maxRunSeconds:60,samplingMode:'adaptive',maxAnalysisImages:2000}});
  const data=await f.service.repo.pipeline();expect(data.jobs[0].totalFolds).toBe(5);
  expect((await f.request('/datasets/duplicates/analyze','POST',{analysisConfig:{epochs:21}})).status).toBe(400);
 });
@@ -410,7 +446,7 @@ it('preserves explicit full sampling, defaults new work to adaptive, and retains
  const f=fixture();const p=await f.project('adaptive');await f.service.queue(p.id,'analysis','alice@example.com','adaptive-run');
  const r=await f.service.repo.first('SELECT config FROM feasibility_runs WHERE id=?','adaptive-run');expect(JSON.parse(r!.config)).toMatchObject({trainingProtocol:'feature-screen-v1',samplingMode:'adaptive',maxAnalysisImages:2000});
  const kit=unzipSync(localKit(p,undefined,'test',r!.config,.91));expect(JSON.parse(strFromU8(kit['dataset.json'])).qualityThreshold).toBe(.91);expect(strFromU8(kit['feature_screen.py'])).toContain('run_screen');expect(JSON.parse(strFromU8(kit['config.json'])).trainingProtocol).toBe('feature-screen-v1');
- const q=await f.project('full');await f.service.queue(q.id,'analysis','alice@example.com','full-run',{analysisConfig:{trainingProtocol:'resnet152-v1',epochs:1,learningRates:[.001],seed:42,maxRunSeconds:60,samplingMode:'full',maxAnalysisImages:2000}});
+ const q=await f.project('full');await f.service.queue(q.id,'analysis','alice@example.com','full-run',{analysisConfig:{expandSample:false,trainingProtocol:'resnet152-v1',epochs:1,learningRates:[.001],seed:42,maxRunSeconds:60,samplingMode:'full',maxAnalysisImages:2000}});
  expect(JSON.parse((await f.service.repo.first('SELECT config FROM feasibility_runs WHERE id=?','full-run'))!.config).samplingMode).toBe('full');
 });
 it('counts both adaptive validation stages in progress without inflating legacy totals',async()=>{

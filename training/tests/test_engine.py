@@ -90,15 +90,17 @@ class AdaptiveTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);data=root/'data';data.mkdir();Image.new('RGB',(4,4)).save(data/'x.png')
             rows=[{'path':str(data/'x.png'),'relativePath':f'{c}/{i}.png','sha256':f'{c}-{i}','category':c} for c in ['a','b'] for i in range(600)]
-            for expand in [False,True]:
-                events=[];out=root/str(expand)
-                with patch('engine.inspect_dataset',return_value=(rows,{'warnings':[]})),patch('engine.should_expand',return_value=expand),patch('torchvision.transforms.Compose',return_value=lambda image:torch.zeros(3,4,4)):
-                    result=run_experiment(data,out,{'epochs':1,'learningRates':[.001],'samplingMode':'adaptive','maxAnalysisImages':2000},events.append,Tiny)
+            for expand,policy in [(False,{}),(True,{}),(False,{'expandSample':False})]:
+                events=[];out=root/(str(expand)+str(bool(policy)))
+                with patch('engine.inspect_dataset',return_value=(rows,{'warnings':[]})),patch('engine.should_expand',return_value=expand,side_effect=AssertionError('Expansion must not be considered') if policy else None),patch('torchvision.transforms.Compose',return_value=lambda image:torch.zeros(3,4,4)):
+                    result=run_experiment(data,out,{'epochs':1,'learningRates':[.001],'samplingMode':'adaptive','maxAnalysisImages':2000,**policy},events.append,Tiny)
                 manifest=json.loads((out/'manifest.json').read_text())
                 self.assertEqual(len(manifest['holdout']),120)
                 self.assertFalse({r['sha256'] for r in manifest['train']}&{r['sha256'] for r in manifest['holdout']})
                 self.assertEqual(len(manifest['train']),1080 if expand else 1000)
                 self.assertEqual(result['sampling']['expanded'],expand)
+                self.assertEqual(result['selectedLearningRate'],.001)
+                if policy:self.assertFalse(any(e['event']=='sampling_decision' for e in events))
                 self.assertEqual(len([e for e in events if e['event']=='fold_metrics']),10 if expand else 5)
                 self.assertEqual(len([e for e in events if e['event']=='holdout_metrics']),1)
                 if not expand:holdout=manifest['holdout']

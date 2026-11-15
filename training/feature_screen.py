@@ -58,7 +58,7 @@ def run_screen(output,config,inspection,train,expanded_train,holdout,balance,sam
         return trials
     emit('screening_protocol',protocol='feature-screen-v1',architecture='resnet18',classifier='ridge',finalReserveSeconds=budget.reserve)
     trials=cv(train,'screening');screening_trials=None
-    if len(expanded_train)>len(train):
+    if config.get('expandSample',True) and len(expanded_train)>len(train):
         promising=should_expand(trials,quality_threshold)
         estimate=(feature_seconds/max(1,feature_count))*(len(expanded_train)-len(train))*1.5+10
         expand=promising and budget.fits(estimate)

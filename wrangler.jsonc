@@ -67,6 +67,9 @@
         },
         "screening": {
           "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-screening@sha256:9b0489f69403797f59dc0ad69c6c007ec30d4381998c70789e57956e67b8c625"
+        },
+        "singlepass": {
+          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-singlepass@sha256:db659b902276b37728ca1185f5a7b9d41a95f631fba08fd7b2b9b7e3b7de6d1b"
         }
       }
     }

@@ -132,6 +132,9 @@ def validate_config(config):
     seconds=config.get('maxRunSeconds',14400)
     if isinstance(seconds,bool) or not isinstance(seconds,int) or not 60<=seconds<=14400:raise ValueError('maxRunSeconds must be 60–14400')
     if 'trainingProtocol' in config:result['trainingProtocol']=protocol
+    if 'expandSample' in config:
+        if not isinstance(config['expandSample'],bool):raise ValueError('expandSample must be boolean')
+        result['expandSample']=config['expandSample']
     result['maxRunSeconds']=seconds
     return result
 
@@ -247,7 +250,7 @@ def run_experiment(root: Path, output: Path, config: dict, event=None, model_fac
             trials.append(trial);emit('trial_completed',stage=stage,**trial)
         return trials
     trials=cross_validate(train,'screening' if adaptive else 'full');screening_trials=None
-    if adaptive and len(expanded_train)>len(train):
+    if adaptive and config.get('expandSample',True) and len(expanded_train)>len(train):
         expand=should_expand(trials,quality_threshold)
         emit('sampling_decision',expand=expand,threshold=quality_threshold,reason='CV mean plus max(5 percentage points, 2 fold standard deviations) reaches threshold' if expand else 'CV remains below expansion threshold')
         if expand:

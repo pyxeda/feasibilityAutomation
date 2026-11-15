@@ -1,7 +1,7 @@
 import {saveProjectIdeas} from './project-ideas';
 import type {Env} from '../types';
 export async function claimRun(env:Env,id:string,slot:string){
- const result=await env.DB.prepare("UPDATE feasibility_runs SET trainer_slot=?,trainer_claimed_at=? WHERE id=? AND status='queued' AND trainer_slot IS NULL").bind(slot,new Date().toISOString(),id).run();
+ const result=await env.DB.prepare("UPDATE feasibility_runs SET trainer_slot=?,trainer_claimed_at=?,config=CASE WHEN job_kind='analysis' THEN json_set(config,'$.expandSample',json('false')) ELSE config END WHERE id=? AND status='queued' AND trainer_slot IS NULL").bind(slot,new Date().toISOString(),id).run();
  return !!result.meta.changes;
 }
 export async function findRun(env:Env,id:string,owner?:string){

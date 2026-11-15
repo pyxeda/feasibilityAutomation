@@ -119,6 +119,6 @@ it('rejects epochs unsupported by the Python trainer before creating an upload r
 });
 it('requires verified Access for AI discussion, inventory and issue routes',async()=>{
  const {env}=fixture();env.ENVIRONMENT='production';
- for(const path of ['/api/datasets/example/discussion','/api/interests/inventory','/api/failures'])expect((await worker.fetch(new Request('https://feasibility.schovia.work'+path),env)).status).toBe(401);
+ for(const path of ['/api/datasets/example/discussion','/api/interests/inventory','/api/failures','/api/dashboard','/api/dashboard/datasets'])expect((await worker.fetch(new Request('https://feasibility.schovia.work'+path),env)).status).toBe(401);
  expect((await worker.fetch(new Request('https://feasibility.schovia.work/api/datasets/example/discussion',{method:'POST',body:JSON.stringify({message:'Help',requestKey:crypto.randomUUID()})}),env)).status).toBe(401);
 });
