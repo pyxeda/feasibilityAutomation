@@ -180,3 +180,9 @@ The grouping is editorial, not an AIClub ranking. It uses [AIClub's interdiscipl
 - Live home opens Dashboard first. Poor modal shows measured accuracy and Mark Good; Star-Galaxy changed to Good with its original 78.947368421% score, then Undo restored Poor and cleared the current override. Both audit entries persist. No new analysis was started. Eight predeployment active/queued IDs and claims matched afterwards.
 - In Progress modal shows ETA remaining and last completed milestone without Student; queued rows show no fabricated ETA. Failed modal shows reasons without Status/Student, supported limit/analysis retries, and Inspect dataset for unsupported failures. Edited/cancelled limits without dispatching a production retry. Recovery editor spans the modal above the list. Keyboard Escape dismissal verified.
 - Browser screenshots: `/tmp/feasibility-progress-modal.jpg`, `/tmp/feasibility-failure-recovery.jpg`. Desktop verified; mobile viewport was not visually reverified in this release (browser override limitation recorded above).
+
+## 2026-11-15: dashboard exclusions
+
+- App `3930aee`, Worker `f86689c3-b2e0-4861-8331-20eda019e483`. No migration, record mutations or trainer changes.
+- Release gate passed: 187 Worker/client, 51 catalog and 59 Python tests (297 total). Regression verifies excluded names/categories across matrix totals, pagination, direct drill-down filters and empty interest rows, while preserving ordinary smoke datasets, Agriculture & food security, dataset details and configured interests.
+- Live browser shows twelve categories and total 290 (six smoke fixtures excluded). Archived total/drill-down contains only the remaining ordinary archived dataset. Screenshot: `/tmp/feasibility-dashboard-clean.jpg`.
