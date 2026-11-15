@@ -12,7 +12,10 @@ import {runConfig} from '../../shared/contracts';
 import {trainingSlots,downloadSlots} from '../../shared/pipeline';
 export type Row=Record<string,any>;
 export const timestamp=()=>new Date().toISOString();
-// Used by both matrix and drill-downs: every record belongs to exactly one state.
+// Dashboard-only scope; datasets and configured interests remain available elsewhere.
+const dashboardExcludedSubjects="'release verification','agriculture','animals'";
+const dashboardVisible=`LOWER(COALESCE(p.name,'')) NOT LIKE '%release smoke%' AND LOWER(TRIM(COALESCE(p.subject_area,''))) NOT IN (${dashboardExcludedSubjects})`;
+// Used by both matrix and drill-downs: every visible record belongs to exactly one state.
 const dashboardSubject="COALESCE(NULLIF(TRIM(p.subject_area),''),'Uncategorized')";
 const dashboardState=`CASE
  WHEN p.archived_at IS NOT NULL THEN 'archived'
@@ -38,15 +41,15 @@ export class WorkspaceRepository {
  async saveSetting(id:string,kind:string,config:Row,actor:string){const existing=await this.first('SELECT kind FROM workspace_settings WHERE id=?',id);if(existing&&existing.kind!==kind)throw new AppError(409,'conflict','This identifier is already used by another setting');const now=timestamp();await this.env.DB.batch([this.statement('INSERT INTO workspace_settings(id,kind,name,config,created_at,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,config=excluded.config,updated_at=excluded.updated_at WHERE kind=excluded.kind',id,kind,config.name,JSON.stringify(config),now,now),this.statement('INSERT INTO workspace_activity(entity_id,actor,action,status,details,created_at) VALUES(?,?,?,\'completed\',?,?)',id,actor,kind+'_saved',JSON.stringify(config),now)]);return {id,...config};}
  dataset(id:string){return this.first(`SELECT p.*,${measuredAccuracy} AS accuracy,r.status AS current_run_status,r.job_kind AS current_run_kind,COALESCE(json_extract(r.input_spec,'$.qualityThreshold'),p.quality_threshold) AS measured_threshold FROM dataset_projects p LEFT JOIN feasibility_runs r ON r.id=p.current_run_id WHERE p.id=?`,id);}
  async dashboard():Promise<DashboardData>{
-  const groups=await this.all(`SELECT ${dashboardSubject} subject,${dashboardState} state,COUNT(*) count FROM dataset_projects p GROUP BY subject,state`);
-  const interests=await this.all("SELECT DISTINCT name FROM workspace_settings WHERE kind='interest'");
+  const groups=await this.all(`SELECT ${dashboardSubject} subject,${dashboardState} state,COUNT(*) count FROM dataset_projects p WHERE ${dashboardVisible} GROUP BY subject,state`);
+  const interests=await this.all(`SELECT DISTINCT name FROM workspace_settings WHERE kind='interest' AND LOWER(TRIM(name)) NOT IN (${dashboardExcludedSubjects})`);
   const rows=new Map<string,DashboardCounts>();for(const interest of interests)rows.set(interest.name,emptyCounts());
   const totals=emptyCounts();
   for(const group of groups){const state=dashboardStates.find(s=>s===group.state)!;const row=rows.get(group.subject)??emptyCounts();row[state]+=group.count;row.total+=group.count;rows.set(group.subject,row);totals[state]+=group.count;totals.total+=group.count;}
   return {rows:Array.from(rows,([subject,counts])=>({subject,...counts})).sort((a,b)=>a.subject.localeCompare(b.subject)),totals};
  }
  async dashboardDatasets(q:z.infer<typeof dashboardQuery>){
-  const conditions:string[]=[],args:unknown[]=[];
+  const conditions:string[]=[dashboardVisible],args:unknown[]=[];
   if(q.subject){conditions.push(`${dashboardSubject}=?`);args.push(q.subject);}
   if(q.state){conditions.push(`(${dashboardState})=?`);args.push(q.state);}
   const where=conditions.length?' WHERE '+conditions.join(' AND '):'';

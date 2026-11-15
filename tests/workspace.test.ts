@@ -41,6 +41,18 @@ describe('shared dataset workflow',()=>{
    }
   }
  });
+ it('excludes smoke projects and retired categories consistently from dashboard counts and pages only',async()=>{
+  const f=fixture();
+  for(const [id,name] of [['legacy-agriculture','Agriculture'],['legacy-animals',' Animals '],['release','RELEASE VERIFICATION']])await f.service.save('interest',id,{name,terms:['images'],sourceIds:['huggingface']},'alice');
+  const excluded=[['Smoke','Agriculture'],['Ordinary','Animals'],['Other','Release verification'],['Release smoke · colors','Uncategorized'],['RELEASE SMOKE: test','Astronomy & space science'],['Ordinary',' agriculture ']];
+  for(let i=0;i<excluded.length;i++){await f.project('excluded'+i);await f.service.repo.run('UPDATE dataset_projects SET name=?,subject_area=?,archived_at=? WHERE id=?',...excluded[i],i%2?'2026-11-01':null,'excluded'+i);}
+  for(let i=0;i<28;i++){await f.project('visible'+i);await f.service.repo.run("UPDATE dataset_projects SET name='Wildfire smoke images',subject_area='Agriculture & food security' WHERE id=?",'visible'+i);}
+  const matrix=await (await f.request('/dashboard')).json() as any;expect(matrix.totals.total).toBe(28);expect(matrix.totals.unprocessed).toBe(28);expect(matrix.totals.archived).toBe(0);
+  expect(matrix.rows.some((r:any)=>['agriculture','animals','release verification'].includes(r.subject.trim().toLowerCase()))).toBe(false);expect(matrix.rows.find((r:any)=>r.subject==='Agriculture & food security').total).toBe(28);
+  for(const suffix of ['','&state=unprocessed','&subject=Agriculture%20%26%20food%20security']){const first=await (await f.request('/dashboard/datasets?page=1'+suffix)).json() as any,second=await (await f.request('/dashboard/datasets?page=2'+suffix)).json() as any;expect(first.total).toBe(28);expect(second.datasets).toHaveLength(3);expect([...first.datasets,...second.datasets].every((r:any)=>r.id.startsWith('visible'))).toBe(true);}
+  for(const subject of ['Agriculture','Animals','Release verification','Uncategorized'])expect((await (await f.request('/dashboard/datasets?subject='+encodeURIComponent(subject))).json() as any).total).toBe(0);
+  expect((await (await f.request('/datasets?archived=all')).json() as any).total).toBe(34);expect((await f.service.repo.settings('interest')).some(i=>i.id==='legacy-agriculture')).toBe(true);expect((await f.request('/datasets/excluded0')).status).toBe(200);
+ });
  it('paginates the complete dashboard including unstored imports and validates drill-down filters',async()=>{
   const f=fixture();for(let i=0;i<28;i++)await f.project('dash'+String(i).padStart(2,'0'));
   await f.service.repo.run("UPDATE dataset_projects SET subject_area='',dataset_key=NULL");
