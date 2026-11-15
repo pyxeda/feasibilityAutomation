@@ -11,6 +11,7 @@
 
 .local-instructions h2{font-size:16px;margin:0 0 12px}
 
+.dashboard-table th,.dashboard-table td{padding:4px 12px;vertical-align:middle}
 .dashboard-table th:not(:first-child),.dashboard-table td{text-align:center}
 .dashboard-table th:first-child{min-width:210px;text-align:left}
 .dashboard-count{min-width:44px;min-height:44px;padding:6px 10px;color:var(--primary,#245cf6);background:transparent;border:0;text-decoration:underline;text-underline-offset:3px}

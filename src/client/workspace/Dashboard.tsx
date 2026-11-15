@@ -17,7 +17,7 @@ function DatasetList({selection,onClose}:{selection:Selection;onClose:()=>void})
   {!data&&!error?<p role="status">Loading…</p>:data&&<>
    <p>{data.total} datasets</p>
    <div className="table-wrap"><table><thead><tr><th>Dataset</th><th>Category</th><th>Status</th><th>Student</th></tr></thead><tbody>
-    {data.datasets.map((dataset:any)=><tr key={dataset.id}><td><a onClick={onClose} href={'#datasets/'+encodeURIComponent(dataset.id)}>{dataset.name}</a>{dataset.error&&<small className="dashboard-error">{dataset.error}</small>}</td><td>{dataset.subject_area}</td><td>{dashboardLabels[dataset.dashboard_state as DashboardState]}<small className="dashboard-stage">{title(dataset.stage)}</small></td><td>{dataset.assigned_to??'—'}</td></tr>)}
+    {data.datasets.map((dataset:any)=><tr key={dataset.id}><td><a onClick={onClose} href={'#datasets/'+encodeURIComponent(dataset.id)}>{dataset.name}</a>{dataset.error&&<small className="dashboard-error">{dataset.error}</small>}</td><td>{dataset.subject_area}</td><td>{dashboardLabels[dataset.dashboard_state as DashboardState]}{title(dataset.stage)!==dashboardLabels[dataset.dashboard_state as DashboardState]&&<small className="dashboard-stage">{title(dataset.stage)}</small>}</td><td>{dataset.assigned_to??'—'}</td></tr>)}
     {!data.datasets.length&&<tr><td colSpan={4}>No datasets</td></tr>}
    </tbody></table></div>
    <div className="dashboard-pagination"><button disabled={page===1} onClick={()=>setPage(page-1)}>Previous</button><span>Page {page} of {Math.max(1,Math.ceil(data.total/data.pageSize))}</span><button disabled={page*data.pageSize>=data.total} onClick={()=>setPage(page+1)}>Next</button></div>
