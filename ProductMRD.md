@@ -9,7 +9,7 @@ Shared workspace for staff to find image-classification datasets, screen feasibi
 | Datasets (home) | Defaults to Good datasets; search/sort/page through stored datasets; filter analysis state, quality, assignment, subject and archive. |
 | Import dataset URL | Download a specific public ZIP or provider repository and automatically analyze it using dedicated temporary trainers outside the shared pool. |
 | Get datasets | Choose interests/sources and a successful-download target; download → automatically queue feasibility. |
-| Sources & interests | Edit shared search terms, provider searches/repositories, public ZIP URLs and default limits. Ten AIClub-derived interests are seeded and editable. |
+| Sources & interests | Edit shared search terms, provider searches/repositories, public ZIP URLs and default limits. Twelve editable interests: ten AIClub-derived areas plus STS-inspired image forensics and Earth observation. |
 | Activity | Operation outcomes/errors and dataset links; Overview groups datasets; Daily / monthly summary counts completed/failed fetches and analyses by finish date (UTC), including archived history. |
 | Automation | Preview, save, enable/pause and run daily replenishment/analysis rules; inspect execution history. |
 

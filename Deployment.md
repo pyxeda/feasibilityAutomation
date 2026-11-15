@@ -48,3 +48,5 @@ Throughput rollout: no migration or image replacement. Keep all existing trainer
 Expert UI/discussion release: apply additive migration 0017 before deploying the AI binding. No trainer image change. Verify staff-authenticated AI question → persisted answer → reload, invalid/unauthenticated requests, comparison/assignment, and both downloads. Workers AI inference uses the account allowance/billing; dataset/trainer jobs remain separate.
 
 Cost-control rollout: no database migration. Publish/test the `economy` image and add it alongside unchanged base/recovery digests. New configurations use adaptive sampling; existing configurations and snapshots are not rewritten. Verify a small live fetch selects `standard-2`, persists its snapshot, and automatically starts analysis on `standard-4`; check pre-existing run IDs/claims survive. Benchmark identical downloads at 1 CPU/6 GiB and 4 CPU/12 GiB before choosing the smaller instance. Archive release fixtures.
+
+STS categories: apply additive migration 0018, deploy the validated build, then verify both interests through Sources and Find datasets before replenishing inventory. Trainer images and active jobs are unchanged.
