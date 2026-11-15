@@ -135,6 +135,9 @@ def validate_config(config):
     if 'expandSample' in config:
         if not isinstance(config['expandSample'],bool):raise ValueError('expandSample must be boolean')
         result['expandSample']=config['expandSample']
+    if 'timeExtensionPolicy' in config:
+        if config['timeExtensionPolicy'] != 'promising-v1':raise ValueError('Invalid time extension policy')
+        result['timeExtensionPolicy']=config['timeExtensionPolicy']
     result['maxRunSeconds']=seconds
     return result
 
@@ -166,10 +169,17 @@ def run_experiment(root: Path, output: Path, config: dict, event=None, model_fac
     from PIL import Image, ImageOps
     from sklearn.model_selection import StratifiedKFold
     config=validate_config(config); output.mkdir(parents=True,exist_ok=True)
+    from time_budget import AnalysisBudget
+    runtime=AnalysisBudget(config,quality_threshold,(budget_seconds if budget_seconds is not None else config['maxRunSeconds'])-(time.monotonic()-analysis_started))
     def emit(kind, **data):
         entry={'timestamp':time.time(),'event':kind,**data}
         with (output/'events.jsonl').open('a') as stream: stream.write(json.dumps(entry,allow_nan=False)+'\n')
         if event: event(entry)
+        extension=runtime.observe(entry)
+        if extension:
+            extension['timestamp']=time.time()
+            with (output/'events.jsonl').open('a') as stream:stream.write(json.dumps(extension,allow_nan=False)+'\n')
+            if event:event(extension)
     seed=config['seed']; random.seed(seed); np.random.seed(seed); torch.manual_seed(seed)
     torch.set_num_threads(max(1,min(4,os.cpu_count() or 1)))
     torch.use_deterministic_algorithms(True)
@@ -201,7 +211,7 @@ def run_experiment(root: Path, output: Path, config: dict, event=None, model_fac
         from feature_screen import run_screen
         remaining=(budget_seconds if budget_seconds is not None else config['maxRunSeconds'])-(time.monotonic()-analysis_started)
         if remaining<15:raise TimeoutError('Dataset inspection exhausted the analysis budget')
-        return run_screen(output,config,inspection,train,expanded_train,holdout,balance,sampling,categories,emit,quality_threshold,seconds=remaining)
+        return run_screen(output,config,inspection,train,expanded_train,holdout,balance,sampling,categories,emit,quality_threshold,seconds=remaining,analysis_budget=runtime)
     # Same fixed ImageNet normalization throughout; no fitted preprocessing on holdout.
     transform=transforms.Compose([transforms.Resize(256),transforms.CenterCrop(224),transforms.ToTensor(),transforms.Normalize([.485,.456,.406],[.229,.224,.225])])
     class Images(Dataset):
@@ -225,6 +235,7 @@ def run_experiment(root: Path, output: Path, config: dict, event=None, model_fac
             for module in model.modules():
                 if isinstance(module,torch.nn.modules.batchnorm._BatchNorm): module.eval()
             for x,y in loader:
+                runtime.check()
                 optimizer.zero_grad(); loss=torch.nn.functional.cross_entropy(model(x),y)
                 if not torch.isfinite(loss): raise ValueError('Non-finite training loss')
                 loss.backward(); optimizer.step(); loss_sum+=float(loss.detach())*len(y)
@@ -234,6 +245,7 @@ def run_experiment(root: Path, output: Path, config: dict, event=None, model_fac
         model.eval(); actual=[]; predicted=[]
         with torch.no_grad():
             for x,y in DataLoader(Images(data),batch_size=4,num_workers=0):
+                runtime.check()
                 predicted.extend(model(x).argmax(1).tolist());actual.extend(y.tolist())
         return metrics(actual,predicted,categories)
     def cross_validate(data,stage):
@@ -264,6 +276,7 @@ def run_experiment(root: Path, output: Path, config: dict, event=None, model_fac
     emit('model_selected',learningRate=best['learningRate'],meanCVAccuracy=best['meanAccuracy'],selection='Highest mean five-fold validation accuracy; ties prefer lower learning rate')
     final=fit(train,best['learningRate'],'refit-all-training')
     score=evaluate(final,holdout)
+    runtime.check()
     torch.save({'state_dict':final.state_dict(),'categories':categories,'learningRate':best['learningRate'],'config':config,'architecture':'resnet152','weights':'IMAGENET1K_V2'},output/'model.pt')
     result={'sampling':sampling,'screeningTrials':screening_trials,'architecture':'resnet152','pretrainedWeights':'IMAGENET1K_V2','config':config,'inspection':inspection,'balance':balance,'trials':trials,'selectedLearningRate':best['learningRate'],'selectionMetric':'meanCVAccuracy','holdoutMetrics':score,'categories':categories,'caveats':['Small holdouts give uncertain accuracy estimates.','Exact decoded-image duplicates removed before splitting; near duplicates and related subjects may still leak.','Existing folds ignored as requested; original group/subject boundaries are not preserved.']}
     (output/'results.json').write_text(json.dumps(result,indent=2,allow_nan=False)); emit('holdout_metrics',metrics=score)

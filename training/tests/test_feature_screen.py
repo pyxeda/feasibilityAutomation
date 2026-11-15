@@ -70,8 +70,12 @@ class ScreenTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);self.data(root/'data')
             with patch('torchvision.models.resnet18',return_value=Features()):
-                result=run_experiment(root/'data',root/'out',{'trainingProtocol':'feature-screen-v1','samplingMode':'adaptive','maxAnalysisImages':2000,'maxRunSeconds':60})
+                result=run_experiment(root/'data',root/'out',{'trainingProtocol':'feature-screen-v1','samplingMode':'adaptive','maxAnalysisImages':2000,'maxRunSeconds':60,'timeExtensionPolicy':'promising-v1','expandSample':False})
             self.assertEqual(result['protocol'],'feature-screen-v1')
+            logged=[json.loads(line) for line in (root/'out/events.jsonl').read_text().splitlines()]
+            extensions=[e for e in logged if e['event']=='time_budget_extended']
+            self.assertEqual(len(extensions),1);self.assertEqual(extensions[0]['completedFolds'],8)
+            self.assertEqual(extensions[0]['addedSeconds'],60)
     def test_final_deadline_remains_hard(self):
         now=[0];b=Budget(60,lambda:now[0]);now[0]=43
         with self.assertRaises(TimeoutError):b.check()
@@ -80,7 +84,7 @@ class ScreenTests(unittest.TestCase):
     def test_inspection_time_is_charged_to_analysis_budget(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);self.data(root/'data')
-            with patch('engine.time.monotonic',side_effect=[0,50]),patch('feature_screen.run_screen') as screen:
+            with patch('engine.time.monotonic',side_effect=[0,0,50]),patch('feature_screen.run_screen') as screen:
                 with self.assertRaisesRegex(TimeoutError,'inspection exhausted'):
                     run_experiment(root/'data',root/'out',{'trainingProtocol':'feature-screen-v1','maxRunSeconds':60})
                 screen.assert_not_called()

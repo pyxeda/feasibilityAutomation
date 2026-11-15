@@ -43,3 +43,5 @@ Fast screening: new work uses frozen ResNet-18 features and a ridge classifier, 
 Dashboard: category rows; Unassigned good, In progress, Unprocessed, Failed, Poor, Assigned good and Archived columns. Each dataset counts once. Nonzero cells and totals open paginated dataset lists; zeros are plain text. Larger text, grayscale count shading, sticky headers/category labels and totals improve scanning; names open details. Includes empty configured categories and legacy subjects.
 
 Progress shows live approximate time remaining for running analyses, refreshed every five seconds. Queue/startup and unmeasured download phases show no numeric estimate; estimates are for the current operation only.
+
+New analyses can earn one extra base time budget after more than half of planned validation folds finish and a complete five-fold trial averages within 5 percentage points of the Good threshold (75% at the default 80%). Maximum total analysis time is eight hours. Holdout results never determine continuation. Progress labels the estimate “ETA remaining” and shows “Time limit extended” when earned. Existing active runs retain their original watchdog.

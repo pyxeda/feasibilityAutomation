@@ -1,6 +1,6 @@
 import type {RunEta} from '../../shared/pipeline';
 
-type Event={event:string;timestamp:number;phase?:string;stage?:string;epoch?:number;images?:number;trainCount?:number;holdoutCount?:number;screeningTrainImages?:number;expand?:boolean;learningRate?:number};
+type Event={event:string;timestamp:number;phase?:string;stage?:string;epoch?:number;images?:number;trainCount?:number;holdoutCount?:number;screeningTrainImages?:number;expand?:boolean;learningRate?:number;deadline?:number};
 type Run={status:string;job_kind:string;trainer_slot?:string|null;trainer_claimed_at?:string|null;config:Record<string,any>};
 const mean=(xs:number[])=>xs.length?xs.reduce((a,b)=>a+b,0)/xs.length:0;
 const positive=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n)&&n>0;
@@ -23,7 +23,8 @@ export function estimateRunEta(run:Run,input:Event[],now=Date.now()):RunEta{
   const remaining=seconds-(now/1000-anchor);
   if(!Number.isFinite(remaining)||!Number.isFinite(extra))return unknown('Waiting for valid timing data.');
   if(remaining<=0)return {state:'overdue',basis:'Previous estimate elapsed; waiting for the next progress event to recalculate.'};
-  const claim=Date.parse(run.trainer_claimed_at??''),deadline=claim+Number(config.maxRunSeconds)*1000;
+  const claim=Date.parse(run.trainer_claimed_at??''),baseDeadline=claim+Number(config.maxRunSeconds)*1000;
+  const extension=last('time_budget_extended')?.deadline,deadline=positive(extension)?Math.min(extension*1000,baseDeadline+Number(config.maxRunSeconds)*1000):baseDeadline;
   return {state:'estimated',remainingSeconds:Math.ceil(remaining),...(extra>0?{upperSeconds:Math.ceil(remaining+extra)}:{}),finishAt:new Date(now+remaining*1000).toISOString(),budgetRisk:Number.isFinite(deadline)&&now+remaining*1000>deadline,basis};
  };
  if(config.trainingProtocol==='feature-screen-v1'){

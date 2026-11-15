@@ -1,5 +1,5 @@
 """Internal Container service; reachable only through the authenticated Worker binding."""
-import json, math, os, re, shutil, subprocess, sys, tempfile, threading, urllib.parse
+import json, math, time, os, re, shutil, subprocess, sys, tempfile, threading, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from runner import send_json, log_failure
@@ -39,9 +39,23 @@ def execute(payload):
     path=WORK/'request.json';path.write_text(json.dumps(payload));path.chmod(0o600)
     try:
         process=subprocess.Popen([sys.executable,str(Path(__file__).with_name('fetch_runner.py' if payload.get('kind')=='fetch' else 'runner.py')),str(path)],stdout=subprocess.DEVNULL)
-        try: code=process.wait(timeout=payload['maxRunSeconds'])
+        base_deadline=min(time.time()+payload['maxRunSeconds'],payload.get('analysisDeadline',float('inf')))
+        try:
+            try:code=process.wait(timeout=max(0,base_deadline-time.time()))
+            except subprocess.TimeoutExpired:
+                from time_budget import evidence
+                events=[]
+                log=WORK/'output/events.jsonl'
+                if log.exists():
+                    for line in log.read_text().splitlines():
+                        try:events.append(json.loads(line))
+                        except json.JSONDecodeError:break
+                eligible=payload.get('kind')!='fetch' and evidence(events,payload.get('config',{}),payload.get('qualityThreshold',.8))
+                if not eligible:raise
+                # Exactly one extension; a stuck native call is still killed at this hard deadline.
+                code=process.wait(timeout=max(0,base_deadline+payload['maxRunSeconds']-time.time()))
         except subprocess.TimeoutExpired:
-            process.kill();process.wait();raise TimeoutError('Job exceeded configured wall-clock limit')
+            process.kill();process.wait();raise TimeoutError('Job exceeded wall-clock limit (including any earned extension)')
         if (WORK/'terminal.json').exists():
             terminal=json.loads((WORK/'terminal.json').read_text())
             with LOCK: STATE=terminal

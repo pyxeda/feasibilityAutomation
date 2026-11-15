@@ -56,6 +56,22 @@ class ServerTests(unittest.TestCase):
         events=[json.loads(x) for x in (out/'events.jsonl').read_text().splitlines()]
         self.assertEqual([e['event'] for e in events],['prior','failed'])
         self.assertEqual(server.STATE['status'],'failed')
+    def test_watchdog_continues_only_promising_majority_once(self):
+        from test_time_budget import CONFIG,folds
+        for count,score,terminal in [(6,.8,True),(5,.9,False),(6,.74,False),(6,.8,False)]:
+            with self.subTest(count=count,score=score,terminal=terminal):
+                out=server.WORK/'output';out.mkdir(exist_ok=True)
+                (out/'events.jsonl').write_text(''.join(json.dumps(e)+'\n' for e in folds(count,score)))
+                payload={'runId':'continue','pullMode':True,'workDirectory':str(server.WORK),'maxRunSeconds':60,'analysisDeadline':1060,'config':CONFIG,'qualityThreshold':.8}
+                eligible=count>5 and score>=.75
+                waits=[subprocess.TimeoutExpired('runner',60),0] if terminal or not eligible else [subprocess.TimeoutExpired('runner',60),subprocess.TimeoutExpired('runner',60),0]
+                with patch.object(server.subprocess,'Popen') as popen,patch.object(server.time,'time',return_value=1000):
+                    popen.return_value.wait.side_effect=waits
+                    server.execute(payload)
+                    self.assertEqual(popen.return_value.kill.called,not terminal)
+                    self.assertEqual(server.STATE['status'],'completed' if terminal else 'failed')
+                    if eligible:self.assertEqual(popen.return_value.wait.call_args_list[1].kwargs['timeout'],120)
+                (server.WORK/'terminal.json').unlink(missing_ok=True)
     def test_reject_host(self):
         with patch.dict(os.environ,{'CALLBACK_ALLOWED_HOST':'example.com'}):
             with self.assertRaises(ValueError):server.validate_request({'runId':'a','callbackToken':'x'*32,'datasetUrl':'https://evil.com/x','callbackUrl':'https://example.com/y'})

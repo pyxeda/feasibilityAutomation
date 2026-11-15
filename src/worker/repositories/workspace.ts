@@ -125,17 +125,17 @@ export class WorkspaceRepository {
  'epoch',json_extract(payload,'$.epoch'),'learningRate',json_extract(payload,'$.learningRate'),
  'images',json_extract(payload,'$.images'),'trainCount',json_extract(payload,'$.trainCount'),
  'holdoutCount',json_extract(payload,'$.holdoutCount'),'screeningTrainImages',json_extract(payload,'$.screeningTrainImages'),
- 'expand',json_extract(payload,'$.expand')) timing FROM (
+ 'deadline',json_extract(payload,'$.deadline'),'expand',json_extract(payload,'$.expand')) timing FROM (
  SELECT run_id,sequence,payload,ROW_NUMBER() OVER(PARTITION BY run_id,json_extract(payload,'$.event') ORDER BY sequence DESC) rank
  FROM feasibility_events WHERE run_id IN (${timingIds.map(()=>'?').join(',')})
- AND json_extract(payload,'$.event') IN ('epoch','fold_metrics','downsampled','sampling_started','sampling_decision','features_extracted','model_selected','holdout_metrics','fetch_completed')
+ AND json_extract(payload,'$.event') IN ('epoch','fold_metrics','downsampled','sampling_started','sampling_decision','features_extracted','model_selected','holdout_metrics','fetch_completed','time_budget_extended')
  ) WHERE rank<=32 ORDER BY run_id,sequence`,...timingIds):[];
  const asOf=timestamp(),byRun=new Map<string,any[]>();
  for(const row of timings){const list=byRun.get(row.run_id)??[],event=parseJSON<Row>(row.timing);if(event.expand!==null)event.expand=!!event.expand;list.push(event);byRun.set(row.run_id,list);}
  const failures=await this.all("SELECT job_kind,error,COUNT(*) AS count FROM feasibility_runs WHERE status='failed' AND COALESCE(finished_at,updated_at)>=? GROUP BY job_kind,error ORDER BY count DESC LIMIT 10",new Date(Date.now()-86400000).toISOString());
  const recent=await this.first("SELECT COALESCE(SUM(job_kind='fetch' AND status='completed'),0) downloads,COALESCE(SUM(job_kind='analysis' AND status='completed'),0) analyses,COALESCE(SUM(status='failed'),0) failed FROM feasibility_runs WHERE status IN ('completed','failed') AND COALESCE(finished_at,updated_at)>=?",new Date(Date.now()-86400000).toISOString());
  const openFailures=(await this.first("SELECT COUNT(*) n FROM dataset_projects WHERE stage='failed' AND archived_at IS NULL"))?.n??0;
- return {inventory,counts,recent,openFailures,capacity:{analysis:trainingSlots.length,fetch:downloadSlots.length},jobs:jobs.map(({config,latest_event,...r})=>({...r,eta:estimateRunEta({...r,status:r.status,job_kind:r.job_kind,config:parseJSON<Row>(config)},byRun.get(r.id)??[],Date.parse(asOf)),totalFolds:5*(parseJSON<Row>(config).trainingProtocol==='feature-screen-v1'?3:new Set(parseJSON<Row>(config).learningRates??[.001,.0001]).size)*(r.expandedSample?2:1),latestEvent:parseJSON(latest_event,null)})),failures,asOf};
+ return {inventory,counts,recent,openFailures,capacity:{analysis:trainingSlots.length,fetch:downloadSlots.length},jobs:jobs.map(({config,latest_event,...r})=>({...r,timeExtension:(byRun.get(r.id)??[]).find(e=>e.event==='time_budget_extended')??null,eta:estimateRunEta({...r,status:r.status,job_kind:r.job_kind,config:parseJSON<Row>(config)},byRun.get(r.id)??[],Date.parse(asOf)),totalFolds:5*(parseJSON<Row>(config).trainingProtocol==='feature-screen-v1'?3:new Set(parseJSON<Row>(config).learningRates??[.001,.0001]).size)*(r.expandedSample?2:1),latestEvent:parseJSON(latest_event,null)})),failures,asOf};
  }
  async overview(archived=false){return this.all('SELECT subject_area,stage,feasibility,source_provider,substr(fetched_at,1,10) AS fetched_date,COUNT(*) AS count FROM dataset_projects'+(archived?'':' WHERE archived_at IS NULL')+' GROUP BY subject_area,stage,feasibility,source_provider,substr(fetched_at,1,10) ORDER BY subject_area,fetched_date DESC');}
  async activitySummary(period:'day'|'month',from:string,to:string,subject:string){

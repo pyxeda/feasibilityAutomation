@@ -70,6 +70,9 @@
         },
         "singlepass": {
           "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-singlepass@sha256:db659b902276b37728ca1185f5a7b9d41a95f631fba08fd7b2b9b7e3b7de6d1b"
+        },
+        "continuation": {
+          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-continuation@sha256:d626d1eb568dc482d51efd0e4f1d54bfec12c2e93ea30fbf87fb0063845c65f9"
         }
       }
     }

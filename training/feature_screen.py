@@ -4,23 +4,31 @@ from pathlib import Path
 import numpy as np
 
 class Budget:
-    def __init__(self, seconds, clock=time.monotonic):
-        self.clock=clock;self.start=clock();self.deadline=self.start+seconds
-        self.reserve=max(15,seconds*.3);self.screen_end=self.deadline-self.reserve
+    def __init__(self, seconds, clock=time.monotonic, analysis_budget=None):
+        self.clock=clock;self.start=clock();self.deadline=self.start+seconds;self.analysis_budget=analysis_budget
+        self.seconds=seconds;self.reserve=max(15,seconds*.3);self.screen_end=self.deadline-self.reserve
+    def sync(self):
+        if self.analysis_budget:
+            self.analysis_budget.check()
+            self.deadline=self.start+self.seconds+self.analysis_budget.extension_seconds
+            self.screen_end=self.deadline-self.reserve
     def check(self, final=False):
+        self.sync()
         if self.clock()>=(self.deadline if final else self.screen_end):
             raise TimeoutError('Final evaluation time limit reached' if final else 'Screening budget reached before a validated model was ready')
-    def fits(self, seconds):return self.clock()+max(1,seconds)<self.screen_end
+    def fits(self, seconds):
+        self.sync()
+        return self.clock()+max(1,seconds)<self.screen_end
 
 
-def run_screen(output,config,inspection,train,expanded_train,holdout,balance,sampling,categories,emit,quality_threshold,feature_factory=None,clock=time.monotonic,seconds=None):
+def run_screen(output,config,inspection,train,expanded_train,holdout,balance,sampling,categories,emit,quality_threshold,feature_factory=None,clock=time.monotonic,seconds=None,analysis_budget=None):
     import torch
     from PIL import Image,ImageOps
     from torchvision import models,transforms
     from sklearn.linear_model import RidgeClassifier
     from sklearn.model_selection import StratifiedKFold
     from engine import metrics,should_expand
-    budget=Budget(seconds if seconds is not None else config.get('maxRunSeconds',14400),clock)
+    budget=Budget(seconds if seconds is not None else config.get('maxRunSeconds',14400),clock,analysis_budget)
     extractor=feature_factory() if feature_factory else models.resnet18(weights=models.ResNet18_Weights.IMAGENET1K_V1)
     if not feature_factory:extractor.fc=torch.nn.Identity()
     extractor.eval().cpu()

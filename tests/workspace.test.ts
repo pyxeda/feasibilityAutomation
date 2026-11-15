@@ -55,7 +55,7 @@ describe('shared dataset workflow',()=>{
   const f=fixture(),p=await f.project();await f.service.queue(p.id,'analysis','alice@example.com','policy');
   await f.service.repo.run("UPDATE feasibility_runs SET config=json_set(config,'$.expandSample',json('true')) WHERE id='policy'");
   expect(await Promise.all([claimRun(f.env,'policy','one'),claimRun(f.env,'policy','two')])).toEqual([true,false]);
-  const claimed=await f.service.repo.first("SELECT config,trainer_slot FROM feasibility_runs WHERE id='policy'");expect(JSON.parse(claimed!.config).expandSample).toBe(false);expect(claimed!.trainer_slot).toBe('one');
+  const claimed=await f.service.repo.first("SELECT config,trainer_slot FROM feasibility_runs WHERE id='policy'");expect(JSON.parse(claimed!.config)).toMatchObject({expandSample:false,timeExtensionPolicy:'promising-v1'});expect(claimed!.trainer_slot).toBe('one');
   await f.service.repo.run("UPDATE feasibility_runs SET config=json_set(config,'$.expandSample',json('true')),status='running' WHERE id='policy'");
   expect(await claimRun(f.env,'policy','three')).toBe(false);expect(JSON.parse((await f.service.repo.first("SELECT config FROM feasibility_runs WHERE id='policy'"))!.config).expandSample).toBe(true);
   expect((await f.request('/datasets/'+p.id+'/analyze','POST',{analysisConfig:{expandSample:true}})).status).toBe(400);
@@ -462,4 +462,12 @@ it('counts both adaptive validation stages in progress without inflating legacy 
  await f.service.repo.run("UPDATE feasibility_runs SET status='running' WHERE id='expanded-run'");
  await f.service.repo.run("INSERT INTO feasibility_events(run_id,sequence,payload) VALUES('expanded-run',1,?)",JSON.stringify({event:'sampling_decision',expand:true}));
  expect((await f.service.repo.pipeline()).jobs.find((r:any)=>r.id==='expanded-run')!.totalFolds).toBe(30);
+});
+
+it('exposes a persisted continuation event after service reconstruction',async()=>{
+ const f=fixture();await f.project('continuation');await f.service.queue('continuation','analysis','alice@example.com','continued-run');
+ await f.service.repo.run("UPDATE feasibility_runs SET status='running' WHERE id='continued-run'");
+ const event={event:'time_budget_extended',timestamp:Date.now()/1000,deadline:Date.now()/1000+600,addedSeconds:600};
+ await f.service.repo.run('INSERT INTO feasibility_events(run_id,sequence,payload) VALUES(?,?,?)','continued-run',1,JSON.stringify(event));
+ const fresh=new WorkspaceService(f.env);expect((await fresh.repo.pipeline()).jobs.find((j:any)=>j.id==='continued-run')?.timeExtension).toMatchObject({event:'time_budget_extended',deadline:event.deadline});
 });

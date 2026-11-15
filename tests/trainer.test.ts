@@ -6,7 +6,7 @@ import {findRun,updateRun,logEvent,claimRun} from '../src/worker/repositories/ru
 function setup(active?:any){
  const data=new Map<string,any>();if(active)data.set('active',active);
  const fetch=vi.fn(async(url:string)=>new Response(JSON.stringify(url.includes('/events')?{events:[]}:{status:'running'})));
- const container={running:true,getTcpPort:()=>({fetch}),setInactivityTimeout:vi.fn(),destroy:vi.fn(),start:vi.fn(),images:{base:'image',recovery:'recovery-image',singlepass:'singlepass-image'}};
+ const container={running:true,getTcpPort:()=>({fetch}),setInactivityTimeout:vi.fn(),destroy:vi.fn(),start:vi.fn(),images:{base:'image',recovery:'recovery-image',singlepass:'singlepass-image',continuation:'continuation-image'}};
  const storage={get:vi.fn(async(k:string)=>data.get(k)),put:vi.fn(async(k:string,v:any)=>{data.set(k,structuredClone(v));}),delete:vi.fn(async(k:string)=>data.delete(k)),setAlarm:vi.fn(),deleteAlarm:vi.fn()};
  let lock=Promise.resolve();const ctx={id:{toString:()=>'test-slot'},container,storage,blockConcurrencyWhile:(fn:any)=>{const next=lock.then(fn);lock=next.catch(()=>{});return next;}};
  const artifacts={get:vi.fn(async()=>({body:new ReadableStream({start(c){c.enqueue(new Uint8Array([1]));c.close();}}),size:1})),put:vi.fn()};
@@ -83,7 +83,7 @@ it('selects the single-pass image for queued legacy recovery and propagates boun
  vi.mocked(findRun).mockResolvedValue({status:'queued',job_kind:'analysis',config:JSON.stringify({maxRunSeconds:600}),input_spec:JSON.stringify({datasetKey:'snapshot',limits:{maxFiles:200000,maxImages:100000,maxSnapshotBytes:2*1024**3}})} as any);
  const f=setup();f.container.running=false;f.fetch.mockImplementation(async()=>new Response('{}'));
  expect((await f.trainer.fetch(req('recovery-analysis'))).status).toBe(200);
- expect(f.container.start).toHaveBeenCalledWith({image:'singlepass-image',instance:'standard-4',enableInternet:false});
+ expect(f.container.start).toHaveBeenCalledWith({image:'continuation-image',instance:'standard-4',enableInternet:false});
  const calls=vi.mocked(f.fetch).mock.calls as unknown as [string,RequestInit][];
  const payload=JSON.parse(calls.find(([url])=>url.endsWith('/run'))![1].body as string);
  expect(payload.dataLimits).toEqual({maxFiles:200000,maxExtractedBytes:2*1024**3});
@@ -110,7 +110,37 @@ it.each(['feature-screen-v1','resnet152-v1'])('selects the updated image for new
  const f=setup();f.container.running=false;(f.container.images as any).screening='screen-image';
  f.fetch.mockImplementation(async()=>new Response('{}'));
  expect((await f.trainer.fetch(req('screen-run'))).status).toBe(200);
- expect(f.container.start).toHaveBeenCalledWith({image:'singlepass-image',instance:'standard-4',enableInternet:false});
+ expect(f.container.start).toHaveBeenCalledWith({image:'continuation-image',instance:'standard-4',enableInternet:false});
  const call=(f.fetch.mock.calls as any[]).find(([url])=>url.endsWith('/run'));const payload=JSON.parse(call[1].body);
  expect(payload.config.expandSample).toBe(false);expect(payload.analysisDeadline).toBe(f.data.get('active').deadline/1000);expect(payload.maxRunSeconds).toBe(60);
+});
+
+function continuationState(){const end=Date.now()-1000;return {runId:'continued',kind:'analysis',phase:'running',started:end-60000,deadline:end,originalDeadline:end,extensionSeconds:60,totalFolds:10,qualityThreshold:.8,cursor:0};}
+function grant(state:any,extra={}){return {event:'time_budget_extended',policy:'promising-v1',deadline:(state.originalDeadline+60000)/1000,addedSeconds:60,completedFolds:6,totalFolds:10,bestCVAccuracy:.8,...extra};}
+it('recovers an earned extension from logs at the base deadline and persists it across alarms without stacking',async()=>{
+ const state=continuationState(),f=setup(state);
+ f.fetch.mockImplementation(async(url:string)=>url.includes('/events')?Response.json({events:new URL(url).searchParams.get('after')==='0'?[{sequence:1,event:grant(state)}]:[]}):Response.json({status:'running'}));
+ await f.trainer.alarm();expect(f.data.get('active')).toMatchObject({extended:true,deadline:state.originalDeadline+60000,cursor:1});expect(f.container.destroy).not.toHaveBeenCalled();
+ await f.trainer.alarm();expect(f.data.get('active').deadline).toBe(state.originalDeadline+60000);expect(updateRun).not.toHaveBeenCalled();
+});
+it.each([{completedFolds:5},{bestCVAccuracy:.74},{deadline:Date.now()/1000+100000},{totalFolds:20},{addedSeconds:120},{policy:'unknown'}])('rejects invalid extension evidence %j',async(extra)=>{
+ const state=continuationState(),f=setup(state);f.fetch.mockImplementation(async(url:string)=>url.includes('/events')?Response.json({events:new URL(url).searchParams.get('after')==='0'?[{sequence:1,event:grant(state,extra)}]:[]}):Response.json({status:'running'}));
+ await f.trainer.alarm();expect(f.container.destroy).toHaveBeenCalledOnce();expect(updateRun).toHaveBeenCalledWith(expect.anything(),'continued','failed','Configured job time budget reached');
+});
+it('keeps legacy/fetch budgets and stops even when container polling fails at expiry',async()=>{
+ const state={...continuationState(),kind:'fetch',extensionSeconds:undefined},f=setup(state);f.fetch.mockRejectedValue(new Error('offline'));
+ await f.trainer.alarm();expect(f.container.destroy).toHaveBeenCalledOnce();expect(updateRun).toHaveBeenCalledWith(expect.anything(),'continued','failed','Job unreachable at time limit');
+});
+it('saves completed results observed after deadline and allows bounded artifact retry',async()=>{
+ const f=setup(continuationState());f.fetch.mockImplementation(async(url:string)=>url.includes('/events')?Response.json({events:[]}):url.endsWith('/status')?Response.json({status:'completed',result:{accuracy:.9}}):new Response('artifact'));
+ f.artifacts.put.mockRejectedValueOnce(new Error('R2 outage'));await f.trainer.alarm();expect(f.container.destroy).not.toHaveBeenCalled();expect(f.data.get('active').artifactDeadline).toBeGreaterThan(Date.now());
+ await f.trainer.alarm();expect(updateRun).toHaveBeenCalledWith(expect.anything(),'continued','completed',null,{accuracy:.9});expect(f.container.destroy).toHaveBeenCalledOnce();
+});
+it('stops at the extended hard limit without granting another extension',async()=>{
+ const state={...continuationState(),extended:true},f=setup(state);await f.trainer.alarm();expect(f.container.destroy).toHaveBeenCalledOnce();expect(updateRun).toHaveBeenCalledWith(expect.anything(),'continued','failed','Analysis time budget reached after promising-run extension');
+});
+it('persists the earned deadline before retryable event-storage failures',async()=>{
+ const state=continuationState(),f=setup(state);f.fetch.mockImplementation(async(url:string)=>url.includes('/events')?Response.json({events:new URL(url).searchParams.get('after')==='0'?[{sequence:1,event:grant(state)}]:[]}):Response.json({status:'running'}));
+ vi.mocked(logEvent).mockRejectedValueOnce(new Error('R2 offline'));await f.trainer.alarm();expect(f.data.get('active')).toMatchObject({extended:true,cursor:0});expect(f.container.destroy).not.toHaveBeenCalled();
+ await f.trainer.alarm();expect(f.data.get('active').cursor).toBe(1);expect(f.data.get('active').deadline).toBe(state.originalDeadline+60000);
 });

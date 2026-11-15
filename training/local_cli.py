@@ -1,5 +1,5 @@
 """Reproduce a saved feasibility configuration on a downloaded dataset snapshot."""
-import argparse, hashlib, json, subprocess, sys, tempfile
+import argparse, hashlib, json, subprocess, sys, tempfile, time
 from pathlib import Path
 from engine import safe_extract, run_experiment
 
@@ -12,8 +12,9 @@ def main():
     args = parser.parse_args()
     config = json.loads(args.config.read_text())
     if not args.worker:
-        subprocess.run([sys.executable, __file__, str(args.dataset), '--output', str(args.output), '--config', str(args.config), '--worker'], check=True, timeout=config['maxRunSeconds'])
+        subprocess.run([sys.executable, __file__, str(args.dataset), '--output', str(args.output), '--config', str(args.config), '--worker'], check=True, timeout=config['maxRunSeconds']*(2 if config.get('timeExtensionPolicy')=='promising-v1' else 1))
         return
+    started=time.monotonic()
     manifest_path=Path(__file__).with_name('dataset.json')
     manifest=json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
     expected=manifest.get('sha256')
@@ -27,7 +28,7 @@ def main():
         with (args.output/'log.jsonl').open('w') as log:
             def event(e):
                 line=json.dumps(e);print(line,flush=True);log.write(line+'\n');log.flush()
-            run_experiment(root,args.output,config,event,data_limits=manifest.get('dataLimits'),quality_threshold=manifest.get('qualityThreshold',.8))
+            run_experiment(root,args.output,config,event,data_limits=manifest.get('dataLimits'),quality_threshold=manifest.get('qualityThreshold',.8),budget_seconds=config['maxRunSeconds']-(time.monotonic()-started))
     if args.dataset.is_dir():run(args.dataset)
     else:
         with tempfile.TemporaryDirectory() as folder:

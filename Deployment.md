@@ -56,3 +56,5 @@ Six-slot/screening rollout: append pool-4/5/6; retain singleton/pool-2/3 and bot
 Single-pass/dashboard rollout: no migration. Publish and pin a new `singlepass` image alias, retaining all existing aliases. Admission applies the no-expansion policy to queued analyses; active jobs are untouched. Validate matrix totals/drill-downs and a bounded live analysis before completion.
 
 ETA/visibility update needs only a Worker/UI deployment; no schema or trainer-image changes. Verify running-job ETA refresh and nonzero dashboard drill-downs while active jobs continue.
+
+Promising continuation: add the tested `continuation` image alias; retain every earlier digest. Deploy the compatible Worker after image publication. Only newly admitted analyses use this image/policy. Check active claims survive, a bounded analysis emits at most one extension and completes final evaluation, and the local kit includes `time_budget.py`. No migration.

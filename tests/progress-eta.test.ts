@@ -53,3 +53,10 @@ describe('operation ETA',()=>{
   expect(etaLabel({state:'overdue',basis:''})).toBe('Re-estimating');expect(etaLabel({state:'waiting',basis:''})).toBe('—');
  });
 });
+
+it('uses the earned extended deadline for ETA budget warnings',()=>{
+ const events=[{event:'epoch',timestamp:200,phase:'screening-fold-1',epoch:1},{event:'epoch',timestamp:210,phase:'screening-fold-1',epoch:2},{event:'time_budget_extended',timestamp:215,deadline:1000}];
+ const r={...run,config:{...run.config,maxRunSeconds:250}};
+ expect(estimateRunEta(r,events.slice(0,2),220000).budgetRisk).toBe(true);
+ expect(estimateRunEta(r,events,220000).budgetRisk).toBe(false);
+});
