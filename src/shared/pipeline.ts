@@ -14,3 +14,11 @@ export function progressLabel(run:ProgressRun){
  }
  return event?.event?event.event.replaceAll('_',' '):'Downloading / validating';
 }
+
+export type RunEta={state:'estimated'|'estimating'|'waiting'|'finishing'|'overdue'|'unavailable';basis:string;remainingSeconds?:number;upperSeconds?:number;finishAt?:string;budgetRisk?:boolean};
+export function etaLabel(eta?:RunEta){
+ if(!eta)return 'Estimating';
+ if(eta.state!=='estimated')return {estimating:'Estimating',waiting:'—',finishing:'Finishing',overdue:'Re-estimating',unavailable:'—'}[eta.state];
+ const duration=(seconds:number)=>{const minutes=Math.ceil(seconds/60);return seconds<60?'<1 min':minutes<60?`${minutes} min`:`${Math.floor(minutes/60)} h`+(minutes%60?` ${minutes%60} min`:'');};
+ return eta.upperSeconds?`~${duration(eta.remainingSeconds!)}–${duration(eta.upperSeconds)}`:`~${duration(eta.remainingSeconds!)}`;
+}

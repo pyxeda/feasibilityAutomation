@@ -350,6 +350,14 @@ describe('throughput review regressions',()=>{
    await f.service.repo.run('DELETE FROM discovery_cursors');await f.service.createBatch({interestIds:['sizes'],overrides:{fetchLimits:{maxDownloadBytes:8192}}},'alice@example.com','override');await f.service.reconcile();expect(await f.service.repo.batchItems('override')).toHaveLength(1);
   }finally{vi.unstubAllGlobals();}
  });
+ it('reconstructs ETA from persisted timing events without exposing config or raw metrics',async()=>{
+  const f=fixture();await f.project('eta');await f.service.queue('eta','analysis','alice@example.com','eta-run');await claimRun(f.env,'eta-run','singleton');await updateRun(f.env,'eta-run','running');
+  const now=Date.now()/1000,events=[{event:'sampling_started',timestamp:now-5,screeningTrainImages:1000},{event:'downsampled',timestamp:now-4,trainCount:1800,holdoutCount:200},{event:'features_extracted',timestamp:now-2,images:16},{event:'features_extracted',timestamp:now-1,images:32}];
+  for(let i=0;i<events.length;i++)await f.service.repo.run('INSERT INTO feasibility_events(run_id,sequence,payload) VALUES(?,?,?)','eta-run',i+1,JSON.stringify(events[i]));
+  const response=await (await f.request('/pipeline')).json() as any;expect(response.jobs[0].eta).toMatchObject({state:'estimated',budgetRisk:false});expect(response.jobs[0].eta.remainingSeconds).toBeGreaterThan(85);expect(response.jobs[0].config).toBeUndefined();expect(response.jobs[0].timing).toBeUndefined();
+  expect((await new WorkspaceService(f.env).repo.pipeline()).jobs[0].eta.state).toBe('estimated');
+  await updateRun(f.env,'eta-run','completed',null,{holdoutMetrics:{accuracy:.9}});expect((await f.service.repo.pipeline()).jobs).toEqual([]);
+ });
  it('reports full pipeline totals separately from bounded progress rows and retains archived active work',async()=>{
   const f=fixture();for(let i=0;i<28;i++){await f.project('progress'+i);await f.service.queue('progress'+i,'analysis','alice@example.com','progress-run'+i);}
   await f.service.repo.archive('progress0','alice@example.com',true);await claimRun(f.env,'progress-run0','singleton');await updateRun(f.env,'progress-run0','running');

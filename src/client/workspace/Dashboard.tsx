@@ -25,14 +25,21 @@ function DatasetList({selection,onClose}:{selection:Selection;onClose:()=>void})
  </dialog>;
 }
 
+export function dashboardShade(value:number,max:number){
+ const grey=255-Math.round(40*Math.sqrt(Math.max(0,Math.min(1,max>0?value/max:0))));
+ return `rgb(${grey}, ${grey}, ${grey})`;
+}
+export function DashboardMatrix({dashboard,onSelect}:{dashboard:DashboardData;onSelect:(selection:Selection)=>void}){
+ const maximum=Math.max(0,...dashboard.rows.flatMap(row=>dashboardStates.map(state=>row[state])));
+ const count=(value:number,filter:Selection)=>value===0?<span className="dashboard-zero">0</span>:<button className="dashboard-count" aria-label={`${selectionTitle(filter)}: ${value} datasets`} onClick={()=>onSelect(filter)}>{value.toLocaleString()}</button>;
+ return <><div className="dashboard-legend"><span aria-hidden="true"/>Darker = more datasets</div><div className="table-wrap dashboard-table" tabIndex={0} role="region" aria-label="Dataset counts, scroll to see all categories and states"><table><caption className="sr-only">Dataset counts by category and state. Shading compares individual cells across the table; totals are separate.</caption><thead><tr><th scope="col">Category</th>{dashboardStates.map(state=><th scope="col" key={state}>{dashboardLabels[state]}</th>)}<th scope="col">Total</th></tr></thead><tbody>
+   {dashboard.rows.map(row=><tr key={row.subject}><th scope="row">{row.subject}</th>{dashboardStates.map(state=><td key={state} style={{backgroundColor:dashboardShade(row[state],maximum)}}>{count(row[state],{subject:row.subject,state})}</td>)}<td className="dashboard-total">{count(row.total,{subject:row.subject})}</td></tr>)}
+  </tbody><tfoot><tr><th scope="row">Total</th>{dashboardStates.map(state=><td key={state}>{count(dashboard.totals[state],{state})}</td>)}<td>{count(dashboard.totals.total,{})}</td></tr></tfoot></table></div></>;
+}
 export function Dashboard(){
  const {data,error}=useData('/dashboard'),[selection,setSelection]=useState<Selection|null>(null);
- const dashboard=data as DashboardData|undefined;
- const count=(value:number,filter:Selection)=><button className="dashboard-count" aria-label={`${selectionTitle(filter)}: ${value} datasets`} onClick={()=>setSelection(filter)}>{value}</button>;
  return <><Header title="Dashboard"/><Notice error={error}/>
-  {!dashboard&&!error?<p role="status">Loading…</p>:dashboard&&<div className="table-wrap dashboard-table"><table><caption className="sr-only">Dataset counts by category and state</caption><thead><tr><th scope="col">Category</th>{dashboardStates.map(state=><th scope="col" key={state}>{dashboardLabels[state]}</th>)}<th scope="col">Total</th></tr></thead><tbody>
-   {dashboard.rows.map(row=><tr key={row.subject}><th scope="row">{row.subject}</th>{dashboardStates.map(state=><td key={state}>{count(row[state],{subject:row.subject,state})}</td>)}<td className="dashboard-total">{count(row.total,{subject:row.subject})}</td></tr>)}
-  </tbody><tfoot><tr><th scope="row">Total</th>{dashboardStates.map(state=><td key={state}>{count(dashboard.totals[state],{state})}</td>)}<td>{count(dashboard.totals.total,{})}</td></tr></tfoot></table></div>}
+  {!data&&!error?<p role="status">Loading…</p>:data&&<DashboardMatrix dashboard={data} onSelect={setSelection}/>}
   {selection&&<DatasetList selection={selection} onClose={()=>setSelection(null)}/>}
  </>;
 }

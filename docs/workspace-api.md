@@ -125,3 +125,5 @@ Recovery fetch controls additionally accept `maxFiles` (20–500000), `maxExtrac
 `POST /failures/:runId/retry-analysis` accepts analysis controls and an idempotency key. Returns 202; stale attempts and archived projects return 409.
 
 Dashboard: `GET /api/dashboard` returns category rows and totals. `GET /api/dashboard/datasets?subject=…&state=…&page=1&pageSize=25` returns matching records and total; omit either filter for row/column totals, both for grand total. States: `unassigned_good`, `in_progress`, `unprocessed`, `failed`, `poor`, `assigned_good`, `archived`. Page size 1–100. Both endpoints require existing staff/machine authentication. New analysis configs require `expandSample:false` (default); queued analyses receive this at admission.
+
+`GET /api/pipeline` includes `jobs[].eta`: `state`, `basis`, and when measurable `remainingSeconds`, `finishAt`, optional `upperSeconds` (legacy expansion), and `budgetRisk`. States: estimated, estimating, waiting, finishing, overdue, unavailable. Client polling recalculates from persisted events; no queue wait or subsequent automatic job is included.

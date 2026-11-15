@@ -40,4 +40,6 @@ Cost controls: new analyses screen up to 1,000 balanced training images once, se
 
 Fast screening: new work uses frozen ResNet-18 features and a ridge classifier, with five-fold selection and one untouched holdout evaluation. Reserve 30% of analysis time for final evaluation; No second sampling/validation stage. Full ResNet-152 remains an explicit option. Results identify the protocol. ZIP/Parquet imports sample before materializing images; ZIPs accept class folders or explicit CSV image-path/label manifests. Source file/row, image, byte, path and duplicate-label checks still apply.
 
-Dashboard: category rows; Unassigned good, In progress, Unprocessed, Failed, Poor, Assigned good and Archived columns. Each dataset counts once. Cells and all totals open paginated dataset lists; names open details. Includes empty configured categories and legacy subjects.
+Dashboard: category rows; Unassigned good, In progress, Unprocessed, Failed, Poor, Assigned good and Archived columns. Each dataset counts once. Nonzero cells and totals open paginated dataset lists; zeros are plain text. Larger text, grayscale count shading, sticky headers/category labels and totals improve scanning; names open details. Includes empty configured categories and legacy subjects.
+
+Progress shows live approximate time remaining for running analyses, refreshed every five seconds. Queue/startup and unmeasured download phases show no numeric estimate; estimates are for the current operation only.
