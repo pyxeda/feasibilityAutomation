@@ -1,0 +1,84 @@
+import io,json,sys,tempfile,unittest,zipfile
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from PIL import Image
+from archive_sample import sample_zip
+from fetcher import parquet_rows,normalize_rows
+from engine import safe_extract
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+def png(i):
+    b=io.BytesIO();Image.new('RGB',(12,12),(i%256,i//256,10)).save(b,format='PNG');return b.getvalue()
+class ArchiveSamplingTests(unittest.TestCase):
+    def fixture(self,root,csv=False):
+        source=root/'source.zip'
+        with zipfile.ZipFile(source,'w') as z:
+            labels=[]
+            for c in range(2):
+                for i in range(40):
+                    name=f'images/{c}-{i}.png' if csv else f'dataset/train/class{c}/{i}.png'
+                    z.writestr(name,png(c*100+i));labels.append(f'{name},class{c}')
+            if csv:z.writestr('labels.csv','filename,label\n'+'\n'.join(labels))
+            z.writestr('irrelevant.bin',b'x'*100000)
+        return source
+    def test_sampling_precedes_extraction_and_is_balanced_reproducible(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);src=self.fixture(root);limits={'maxImages':20,'maxFiles':1000,'maxExtractedBytes':4096}
+            with self.assertRaisesRegex(ValueError,'extraction limit'):safe_extract(src,root/'old',limits)
+            identities=[]
+            for n in range(2):
+                p={};rows,splits=sample_zip(src,root/str(n),limits,p,lambda *a,**k:None)
+                self.assertEqual(len(rows),20);self.assertEqual(splits,['train']);self.assertLess(p['archiveSampling']['extractedBytes'],4096)
+                self.assertFalse((root/str(n)/'irrelevant.bin').exists())
+                identities.append([(r['category'],Path(r['path']).read_bytes()) for r in rows])
+            self.assertEqual(*identities)
+    def test_csv_labels_skip_unlabeled_files_and_survive_snapshot(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);src=self.fixture(root,True)
+            with zipfile.ZipFile(src,'a') as z:z.writestr('test/unlabeled.png',png(200))
+            provenance={};rows,_=sample_zip(src,root/'raw',{'maxImages':20},provenance,lambda *a,**k:None)
+            self.assertEqual(provenance['archiveSampling']['unlabeledImagesSkipped'],1)
+            result=normalize_rows(rows,root/'out',{'maxImages':20},provenance,lambda *a,**k:None)
+            self.assertEqual(result['imageCount'],20);self.assertEqual(result['provenance']['archiveSampling']['labelManifests'],['labels.csv'])
+    def test_unselected_unsafe_entries_and_duplicate_pixels_still_fail(self):
+        for bad in ['../escape.bin','/absolute.bin','x/../../bad.bin']:
+            with tempfile.TemporaryDirectory() as d:
+                root=Path(d);src=self.fixture(root)
+                with zipfile.ZipFile(src,'a') as z:z.writestr(bad,b'x')
+                with self.assertRaisesRegex(ValueError,'Unsafe'):sample_zip(src,root/'out',{'maxImages':20},{},lambda *a,**k:None)
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);src=root/'duplicate.zip'
+            with zipfile.ZipFile(src,'w') as z:
+                for c in ['a','b']:
+                    for i in range(10):z.writestr(f'{c}/{i}.png',png(i))
+            with self.assertRaisesRegex(ValueError,'conflicting'):sample_zip(src,root/'out',{'maxImages':20},{},lambda *a,**k:None)
+    def test_csv_conflicts_ambiguity_and_symlinks_are_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);src=self.fixture(root,True)
+            with zipfile.ZipFile(src,'a') as z:z.writestr('other.csv','filename,label\nimages/0-0.png,wrong')
+            with self.assertRaisesRegex(ValueError,'Conflicting CSV'):sample_zip(src,root/'out',{'maxImages':20},{},lambda *a,**k:None)
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);src=self.fixture(root);link=zipfile.ZipInfo('unselected-link');link.external_attr=0o120777<<16
+            with zipfile.ZipFile(src,'a') as z:z.writestr(link,'/etc/passwd')
+            with self.assertRaisesRegex(ValueError,'symlinks'):sample_zip(src,root/'out',{'maxImages':20},{},lambda *a,**k:None)
+    def test_selected_byte_cap_is_enforced(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);src=self.fixture(root)
+            with self.assertRaisesRegex(ValueError,'extraction limit'):sample_zip(src,root/'out',{'maxImages':80,'maxExtractedBytes':1024},{},lambda *a,**k:None)
+    def test_ambiguous_manifest_and_unselected_zip_bomb_are_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);src=self.fixture(root)
+            with zipfile.ZipFile(src,'a') as z:z.writestr('labels.csv','filename,label\n0.png,class0')
+            with self.assertRaisesRegex(ValueError,'ambiguous'):sample_zip(src,root/'out',{'maxImages':20},{},lambda *a,**k:None)
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);src=self.fixture(root)
+            with zipfile.ZipFile(src,'a',compression=zipfile.ZIP_DEFLATED) as z:z.writestr('unused.bin',b'x'*(2*1024**2))
+            with self.assertRaisesRegex(ValueError,'compression ratio'):sample_zip(src,root/'out',{'maxImages':20},{},lambda *a,**k:None)
+    def test_parquet_samples_before_materializing_all_images(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);raw=root/'raw';raw.mkdir();src=root/'train.parquet';p={}
+            pq.write_table(pa.Table.from_pylist([{'image':{'bytes':png(i)},'category':str(i//40)} for i in range(80)]),src,row_group_size=8)
+            rows,_=parquet_rows([src],raw,{}, {'maxImages':20,'maxFiles':20,'maxExtractedBytes':4096},p)
+            self.assertEqual(len(rows),20);self.assertEqual(p['parquetSampling']['sourceRows'],80)
+            self.assertLess(sum(Path(r['path']).stat().st_size for r in rows),4096)

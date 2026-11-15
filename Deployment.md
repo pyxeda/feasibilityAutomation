@@ -35,7 +35,7 @@ In Postman, enter the pair under **Headers** on a request to `https://feasibilit
 
 Pause affected daily rules, inspect Activity/run logs, and retry failed work explicitly. Busy queued work requires no retry. Roll back the Worker with `npx wrangler rollback <version-id>` only after checking schema compatibility; never reverse populated migrations blindly. R2 snapshots/history remain intact. Rotate the API credential before expiry; update its exact allowlisted client ID and verify API-only scope.
 
-Pool/reporting release: apply additive migrations 0014/0015 before deploying the Worker. Keep the original singleton DO name as the first pool slot to preserve active work. No trainer image change is needed. The pool has three analysis and two download CPU slots; dedicated URL imports allocate additional per-run trainers. Verify distinct run claims, daily/monthly summaries and one bounded dedicated import after rollout.
+Pool/reporting release: apply additive migrations 0014/0015 before deploying the Worker. Keep the original singleton DO name as the first pool slot to preserve active work. No trainer image change is needed. The pool has six analysis and two download CPU slots; dedicated URL imports allocate additional per-run trainers. Verify distinct run claims, daily/monthly summaries and one bounded dedicated import after rollout.
 
 Work on `main` and push after `npm run validate:release` passes, as authorized by Amit. The release gate includes all JavaScript/catalog checks, populated migrations, build and Python tests. It uses `training/.venv` when present; set `FEASIBILITY_PYTHON` for another environment. Active-job preservation and bounded live checks remain required for runtime changes.
 
@@ -43,10 +43,12 @@ Project ideas: apply additive migration 0016 before deploying the Worker. Minute
 
 Failed-import recovery requires the separately tested `images.recovery` digest before exposing retries. Keep `images.base` unchanged during rollout. Verify one dedicated retry and automatic analysis, local-runner limits and stale-attempt conflicts; archive smoke datasets afterwards. If direct deploy returns Cloudflare 10013, version upload can stage a release, but production promotion must also succeed before declaring it live.
 
-Throughput rollout: no migration or image replacement. Keep all existing trainer names/digests; new download slots are allocated only when needed. Verify existing running IDs survive and queued fetches start independently, then confirm durable snapshot → analysis handoff. Maximum pooled compute increases from three to five concurrent containers.
+Throughput rollout: no migration or image replacement. Keep all existing trainer names/digests; new download slots are allocated only when needed. Verify existing running IDs survive and queued fetches start independently, then confirm durable snapshot → analysis handoff. Maximum pooled compute is eight concurrent containers: six analyses and two downloads.
 
 Expert UI/discussion release: apply additive migration 0017 before deploying the AI binding. No trainer image change. Verify staff-authenticated AI question → persisted answer → reload, invalid/unauthenticated requests, comparison/assignment, and both downloads. Workers AI inference uses the account allowance/billing; dataset/trainer jobs remain separate.
 
 Cost-control rollout: no database migration. Publish/test the `economy` image and add it alongside unchanged base/recovery digests. New configurations use adaptive sampling; existing configurations and snapshots are not rewritten. Verify a small live fetch selects `standard-2`, persists its snapshot, and automatically starts analysis on `standard-4`; check pre-existing run IDs/claims survive. Benchmark identical downloads at 1 CPU/6 GiB and 4 CPU/12 GiB before choosing the smaller instance. Archive release fixtures.
 
 STS categories: apply additive migration 0018, deploy the validated build, then verify both interests through Sources and Find datasets before replenishing inventory. Trainer images and active jobs are unchanged.
+
+Six-slot/screening rollout: append pool-4/5/6; retain singleton/pool-2/3 and both download slots. Add the tested screening image alongside base/recovery/economy digests; never replace active images. No migration. Verify old run claims survive, six analyses are admitted, and a bounded new-protocol fetch → snapshot → analysis exports artifacts and a matching local runner.

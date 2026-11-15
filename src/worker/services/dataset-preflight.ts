@@ -18,7 +18,7 @@ export function inspectMetadata(provider:string,metadata:any,source:Partial<Proj
  for(const config of selected){
   if(!Array.isArray(config.features))continue;
   const image=config.features.find((f:any)=>f.name===source.imageColumn||(!source.imageColumn&&f.dtype==='image'));
-  const label=config.features.find((f:any)=>source.labelColumn?f.name===source.labelColumn:typeof f.dtype==='object'&&f.dtype?.class_label);
+  const label=config.features.find((f:any)=>source.labelColumn?f.name===source.labelColumn:(typeof f.dtype==='object'&&f.dtype?.class_label)||(['label','category','class'].includes(f.name)&&['string','int64','int32'].includes(f.dtype)));
   if(!image||!label)return {...out,reason:'Metadata has no supported image and single classification label columns'};
   const names=label.dtype?.class_label?.names;
   if(names&&Object.keys(names).length<2)return {...out,reason:'Classification requires at least two labels'};
@@ -26,6 +26,9 @@ export function inspectMetadata(provider:string,metadata:any,source:Partial<Proj
  const taskList=card.task_categories??metadata.tags?.filter((t:unknown)=>typeof t==='string'&&t.startsWith('task_categories:')).map((t:string)=>t.slice(16))??[];
  const tasks=typeof taskList==='string'?[taskList]:Array.isArray(taskList)?taskList:[];
  if(tasks.length&&!tasks.includes('image-classification'))return {...out,reason:'Provider task metadata does not support image classification'};
+ const title=String(metadata.title??card.pretty_name??source.repository??'').replace(/[_-]/g,' ');
+ if(!tasks.includes('image-classification')&&!/classification/i.test(title)&&/\b(yolo[v\d]*|segmentation|object detection|captioning|text.to.image|image.to.text)\b/i.test(title))return {...out,reason:'Source describes a non-classification task; supply a labeled classification subset'};
+ if(provider==='kaggle'&&Array.isArray(metadata.resources)&&metadata.resources.length&&metadata.resources.every((f:any)=>typeof f.name==='string')&&!metadata.resources.some((f:any)=>/\.(png|jpe?g|tiff?|webp|bmp|gif|ppm|pgm|zip|parquet)$/i.test(f.name)))return {...out,reason:'Provider file listing has no supported images, ZIP or Parquet'};
  if(provider==='kaggle'&&Number.isSafeInteger(metadata.totalBytes)&&metadata.totalBytes>=0)out.bytes=metadata.totalBytes;
  if(provider==='huggingface'){
   const siblings=metadata.siblings;

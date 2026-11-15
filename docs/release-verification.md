@@ -130,3 +130,10 @@ The grouping is editorial, not an AIClub ranking. It uses [AIClub's interdiscipl
 - `validate:release`: 144 Worker/client tests, 51 catalog tests, 39 Python tests; typecheck, populated migration checks and production build passed.
 - Commit `eacf1d3`, Worker `e9dc960a-2949-4c77-a37e-66377087532b`; authenticated Find datasets shows all twelve categories. Trainer image/config unchanged.
 - User-authorized replenishment began after rollout: ten separate batches, each targeting its category's deficit to two Good datasets (15 initial downloads total). Downloads are not Good results; failed/Poor analyses need replacements. First live satellite snapshot automatically queued analysis. Additional public HF sources were checked for supported classification metadata before targeted imports.
+
+
+## Extraction, feature screening and six analysis slots · 2026-11-15
+
+- `validate:release`: 148 Worker/client, 51 catalog and 53 Python tests (252 total); TypeScript, populated migration validation and production build passed. Exact release image passed all 53 Python tests with networking disabled.
+- Regressions cover six simultaneous admissions and refill without replacing original claims, duplicate dispatch, source metadata/task rejection, CSV conflicts/ambiguous paths, selected-only ZIP/Parquet extraction, unsafe unselected archive paths/symlinks/compression ratios, deterministic sampling, holdout isolation, complete-trial fallback, inspection/deadline accounting and local-runner compatibility.
+- Real Beans source import under local amd64 emulation retained 300 balanced images. The intentionally bounded five-minute analysis stopped before complete CV and produced no successful result; emulation performance is not a Cloudflare timing benchmark. Native live verification is recorded below.

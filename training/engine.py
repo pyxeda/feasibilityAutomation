@@ -127,6 +127,12 @@ def validate_config(config):
     if mode not in ('adaptive','full'):raise ValueError('Invalid sampling mode')
     if isinstance(cap,bool) or not isinstance(cap,int) or not 1000<=cap<=100000:raise ValueError('maxAnalysisImages must be 1000–100000')
     if 'samplingMode' in config or 'maxAnalysisImages' in config:result.update(samplingMode=mode,maxAnalysisImages=cap)
+    protocol=config.get('trainingProtocol','resnet152-v1')
+    if protocol not in ('resnet152-v1','feature-screen-v1'):raise ValueError('Invalid training protocol')
+    seconds=config.get('maxRunSeconds',14400)
+    if isinstance(seconds,bool) or not isinstance(seconds,int) or not 60<=seconds<=14400:raise ValueError('maxRunSeconds must be 60–14400')
+    if 'trainingProtocol' in config:result['trainingProtocol']=protocol
+    result['maxRunSeconds']=seconds
     return result
 
 
@@ -148,7 +154,8 @@ def should_expand(trials, threshold):
 
 
 
-def run_experiment(root: Path, output: Path, config: dict, event=None, model_factory=None, data_limits=None, quality_threshold=.8):
+def run_experiment(root: Path, output: Path, config: dict, event=None, model_factory=None, data_limits=None, quality_threshold=.8, budget_seconds=None):
+    analysis_started=time.monotonic()
     import numpy as np
     import torch
     from torch.utils.data import Dataset,DataLoader
@@ -187,6 +194,11 @@ def run_experiment(root: Path, output: Path, config: dict, event=None, model_fac
 
     emit('dataset_inspected',**inspection); emit('downsampled',message='Dataset balanced by downsampling to smallest category',**balance)
     categories=sorted({r['category'] for r in rows}); lookup={c:i for i,c in enumerate(categories)}
+    if config.get('trainingProtocol')=='feature-screen-v1':
+        from feature_screen import run_screen
+        remaining=(budget_seconds if budget_seconds is not None else config['maxRunSeconds'])-(time.monotonic()-analysis_started)
+        if remaining<15:raise TimeoutError('Dataset inspection exhausted the analysis budget')
+        return run_screen(output,config,inspection,train,expanded_train,holdout,balance,sampling,categories,emit,quality_threshold,seconds=remaining)
     # Same fixed ImageNet normalization throughout; no fitted preprocessing on holdout.
     transform=transforms.Compose([transforms.Resize(256),transforms.CenterCrop(224),transforms.ToTensor(),transforms.Normalize([.485,.456,.406],[.229,.224,.225])])
     class Images(Dataset):

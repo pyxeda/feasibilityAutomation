@@ -104,3 +104,13 @@ it('fails unsupported new imports without starting any container or downloading 
  vi.stubGlobal('fetch',vi.fn(async()=>Response.json({tags:['task_categories:text-classification']})));
  try{const f=setup();f.container.running=false;expect((await f.trainer.fetch(req('text-fetch'))).status).toBe(500);expect(f.container.start).not.toHaveBeenCalled();expect(f.fetch).not.toHaveBeenCalled();expect(logEvent).toHaveBeenCalledWith(expect.anything(),'text-fetch',1,expect.objectContaining({event:'startup_failed'}));expect(updateRun).toHaveBeenCalledWith(expect.anything(),'text-fetch','failed',expect.stringContaining('Preflight'));}finally{vi.unstubAllGlobals();}
 });
+
+it.each(['feature-screen-v1','resnet152-v1'])('selects the updated image for new %s work and passes the original wall-clock deadline',async(trainingProtocol)=>{
+ vi.mocked(findRun).mockResolvedValue({status:'queued',job_kind:'analysis',config:JSON.stringify({trainingProtocol,samplingMode:'adaptive',maxRunSeconds:60})} as any);
+ const f=setup();f.container.running=false;(f.container.images as any).screening='screen-image';
+ f.fetch.mockImplementation(async()=>new Response('{}'));
+ expect((await f.trainer.fetch(req('screen-run'))).status).toBe(200);
+ expect(f.container.start).toHaveBeenCalledWith({image:'screen-image',instance:'standard-4',enableInternet:false});
+ const call=(f.fetch.mock.calls as any[]).find(([url])=>url.endsWith('/run'));const payload=JSON.parse(call[1].body);
+ expect(payload.analysisDeadline).toBe(f.data.get('active').deadline/1000);expect(payload.maxRunSeconds).toBe(60);
+});

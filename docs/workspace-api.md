@@ -67,7 +67,7 @@ Successful downloads count separately from analysis outcomes. Batch work uses sn
 
 Every minute a small scheduled handler reconciles pending work and evaluates due rules. Each rule executes at most once per local calendar date. Missed days are not replayed; a missing spring-forward clock minute executes at the next eligible tick, and fall-back repeats do not duplicate the date. Disabled rules do not run automatically. Run now consumes the same daily execution.
 
-Count outstanding non-archived, non-failed first analyses plus download reservations. Reserve automatic-analysis slots for new downloads before selecting existing unprocessed datasets oldest first. A failed analysis requires manual retry. Queue wake-up handling is serialized; dispatch fills up to three CPU container slots. Per-operation ceilings are 20 GiB network bytes / 1 GiB extracted or normalized snapshot / 10,000 images / four hours; these are runtime bounds, not an account billing cap.
+Count outstanding non-archived, non-failed first analyses plus download reservations. Reserve automatic-analysis slots for new downloads before selecting existing unprocessed datasets oldest first. A failed analysis requires manual retry. Queue wake-up handling is serialized; dispatch fills up to six analysis CPU container slots plus two download slots. Per-operation ceilings are 20 GiB network bytes / 1 GiB extracted or normalized snapshot / 10,000 images / four hours; these are runtime bounds, not an account billing cap.
 
 ## Machine authentication setup
 
@@ -100,7 +100,7 @@ Fetch defaults are 20 GiB cumulative network bytes, 10,000 images and 30 minutes
 
 `POST /api/dataset-imports` accepts `{url, name?, subjectArea?, controls?}` and an optional `Idempotency-Key`; returns `202` with `runId`, `datasetId`, `statusUrl`, and `executionMode: dedicated`. Public HTTPS ZIP URLs and Kaggle/Hugging Face repository URLs are supported. Network/redirect/archive validation is unchanged. Existing source identity is reused, archives require restore, and active datasets return a conflict.
 
-Each URL import uses its own Durable Object/container, outside the three shared slots. Automatic analysis inherits dedicated execution. Idle containers are destroyed, and the usual per-job limits apply. Dedicated imports consume additional compute and remain subject to Cloudflare capacity. Retries through the ordinary dataset action use the shared pool.
+Each URL import uses its own Durable Object/container, outside the six shared analysis slots. Automatic analysis inherits dedicated execution. Idle containers are destroyed, and the usual per-job limits apply. Dedicated imports consume additional compute and remain subject to Cloudflare capacity. Retries through the ordinary dataset action use the shared pool.
 
 ## Usable inventory rules and student assignment
 

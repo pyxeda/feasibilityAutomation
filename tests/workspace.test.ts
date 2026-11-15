@@ -79,8 +79,8 @@ describe('daily replenishment',()=>{
 });
 
 describe('trainer pool and operation summaries',()=>{
- it('admits at most three jobs across concurrent dispatches and refills an idle slot',async()=>{
-  const f=fixture();for(let i=0;i<4;i++){await f.project('pool'+i);await f.service.queue('pool'+i,'analysis','alice@example.com','job'+i);}
+ it('admits at most six jobs across concurrent dispatches and refills an idle slot',async()=>{
+  const f=fixture();for(let i=0;i<7;i++){await f.project('pool'+i);await f.service.queue('pool'+i,'analysis','alice@example.com','job'+i);}
   const active=new Map<string,string>(),starts=new Map<string,number>();let peak=0;
   f.env.TRAINER={idFromName:(name:string)=>name,get:(slot:string)=>({fetch:async(url:string,init?:RequestInit)=>{
    if(url.endsWith('/status'))return Response.json({busy:active.has(slot)});
@@ -88,9 +88,9 @@ describe('trainer pool and operation summaries',()=>{
    const claimed=await f.service.repo.run("UPDATE feasibility_runs SET trainer_slot=?,trainer_claimed_at=? WHERE id=? AND trainer_slot IS NULL AND status='queued'",slot,new Date().toISOString(),runId);
    if(!claimed.meta.changes)return new Response(null,{status:409});active.set(slot,runId);peak=Math.max(peak,active.size);starts.set(runId,(starts.get(runId)??0)+1);await updateRun(f.env,runId,'running');return new Response(null,{status:200});
   }})} as any;
-  await Promise.all([f.service.dispatch(),f.service.dispatch()]);expect(active.size).toBe(3);expect(peak).toBe(3);expect([...starts.values()]).toEqual([1,1,1]);
+  await Promise.all([f.service.dispatch(),f.service.dispatch()]);expect(active.size).toBe(6);expect(peak).toBe(6);expect([...starts.values()]).toEqual([1,1,1,1,1,1]);
   const slot='pool-2',finished=active.get(slot)!;await updateRun(f.env,finished,'completed');active.delete(slot);await f.service.dispatch();
-  expect(active.size).toBe(3);expect(starts.size).toBe(4);expect([...starts.values()].every(n=>n===1)).toBe(true);
+  expect(active.size).toBe(6);expect(starts.size).toBe(7);expect([...starts.values()].every(n=>n===1)).toBe(true);
  });
  it('preserves legacy singleton occupancy and recovers abandoned startup claims',async()=>{
   const f=fixture();await f.project('stale');await f.service.queue('stale','analysis','alice@example.com','stale-job');
@@ -126,7 +126,7 @@ describe('dedicated URL imports',()=>{
   expect((await f.service.repo.dataset(result.datasetId))!.source_provider).toBe('huggingface');
   expect((await f.request('/dataset-imports','POST',{url:'https://huggingface.co/datasets/owner/images'})).status).toBe(409);
  });
- it('routes dedicated jobs outside an occupied three-slot pool',async()=>{
+ it('routes dedicated jobs outside an occupied six-slot pool',async()=>{
   const f=fixture(),result=await (await f.request('/dataset-imports','POST',{url:'https://public.example/images.zip'})).json() as any;const called:string[]=[];
   f.env.TRAINER={idFromName:(name:string)=>name,get:(name:string)=>({fetch:async(url:string)=>{if(url.endsWith('/status'))return Response.json({busy:true});called.push(name);return new Response(null,{status:200});}})} as any;
   await f.service.dispatch();expect(called).toEqual(['ondemand-'+result.runId]);
@@ -248,8 +248,8 @@ describe('dedicated failed import recovery',()=>{
 });
 
 describe('throughput review regressions',()=>{
- it('keeps two downloads moving alongside three analyses under concurrent dispatch and service restart',async()=>{
-  const f=fixture();for(const kind of ['analysis','fetch'] as const)for(let i=0;i<4;i++){await f.project(kind+i);await f.service.queue(kind+i,kind,'alice@example.com',kind+'-job'+i);}
+ it('keeps two downloads moving alongside six analyses under concurrent dispatch and service restart',async()=>{
+  const f=fixture();for(const kind of ['analysis','fetch'] as const)for(let i=0;i<(kind==='analysis'?7:4);i++){await f.project(kind+i);await f.service.queue(kind+i,kind,'alice@example.com',kind+'-job'+i);}
   const active=new Map<string,string>(),starts=new Map<string,number>();
   f.env.TRAINER={idFromName:(name:string)=>name,get:(slot:string)=>({fetch:async(url:string,init?:RequestInit)=>{
    if(url.endsWith('/status'))return Response.json({busy:active.has(slot)});
@@ -257,12 +257,15 @@ describe('throughput review regressions',()=>{
    if(!await claimRun(f.env,runId,slot))return new Response(null,{status:409});
    active.set(slot,runId);starts.set(runId,(starts.get(runId)??0)+1);await updateRun(f.env,runId,'running');return new Response(null,{status:200});
   }})} as any;
+  for(const [i,slot] of ['singleton','pool-2','pool-3'].entries()){
+   const id='analysis-job'+i;await claimRun(f.env,id,slot);await updateRun(f.env,id,'running');active.set(slot,id);starts.set(id,1);
+  }
   await Promise.all([f.service.dispatch(),new WorkspaceService(f.env).dispatch()]);
-  expect([...active.keys()].sort()).toEqual(['download-1','download-2','pool-2','pool-3','singleton']);
+  expect([...active.keys()].sort()).toEqual(['download-1','download-2','pool-2','pool-3','pool-4','pool-5','pool-6','singleton']);
   for(const [slot,id] of active)expect(id.startsWith(slot.startsWith('download')?'fetch-':'analysis-')).toBe(true);
-  expect([...starts.values()]).toEqual([1,1,1,1,1]);
+  expect([...starts.values()]).toEqual([1,1,1,1,1,1,1,1]);
   const finished=active.get('download-1')!;await updateRun(f.env,finished,'failed','Invalid labels');active.delete('download-1');
-  await new WorkspaceService(f.env).dispatch();expect(active.size).toBe(5);expect(active.get('download-1')).not.toBe(finished);
+  await new WorkspaceService(f.env).dispatch();expect(active.size).toBe(8);expect(active.get('download-1')).not.toBe(finished);
   expect(f.sqlite.prepare("SELECT SUM(dispatch_attempts) n FROM feasibility_runs WHERE status='queued'").get()!.n).toBe(0);
  });
  it('leaves a pre-rollout fetch on the legacy singleton while new download capacity starts',async()=>{
@@ -318,12 +321,12 @@ describe('throughput review regressions',()=>{
   await f.project('good');await f.service.repo.run("UPDATE dataset_projects SET feasibility='good',stage='completed' WHERE id='good'");
   await f.project('archived-good');await f.service.repo.run("UPDATE dataset_projects SET feasibility='good',stage='completed',archived_at='2026-01-01' WHERE id='archived-good'");
   const result=await (await f.request('/pipeline')).json() as any;
-  expect(result.inventory).toMatchObject({good:1,usable:1});expect(result.capacity).toEqual({analysis:3,fetch:2});expect(result.jobs).toHaveLength(25);
-  expect(result.counts.reduce((n:number,r:any)=>n+r.count,0)).toBe(28);expect(result.jobs[0]).toMatchObject({id:'progress-run0',completedFolds:3,totalFolds:10,latestEvent:{timestamp:103},archived_at:expect.any(String)});
+  expect(result.inventory).toMatchObject({good:1,usable:1});expect(result.capacity).toEqual({analysis:6,fetch:2});expect(result.jobs).toHaveLength(25);
+  expect(result.counts.reduce((n:number,r:any)=>n+r.count,0)).toBe(28);expect(result.jobs[0]).toMatchObject({id:'progress-run0',completedFolds:3,totalFolds:15,latestEvent:{timestamp:103},archived_at:expect.any(String)});
  });
 });
 it('reports validation folds for unique learning rates, matching Python normalization',async()=>{
- const f=fixture();await f.project('duplicates');await f.service.queue('duplicates','analysis','alice@example.com','duplicates-run',{analysisConfig:{epochs:1,learningRates:[.001,.001],seed:42,maxRunSeconds:60,samplingMode:'adaptive',maxAnalysisImages:2000}});
+ const f=fixture();await f.project('duplicates');await f.service.queue('duplicates','analysis','alice@example.com','duplicates-run',{analysisConfig:{trainingProtocol:'resnet152-v1',epochs:1,learningRates:[.001,.001],seed:42,maxRunSeconds:60,samplingMode:'adaptive',maxAnalysisImages:2000}});
  const data=await f.service.repo.pipeline();expect(data.jobs[0].totalFolds).toBe(5);
  expect((await f.request('/datasets/duplicates/analyze','POST',{analysisConfig:{epochs:21}})).status).toBe(400);
 });
@@ -405,14 +408,14 @@ it('skips irrelevant metadata without reserving sources or consuming download at
 });
 it('preserves explicit full sampling, defaults new work to adaptive, and retains threshold in local kits',async()=>{
  const f=fixture();const p=await f.project('adaptive');await f.service.queue(p.id,'analysis','alice@example.com','adaptive-run');
- const r=await f.service.repo.first('SELECT config FROM feasibility_runs WHERE id=?','adaptive-run');expect(JSON.parse(r!.config)).toMatchObject({samplingMode:'adaptive',maxAnalysisImages:2000});
- const kit=unzipSync(localKit(p,undefined,'test',r!.config,.91));expect(JSON.parse(strFromU8(kit['dataset.json'])).qualityThreshold).toBe(.91);
- const q=await f.project('full');await f.service.queue(q.id,'analysis','alice@example.com','full-run',{analysisConfig:{epochs:1,learningRates:[.001],seed:42,maxRunSeconds:60,samplingMode:'full',maxAnalysisImages:2000}});
+ const r=await f.service.repo.first('SELECT config FROM feasibility_runs WHERE id=?','adaptive-run');expect(JSON.parse(r!.config)).toMatchObject({trainingProtocol:'feature-screen-v1',samplingMode:'adaptive',maxAnalysisImages:2000});
+ const kit=unzipSync(localKit(p,undefined,'test',r!.config,.91));expect(JSON.parse(strFromU8(kit['dataset.json'])).qualityThreshold).toBe(.91);expect(strFromU8(kit['feature_screen.py'])).toContain('run_screen');expect(JSON.parse(strFromU8(kit['config.json'])).trainingProtocol).toBe('feature-screen-v1');
+ const q=await f.project('full');await f.service.queue(q.id,'analysis','alice@example.com','full-run',{analysisConfig:{trainingProtocol:'resnet152-v1',epochs:1,learningRates:[.001],seed:42,maxRunSeconds:60,samplingMode:'full',maxAnalysisImages:2000}});
  expect(JSON.parse((await f.service.repo.first('SELECT config FROM feasibility_runs WHERE id=?','full-run'))!.config).samplingMode).toBe('full');
 });
 it('counts both adaptive validation stages in progress without inflating legacy totals',async()=>{
  const f=fixture();await f.project('expanded');await f.service.queue('expanded','analysis','alice@example.com','expanded-run');
  await f.service.repo.run("UPDATE feasibility_runs SET status='running' WHERE id='expanded-run'");
  await f.service.repo.run("INSERT INTO feasibility_events(run_id,sequence,payload) VALUES('expanded-run',1,?)",JSON.stringify({event:'sampling_decision',expand:true}));
- expect((await f.service.repo.pipeline()).jobs.find((r:any)=>r.id==='expanded-run')!.totalFolds).toBe(20);
+ expect((await f.service.repo.pipeline()).jobs.find((r:any)=>r.id==='expanded-run')!.totalFolds).toBe(30);
 });

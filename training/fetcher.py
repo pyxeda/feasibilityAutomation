@@ -5,6 +5,7 @@ from collections import Counter
 from preflight import check_metadata, check_file_sizes
 import resource, sys
 from public_zip import public_url, download_zip
+from archive_sample import sample_zip, folder_labels
 from pathlib import Path
 from PIL import Image, ImageOps
 from engine import IMAGE_EXTENSIONS, MAX_EXTRACTED_BYTES, safe_extract, inspect_dataset, SPLIT
@@ -134,40 +135,65 @@ def folder_rows(root,limits=None):
     return rows,info['existingSplits']
 
 
-def parquet_rows(files,root,source,limits=None):
+def parquet_rows(files,root,source,limits=None,provenance=None):
+    """Scan bounded label columns, then materialize only a seeded class-balanced sample."""
     limits=limits or {}
     import pyarrow.parquet as pq
-    rows=[];splits=set();written=0
+    metadata=[];groups={};splits=set();total_rows=0
     for file in files:
-        pf=pq.ParquetFile(file)
-        uncompressed=sum(pf.metadata.row_group(i).total_byte_size for i in range(pf.metadata.num_row_groups))
-        if uncompressed>limits.get('maxExtractedBytes',HARD_BYTES) or pf.metadata.num_rows>limits.get('maxFiles',100000):raise ValueError('Parquet expansion or row count exceeds safety budget')
-        meta=pf.schema_arrow.metadata or {};features={}
+        pf=pq.ParquetFile(file);total_rows+=pf.metadata.num_rows
+        if total_rows>500000:raise ValueError('Parquet label scan exceeds 500000-row safety budget; choose a subset')
+        if any(pf.metadata.row_group(i).total_byte_size>limits.get('maxExtractedBytes',HARD_BYTES) for i in range(pf.metadata.num_row_groups)):
+            raise ValueError('Parquet row-group expansion exceeds safety budget')
+        features={};meta=pf.schema_arrow.metadata or {}
         if b'huggingface' in meta:
             try:features=json.loads(meta[b'huggingface']).get('info',{}).get('features',{})
             except (json.JSONDecodeError,UnicodeError):pass
         image_col=source.get('imageColumn') or next((k for k,v in features.items() if v.get('_type')=='Image'),None) or 'image'
-        label_col=source.get('labelColumn') or next((k for k,v in features.items() if v.get('_type')=='ClassLabel'),None) or 'label'
+        label_col=source.get('labelColumn') or next((k for k,v in features.items() if v.get('_type')=='ClassLabel'),None) or next((k for k in ('label','category','class') if k in pf.schema_arrow.names),'label')
         if image_col not in pf.schema_arrow.names or label_col not in pf.schema_arrow.names:raise ValueError('Parquet needs explicit image and classification label columns')
         names=features.get(label_col,{}).get('names',[])
+        def label_value(value):
+            if isinstance(value,bool) or not isinstance(value,(int,str)):raise ValueError('Only single-label classification datasets are supported')
+            if isinstance(value,int) and names:
+                if not 0<=value<len(names):raise ValueError('ClassLabel index out of range')
+                value=names[value]
+            value=str(value)
+            if not value or len(value)>200:raise ValueError('Invalid category label')
+            return value
+        file_index=len(metadata);offset=0
+        for batch in pf.iter_batches(batch_size=1024,columns=[label_col]):
+            for record in batch.to_pylist():
+                label=label_value(record[label_col]);groups.setdefault(label,[]).append((file_index,offset));offset+=1
+                if len(groups)>1000:raise ValueError('V1 supports at most 1000 categories')
+        metadata.append((pf,image_col,label_col))
         match=re.search(r'(train|test|validation|val)(?:[-_/]|$)',file.name,re.I)
         if match:splits.add(match.group(1))
-        for batch in pf.iter_batches(batch_size=8,columns=[image_col,label_col]):
-            for record in batch.to_pylist():
-                value=record[image_col];label=record[label_col]
-                content=value.get('bytes') if isinstance(value,dict) else value
-                if not isinstance(content,bytes):raise ValueError('Parquet contains external image paths/URLs, unsupported by public safe ingestion')
-                if isinstance(label,bool) or not isinstance(label,(int,str)):raise ValueError('Only single-label classification datasets are supported')
-                if isinstance(label,int) and names:
-                    if not 0<=label<len(names):raise ValueError('ClassLabel index out of range')
-                    label=names[label]
-                label=str(label)
-                if not label or len(label)>200:raise ValueError('Invalid category label')
-                written+=len(content)
-                if len(content)>100*1024**2 or written>limits.get('maxExtractedBytes',HARD_BYTES):raise ValueError('Parquet extracted image bytes exceed configured snapshot byte budget')
-                target=root/f'{len(rows):08d}.image';target.write_bytes(content)
-                rows.append({'path':str(target),'category':label})
-                if len(rows)>limits.get('maxFiles',100000):raise ValueError('Parquet row count exceeds configured file limit')
+    if not groups:raise ValueError('No labeled Parquet images found')
+    quota=min(limits.get('maxImages',2000)//len(groups),min(map(len,groups.values())))
+    if quota<1:raise ValueError('Image limit cannot retain every category')
+    selected={};rng=random.Random(42)
+    for label in sorted(groups):
+        entries=groups[label];rng.shuffle(entries)
+        for key in entries[:quota]:selected[key]=label
+    rows=[];written=0
+    for file_index,(pf,image_col,label_col) in enumerate(metadata):
+        offset=0
+        for group in range(pf.metadata.num_row_groups):
+            group_rows=pf.metadata.row_group(group).num_rows
+            if not any((file_index,i) in selected for i in range(offset,offset+group_rows)):
+                offset+=group_rows;continue
+            for batch in pf.iter_batches(batch_size=8,columns=[image_col],row_groups=[group]):
+                for record in batch.to_pylist():
+                    label=selected.get((file_index,offset));offset+=1
+                    if label is None:continue
+                    value=record[image_col];content=value.get('bytes') if isinstance(value,dict) else value
+                    if not isinstance(content,bytes):raise ValueError('Parquet contains external image paths/URLs, unsupported by public safe ingestion')
+                    written+=len(content)
+                    if len(content)>100*1024**2 or written>limits.get('maxExtractedBytes',HARD_BYTES):raise ValueError('Selected Parquet image bytes exceed extraction limit')
+                    if len(content)>max(0,shutil.disk_usage(root).free-512*1024**2):raise ValueError('Insufficient container disk for selected Parquet images')
+                    target=root/f'{len(rows):08d}.image';target.write_bytes(content);rows.append({'path':str(target),'category':label})
+    if provenance is not None:provenance['parquetSampling']={'method':'seeded per-class sampling before image materialization','seed':42,'sourceRows':total_rows,'sourceCategoryCounts':{c:len(v) for c,v in groups.items()},'selectedImages':len(rows),'extractedBytes':written,'validationScope':'Selected image sample; label scan covers all bounded source rows'}
     return rows,sorted(splits)
 
 
@@ -185,13 +211,11 @@ def fetch_dataset(payload,work,emit):
         version=metadata.get('currentVersionNumber')
         suffix=f'?datasetVersionNumber={version}' if isinstance(version,int) and version>0 else ''
         fetch.download(f'https://www.kaggle.com/api/v1/datasets/download/{repo}{suffix}',downloads/'dataset.zip')
-        safe_extract(downloads/'dataset.zip',raw,limits)
-        rows,splits=folder_rows(raw,limits)
+        rows,splits=sample_zip(downloads/'dataset.zip',raw,limits,provenance,emit)
     elif provider=='zip':
         provenance['sourceUrl']=repo
         provenance['resolvedUrl']=download_zip(repo,downloads/'dataset.zip',fetch)
-        safe_extract(downloads/'dataset.zip',raw,limits)
-        rows,splits=folder_rows(raw,limits)
+        rows,splits=sample_zip(downloads/'dataset.zip',raw,limits,provenance,emit)
     else:
         revision=source.get('revision','main');encoded=urllib.parse.quote(revision,safe='')
         metadata=fetch.json(f'https://huggingface.co/api/datasets/{repo}/revision/{encoded}?blobs=true',downloads/'metadata.json')
@@ -209,6 +233,18 @@ def fetch_dataset(payload,work,emit):
         images=sorted(n for n in names if Path(n).suffix.lower() in IMAGE_EXTENSIONS)
         archives=sorted(n for n in names if n.lower().endswith('.zip'))
         chosen=parquet or images or archives
+        if images and not parquet:
+            inferred=folder_labels(images);groups={}
+            if len(inferred)!=len(images):raise ValueError('Repository images need class folders or a labeled Parquet/ZIP source')
+            for name,label in inferred.items():groups.setdefault(label,[]).append(name)
+            if len(groups)<2:raise ValueError('At least two image categories are required')
+            quota=min(limits['maxImages']//len(groups),min(map(len,groups.values())))
+            if quota<10:raise ValueError('Each category needs ten images within the sample cap')
+            chosen=[];rng=random.Random(42)
+            for label in sorted(groups):
+                names_for_label=sorted(groups[label]);rng.shuffle(names_for_label);chosen.extend(names_for_label[:quota])
+            provenance['repositorySampling']={'seed':42,'method':'per-class sampling before download','sourceImageCount':len(images),'selectedImages':len(chosen),'validationScope':'Selected image sample'}
+
         if not parquet and not images and len(archives)>1:raise ValueError('Multiple ZIP archives require an unambiguous subset; select a repository folder containing one archive')
         converted=None
         if not chosen:
@@ -240,16 +276,18 @@ def fetch_dataset(payload,work,emit):
             target.parent.mkdir(parents=True,exist_ok=True)
             fetch.download(url,target)
             downloaded.append(target);emit('file_downloaded',index=index+1,totalFiles=len(chosen),bytesDownloaded=fetch.total)
-        if parquet:rows,splits=parquet_rows(downloaded,raw,source,limits)
+        if parquet:rows,splits=parquet_rows(downloaded,raw,source,limits,provenance)
         else:
             if not images:
                 if len(downloaded)>1:raise ValueError('Multiple ZIP archives require an unambiguous subset; select a repository folder containing one archive')
-                safe_extract(downloaded[0],raw,limits)
-            rows,splits=folder_rows(raw,limits)
+                rows,splits=sample_zip(downloaded[0],raw,limits,provenance,emit)
+            else:rows,splits=folder_rows(raw,limits)
     provenance['limits']=dict(limits)
     provenance['originalSplits']=splits
     if splits:emit('warning',message='Existing source splits/folds were merged for ingestion; training will ignore them',splits=splits)
     result=normalize_rows(rows,output,limits,provenance,emit)
+    if any(provenance.get(k) for k in ('archiveSampling','parquetSampling','repositorySampling')):
+        result['warnings'].append('Only selected image pixels are validated; source sampling and label provenance are recorded')
     result['downloadBytes']=fetch.total;result['elapsedSeconds']=time.monotonic()-fetch.started
     usage=resource.getrusage(resource.RUSAGE_SELF)
     result['resourceUsage']={'cpuSeconds':usage.ru_utime+usage.ru_stime,'peakMemoryBytes':usage.ru_maxrss*(1 if sys.platform=='darwin' else 1024)}

@@ -1,5 +1,5 @@
 """Internal Container service; reachable only through the authenticated Worker binding."""
-import json, os, re, shutil, subprocess, sys, tempfile, threading, urllib.parse
+import json, math, os, re, shutil, subprocess, sys, tempfile, threading, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from runner import send_json, log_failure
@@ -26,6 +26,8 @@ def validate_request(payload):
     payload['config']=validate_config(payload.get('config',{}))
     if isinstance(seconds,bool) or not isinstance(seconds,int) or not 60<=seconds<=14400: raise ValueError('maxRunSeconds must be 60–14400')
     payload['maxRunSeconds']=seconds
+    deadline=payload.get('analysisDeadline')
+    if deadline is not None and (isinstance(deadline,bool) or not isinstance(deadline,(float,int)) or not math.isfinite(deadline)):raise ValueError('Invalid analysis deadline')
     payload['dataLimits']=validate_data_limits(payload.get('dataLimits'))
     threshold=payload.get('qualityThreshold',.8)
     if isinstance(threshold,bool) or not isinstance(threshold,(int,float)) or not 0<=threshold<=1:raise ValueError('Invalid quality threshold')

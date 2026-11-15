@@ -1,0 +1,117 @@
+"""Bounded ZIP sampling with explicit CSV labels or class folders; never executes source code."""
+import csv, hashlib, io, random, shutil, stat, zipfile
+from collections import Counter, defaultdict
+from pathlib import Path, PurePosixPath
+from engine import IMAGE_EXTENSIONS, SPLIT, validate_data_limits
+
+MANIFEST_BYTES=8*1024**2
+PATH_FIELDS=('filename','file_name','filepath','file_path','path','image','image_path')
+LABEL_FIELDS=('label','class','category','class_id')
+
+
+def clean_path(value):
+    value=value.replace('\\','/')
+    parts=PurePosixPath(value).parts
+    if not parts or value.startswith('/') or '..' in parts or ':' in value or '\x00' in value:
+        raise ValueError('Unsafe archive path')
+    return str(PurePosixPath(value))
+
+
+def folder_labels(names):
+    paths=[list(PurePosixPath(n).parts) for n in names]
+    while paths and all(len(p)>2 for p in paths) and len({p[0] for p in paths})==1:
+        for p in paths:p.pop(0)
+    result={}
+    for name,parts in zip(names,paths):
+        labels=[p for p in parts[:-1] if not SPLIT.fullmatch(p) and p.lower() not in ('images','image','imgs','jpg','jpeg','png')]
+        if labels:result[name]=labels[0]
+    return result
+
+
+def csv_labels(archive, members, images):
+    labels={};manifests=[];known=set(images);basenames=defaultdict(list)
+    for name in images:basenames[PurePosixPath(name).name].append(name)
+    total=0
+    for name,info in members.items():
+        if not name.lower().endswith('.csv'):continue
+        # Large data CSVs aren't label manifests. Never decompress them speculatively.
+        if info.file_size>MANIFEST_BYTES:continue
+        total+=info.file_size
+        if total>MANIFEST_BYTES:raise ValueError('CSV label metadata exceeds 8 MiB budget')
+        try:
+            reader=csv.DictReader(io.StringIO(archive.read(info).decode('utf-8-sig')))
+            fields={f.strip().lower():f for f in reader.fieldnames or []}
+            path_col=next((fields[k] for k in PATH_FIELDS if k in fields),None)
+            label_col=next((fields[k] for k in LABEL_FIELDS if k in fields),None)
+            if not path_col or not label_col:continue
+            manifests.append(name)
+            for row in reader:
+                raw=row.get(path_col);label=row.get(label_col)
+                if not isinstance(raw,str) or not isinstance(label,str):raise ValueError('Incomplete CSV classification label')
+                path=clean_path(raw.strip());label=label.strip()
+                if not label or len(label)>200:raise ValueError('Invalid CSV classification label')
+                candidates={p for p in (path,str(PurePosixPath(name).parent/path)) if p in known}
+                if not candidates and '/' not in path:candidates=set(basenames.get(path,[]))
+                if len(candidates)!=1:raise ValueError('CSV image path is missing or ambiguous; use exact relative paths')
+                matched=candidates.pop()
+                if matched in labels and labels[matched]!=label:raise ValueError('Conflicting CSV labels for the same image')
+                labels[matched]=label
+        except UnicodeError:continue
+    return labels,manifests
+
+
+def sample_zip(source, target, limits, provenance, emit):
+    from PIL import Image, ImageOps
+    safety=validate_data_limits(limits);target.mkdir(parents=True,exist_ok=True)
+    with zipfile.ZipFile(source) as archive:
+        entries=archive.infolist()
+        if len(entries)>safety['maxFiles']:raise ValueError('Archive has too many files')
+        members={}
+        for info in entries:
+            name=clean_path(info.filename)
+            if stat.S_ISLNK(info.external_attr>>16):raise ValueError('Archive symlinks are not allowed')
+            if name in members:raise ValueError('Duplicate archive path')
+            if info.file_size>1024**2 and info.file_size>max(1,info.compress_size)*500:raise ValueError('Archive compression ratio exceeds limit')
+            members[name]=info
+        images=sorted(n for n,i in members.items() if not i.is_dir() and PurePosixPath(n).suffix.lower() in IMAGE_EXTENSIONS and not any(p.startswith('.') or p=='__MACOSX' for p in PurePosixPath(n).parts))
+        if not images:raise ValueError('No supported images found')
+        labels,manifests=csv_labels(archive,members,images)
+        if not manifests:
+            if any(n.lower().endswith(('.yaml','.yml')) for n in members) and any('/labels/' in '/'+n.lower() for n in members):
+                raise ValueError('Object-detection annotations require a classification label manifest')
+            labels=folder_labels(images)
+            if len(labels)!=len(images):raise ValueError('Images need class folders or a CSV filename,label manifest')
+        # Explicit manifests may deliberately omit unlabeled test images or report graphics.
+        groups=defaultdict(list)
+        for name,label in labels.items():groups[label].append(name)
+        if len(groups)<2:raise ValueError('At least two image categories are required')
+        if len(groups)>1000:raise ValueError('V1 supports at most 1000 categories')
+        quota=min(limits['maxImages']//len(groups),min(map(len,groups.values())))
+        if quota<10:raise ValueError('Each category needs ten images within the configured sample cap')
+        rng=random.Random(42);rows=[];hashes={};written=0;rejected=0;duplicates=0;scanned=0
+        Image.MAX_IMAGE_PIXELS=40_000_000
+        for label in sorted(groups):
+            names=sorted(groups[label]);rng.shuffle(names);kept=0
+            for name in names:
+                if kept>=quota:break
+                info=members[name];scanned+=1
+                if info.file_size>100*1024**2:raise ValueError('Image exceeds 100 MiB per-file limit')
+                if info.file_size+written>safety['maxExtractedBytes']:raise ValueError('Selected images exceed extraction limit')
+                if info.file_size>max(0,shutil.disk_usage(target).free-512*1024**2):raise ValueError('Insufficient container disk for selected images')
+                data=archive.read(info)
+                try:
+                    with Image.open(io.BytesIO(data)) as im:
+                        if im.width*im.height>40_000_000:raise ValueError('Image pixel limit exceeded')
+                        im=ImageOps.exif_transpose(im).convert('RGB');digest=hashlib.sha256(str(im.size).encode()+im.tobytes()).hexdigest()
+                except Exception:rejected+=1;continue
+                if digest in hashes:
+                    if hashes[digest]!=label:raise ValueError('Identical decoded image occurs under conflicting category labels')
+                    duplicates+=1;continue
+                hashes[digest]=label
+                path=target/f'{len(rows):08d}.image';path.write_bytes(data);written+=len(data);kept+=1
+                rows.append({'path':str(path),'category':label})
+            if kept<10:raise ValueError(f'Each category needs ten unique decodable images; {label} has {kept}')
+        splits=sorted({p for n in images for p in PurePosixPath(n).parts[:-1] if SPLIT.fullmatch(p)})
+        provenance['archiveSampling']={'method':'seeded per-class sampling before extraction','seed':42,'sourceImageCount':len(images),'sourceCategoryCounts':{c:len(v) for c,v in groups.items()},'selectedImages':len(rows),'decodedCandidates':scanned,'extractedBytes':written,'labelManifests':manifests,'unlabeledImagesSkipped':len(images)-len(labels),'rejectedImages':rejected,'duplicatesRemoved':duplicates,'validationScope':'Selected sample; unselected image pixels are not validated'}
+        emit('archive_sampled',**provenance['archiveSampling'])
+        return rows,splits

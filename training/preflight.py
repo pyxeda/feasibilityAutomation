@@ -1,5 +1,6 @@
 """Metadata-only classification checks before fetching provider dataset bytes."""
 from pathlib import Path
+import re
 from engine import IMAGE_EXTENSIONS
 
 def check_metadata(provider,metadata,source,limits,emit):
@@ -14,13 +15,15 @@ def check_metadata(provider,metadata,source,limits,emit):
         features=config.get('features')
         if not isinstance(features,list):continue
         image=next((f for f in features if isinstance(f,dict) and (f.get('name')==source['imageColumn'] if source.get('imageColumn') else f.get('dtype')=='image')),None)
-        label=next((f for f in features if isinstance(f,dict) and (f.get('name')==source['labelColumn'] if source.get('labelColumn') else isinstance(f.get('dtype'),dict) and 'class_label' in f['dtype'])),None)
+        label=next((f for f in features if isinstance(f,dict) and (f.get('name')==source['labelColumn'] if source.get('labelColumn') else (isinstance(f.get('dtype'),dict) and 'class_label' in f['dtype']) or (f.get('name') in ('label','category','class') and f.get('dtype') in ('string','int64','int32')))),None)
         if not image or not label:raise ValueError('Metadata has no image and single classification label columns')
         names=label.get('dtype',{}).get('class_label',{}).get('names') if isinstance(label.get('dtype'),dict) else None
         if names is not None and len(names)<2:raise ValueError('Classification requires at least two labels')
     tasks=card.get('task_categories') or [t[16:] for t in metadata.get('tags',[]) if isinstance(t,str) and t.startswith('task_categories:')]
     if isinstance(tasks,str):tasks=[tasks]
     if tasks and 'image-classification' not in tasks:raise ValueError('Provider task metadata does not support image classification')
+    title=str(metadata.get('title') or card.get('pretty_name') or source.get('repository','')).replace('_',' ').replace('-',' ')
+    if 'image-classification' not in tasks and not re.search('classification',title,re.I) and re.search(r'\b(yolo[v\d]*|segmentation|object detection|captioning|text.to.image|image.to.text)\b',title,re.I):raise ValueError('Source describes a non-classification task; supply a labeled classification subset')
     if provider=='kaggle':
         files=metadata.get('resources')
         # Only reject a complete, nonempty listing. Missing metadata is not proof of absence.

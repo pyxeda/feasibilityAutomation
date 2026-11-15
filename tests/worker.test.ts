@@ -111,7 +111,7 @@ it('protects pipeline progress with the same verified Access identities as datas
  expect((await worker.fetch(req(),env)).status).toBe(401);
  expect((await worker.fetch(req(await token({aud:'wrong-audience'})),env)).status).toBe(401);
  const service=await new SignJWT({common_name:'known.access'}).setProtectedHeader({alg:'RS256',kid:'test'}).setIssuer('https://schovia.cloudflareaccess.com').setAudience('api-audience').setExpirationTime('1h').sign(privateKey);
- const response=await worker.fetch(req(service),env);expect(response.status).toBe(200);expect(await response.json()).toMatchObject({capacity:{fetch:2,analysis:3},jobs:[]});
+ const response=await worker.fetch(req(service),env);expect(response.status).toBe(200);expect(await response.json()).toMatchObject({capacity:{fetch:2,analysis:6},jobs:[]});
 });
 it('rejects epochs unsupported by the Python trainer before creating an upload run',async()=>{
  const f=fixture();const response=await f.request('/api/feasibility/runs',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:'Invalid epochs',config:{...config,epochs:21}})});

@@ -59,4 +59,9 @@ class ServerTests(unittest.TestCase):
     def test_reject_host(self):
         with patch.dict(os.environ,{'CALLBACK_ALLOWED_HOST':'example.com'}):
             with self.assertRaises(ValueError):server.validate_request({'runId':'a','callbackToken':'x'*32,'datasetUrl':'https://evil.com/x','callbackUrl':'https://example.com/y'})
+    def test_analysis_deadline_requires_a_finite_timestamp(self):
+        for deadline in [True,'tomorrow',float('nan'),float('inf')]:
+            with self.assertRaisesRegex(ValueError,'analysis deadline'):
+                server.validate_request({'runId':'a','pullMode':True,'config':{},'analysisDeadline':deadline})
+        self.assertEqual(server.validate_request({'runId':'a','pullMode':True,'config':{},'analysisDeadline':123.5})['analysisDeadline'],123.5)
 if __name__=='__main__':unittest.main()

@@ -55,7 +55,7 @@ export class WorkspaceService {
  const poolTasks=[...trainingSlots.map(name=>({name,kind:'analysis' as const})),...downloadSlots.map(name=>({name,kind:'fetch' as const}))].map(async ({name,kind})=>{
  const stub=this.env.TRAINER.get(this.env.TRAINER.idFromName(name));
  try{const response=await stub.fetch('https://trainer/status');if(!response.ok){await response.body?.cancel();return;}if((await response.json() as {busy:boolean}).busy)return;}catch{return;}
- for(let attempt=0;attempt<3;attempt++){
+ for(let attempt=0;attempt<(kind==='analysis'?trainingSlots.length:3);attempt++){
  const pending=await this.repo.pending(kind);if(!pending)return;
  try{const response=await stub.fetch('https://trainer/start',{method:'POST',body:JSON.stringify({runId:pending.id})});await response.body?.cancel();if(response.ok)return;if(response.status===409)continue;throw new Error('Trainer dispatch failed');}
  catch{const run=await this.repo.dispatchFailed(pending.id);if(run?.status==='queued'&&run.dispatch_attempts>=5)await updateRun(this.env,pending.id,'failed','Could not dispatch the job after five attempts. Retry manually.');return;}

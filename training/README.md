@@ -1,10 +1,16 @@
+# Trainer protocols
+
+New app runs default to `trainingProtocol: feature-screen-v1`: frozen ImageNet ResNet-18 embeddings, ridge alpha 1/10/100 selected by five-fold CV, final refit and one holdout evaluation. Embeddings are computed once. A 30% time reserve protects final evaluation; optional expansion stops before consuming it. Epochs/learning rates apply only to explicit `resnet152-v1`. Missing protocol retains the legacy ResNet-152 behavior below. Results/checkpoints identify the protocol; scores from different protocols are not directly equivalent.
+
+Public ZIP ingestion selects seeded per-class samples before extracting image bytes. Class folders and UTF-8 CSV manifests (`filename`/`filepath` plus `label`/`category`/`class`) are supported. Paths must resolve unambiguously; unlabeled images are omitted only with a manifest and disclosed. Parquet scans at most 500,000 scalar labels and writes selected images only. Source-entry, row-group, per-file, byte, pixel, traversal/symlink and conflicting-label checks remain; unselected pixels are not validated. Downloads of ZIPs still require the source archive to fit transfer/disk budgets. Local runner input is the normalized snapshot, not an arbitrary source manifest.
+
 # Image feasibility trainer
 
 Cloudflare Containers runs CPU PyTorch separately from the Worker request runtime. Official ImageNet ResNet152 V2 weights are downloaded and SHA256-checked at image build time. Production containers can disable outbound Internet; pull mode needs none. All model parameters are fine-tuned; batch-normalization statistics stay frozen for small batch stability.
 
 ## Dataset contract
 
-Upload a ZIP with category directories, optionally below a shared wrapper and/or train/test/validation/foldN directories. CLI also accepts a local directory. Labels are the first category directory after ignoring split/fold names. Flat files with CSV labels are intentionally rejected as ambiguous. Supported images: JPEG, PNG, WebP, BMP, TIFF, GIF, PPM/PGM (first frame for animated formats). At least two categories and ten **unique, decodable** images per category are required. Exact decoded-image duplicates are removed before splitting; conflicting labels fail. Near duplicates and subject overlap cannot be inferred reliably. Existing split/fold and group boundaries are ignored with a logged warning.
+Upload a ZIP with category directories, optionally below a shared wrapper and/or train/test/validation/foldN directories. CLI also accepts a local directory. Labels are the first category directory after ignoring split/fold names. The legacy upload inspector requires folders; public import additionally supports explicit CSV labels before normalization. Supported images: JPEG, PNG, WebP, BMP, TIFF, GIF, PPM/PGM (first frame for animated formats). At least two categories and ten **unique, decodable** images per category are required. Exact decoded-image duplicates are removed before splitting; conflicting labels fail. Near duplicates and subject overlap cannot be inferred reliably. Existing split/fold and group boundaries are ignored with a logged warning.
 
 ZIP limits: 100 MiB compressed, 1 GiB extracted, 100,000 entries, 100 MiB/file, 40 million image pixels. Absolute paths, traversal, symlinks, duplicate paths and excessive compression ratios are rejected. Inputs are never executed.
 

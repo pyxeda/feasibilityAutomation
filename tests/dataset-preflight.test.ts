@@ -32,3 +32,10 @@ it('keeps large, unknown and heavy-extraction jobs large while admitting known s
  expect(downloadInstance({maxImages:2000},{bytes:1024,warnings:[]})).toBe('standard-2');
  for(const [limits,report] of [[{},{}],[{maxImages:10000},{bytes:1024}],[{maxExtractedBytes:2*1024**3},{bytes:1024}],[{maxSnapshotBytes:2*1024**3},{bytes:1024}],[{}, {bytes:3*1024**3}]] as any)expect(downloadInstance(limits,{warnings:[],...report})).toBe('standard-4');
 });
+
+it('rejects explicitly unsuitable task titles and tabular files but accepts classification labels',()=>{
+ expect(inspectMetadata('kaggle',{title:'Road issues YOLOv8'}).reason).toContain('non-classification');
+ expect(inspectMetadata('kaggle',{title:'Economic trends',resources:[{name:'data.csv'}]}).reason).toContain('no supported images');
+ expect(inspectMetadata('huggingface',{cardData:{dataset_info:{features:[{name:'image',dtype:'image'},{name:'category',dtype:'string'}]}}}).reason).toBeUndefined();
+ expect(inspectMetadata('huggingface',{title:'Segmentation and classification',tags:['task_categories:image-classification']}).reason).toBeUndefined();
+});

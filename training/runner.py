@@ -52,6 +52,7 @@ def upload_artifact(payload,path,name):
             time.sleep(2**attempt)
 
 def main(path):
+    started=time.monotonic()
     payload=json.loads(path.read_text());work=path.parent;output=work/'output';output.mkdir()
     try:
         request=None if payload.get('pullMode') else urllib.request.Request(payload['datasetUrl'],headers={'Authorization':'Bearer '+payload['callbackToken']})
@@ -66,7 +67,9 @@ def main(path):
         def event(item):
             send_json(payload,{'runId':payload['runId'],'status':'running','event':item})
             upload_artifact(payload,output/'events.jsonl','log.jsonl')
-        result=run_experiment(work/'dataset',output,payload['config'],event,data_limits=payload.get('dataLimits'),quality_threshold=payload.get('qualityThreshold',.8))
+        remaining=min(payload.get('maxRunSeconds',14400)-(time.monotonic()-started),payload.get('analysisDeadline',time.time()+14400)-time.time())-10
+        if remaining<15:raise TimeoutError('Insufficient time remains for analysis and artifact persistence')
+        result=run_experiment(work/'dataset',output,payload['config'],event,data_limits=payload.get('dataLimits'),quality_threshold=payload.get('qualityThreshold',.8),budget_seconds=remaining)
         for name in ('model.pt','manifest.json','results.json'): upload_artifact(payload,output/name,name)
         upload_artifact(payload,output/'events.jsonl','log.jsonl')
         send_json(payload,{'runId':payload['runId'],'status':'completed','result':result})
