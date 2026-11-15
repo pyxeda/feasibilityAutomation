@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import {dashboardLabels,dashboardStates,type DashboardData,type DashboardState} from '../../shared/dashboard';
 import {useData,title} from './api';
 import {etaLabel,lastCompletedStep} from '../../shared/pipeline';
-import {FailureRecovery} from './FailureRecovery';
+import {FailureRecoveryEditor,recoveryAction} from './FailureRecovery';
 import {Header,Notice} from './common';
 import {percentage} from './selection';
 import {QualityOverride} from './QualityOverride';
@@ -27,12 +27,13 @@ function DatasetList({selection,onClose,onChanged}:{selection:Selection;onClose:
 }
 
 export function DashboardDatasetTable({datasets,state,onClose,onSaved}:{datasets:any[];state?:DashboardState;onClose:()=>void;onSaved:()=>void}){
+ const [recovering,setRecovering]=useState<any>(null);
  const failed=state==='failed',running=state==='in_progress';
  const columns=failed?['Dataset','Category','Failure reason','Recovery']:running?['Dataset','Category','Status','ETA remaining','Last step completed']:['Dataset','Category','Status','Accuracy','Student',''];
- return <div className="table-wrap"><table><thead><tr>{columns.map((label,i)=><th key={i}>{label}</th>)}</tr></thead><tbody>{datasets.map(p=><tr key={p.id}>
+ return <>{recovering&&<FailureRecoveryEditor key={recovering.current_run_id} dataset={recovering} onCancel={()=>setRecovering(null)} onSaved={()=>{setRecovering(null);onSaved();}}/>}<div className="table-wrap"><table><thead><tr>{columns.map((label,i)=><th key={i}>{label}</th>)}</tr></thead><tbody>{datasets.map(p=><tr key={p.id}>
  <td><a onClick={onClose} href={'#datasets/'+encodeURIComponent(p.id)}>{p.name}</a></td><td>{p.subject_area}</td>
- {failed?<><td className="failure-reason">{p.error||'Failure details unavailable'}</td><td><FailureRecovery dataset={p} onSaved={onSaved}/></td></>:<><td>{title(p.stage)}{p.quality_override&&<small>Manual override</small>}</td>{running?<><td title={p.progress?.eta?.basis}>{etaLabel(p.progress?.eta)}</td><td>{lastCompletedStep(p.progress?.lastCompletedEvent)}</td></>:<><td>{percentage(p.accuracy)}</td><td>{p.assigned_to??'—'}</td><td><QualityOverride dataset={p} onSaved={onSaved}/></td></>}</>}
- </tr>)}{!datasets.length&&<tr><td colSpan={columns.length}>No datasets</td></tr>}</tbody></table></div>;
+ {failed?<><td className="failure-reason">{p.error||'Failure details unavailable'}</td><td>{recoveryAction(p)?<button className="secondary" onClick={()=>setRecovering(p)}>{recoveryAction(p)}</button>:<a onClick={onClose} href={'#datasets/'+encodeURIComponent(p.id)+'?tab=settings'}>Inspect dataset</a>}</td></>:<><td>{title(p.stage)}{p.quality_override&&<small>Manual override</small>}</td>{running?<><td title={p.progress?.eta?.basis}>{etaLabel(p.progress?.eta)}</td><td>{lastCompletedStep(p.progress?.lastCompletedEvent)}</td></>:<><td>{percentage(p.accuracy)}</td><td>{p.assigned_to??'—'}</td><td><QualityOverride dataset={p} onSaved={onSaved}/></td></>}</>}
+ </tr>)}{!datasets.length&&<tr><td colSpan={columns.length}>No datasets</td></tr>}</tbody></table></div></>;
 }
 
 export function dashboardShade(value:number,max:number){

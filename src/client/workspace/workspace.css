@@ -43,4 +43,4 @@
 .dashboard-pagination{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:16px}
 @media(max-width:600px){.dataset-modal{padding:16px}.dataset-modal h2{font-size:17px}}
 
-.dataset-modal .failure-reason{min-width:240px;max-width:440px;color:#a62c35}.dataset-modal .retry-editor{width:min(520px,75vw);white-space:normal}.dataset-modal .retry-editor .field-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.dataset-modal .retry-editor button{margin:8px 8px 0 0}.dataset-modal .quality-override-action{display:grid;gap:8px}@media(max-width:600px){.dataset-modal .retry-editor .field-grid{grid-template-columns:1fr}}
+.dataset-modal .failure-reason{min-width:240px;max-width:440px;color:#a62c35}.dataset-modal .retry-editor{width:100%;white-space:normal}.dataset-modal .retry-editor .field-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.dataset-modal .retry-editor button{margin:8px 8px 0 0}.dataset-modal .quality-override-action{display:grid;gap:8px}@media(max-width:600px){.dataset-modal .retry-editor .field-grid{grid-template-columns:1fr}}
