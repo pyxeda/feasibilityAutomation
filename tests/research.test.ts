@@ -42,3 +42,15 @@ it('accepts validated structured Workers AI output and requests schema-constrain
  const output={summary:'Summary',covered:'No evidence',futureWork:'Not reported',limitations:'Metadata only',ideas:[idea,idea]};const run=vi.fn(async()=>({response:output}));
  expect(await synthesizeResearch({AI:{run}} as any,{},[])).toEqual(output);expect((run.mock.calls[0] as any)[1].response_format.type).toBe('json_schema');
 });
+import {researchTopic} from '../src/worker/services/research';
+it('uses a shorter topic search when a long catalog title has no literal literature match',()=>{expect(researchTopic('DRIVE Digital Retinal Images for Vessel Extraction')).toBe('Retinal Vessel');expect(researchTopic('Brain Tumor Classification (MRI)')).toBe('Brain Tumor');});
+it('keeps broader fallback matches related rather than claiming dataset use',async()=>{
+ let call=0;const fetcher=vi.fn(async()=>{call++;if(call===1)return new Response('',{status:429});return Response.json({meta:{count:call===2?0:1},results:call===2?[]:[{id:'https://openalex.org/W1',display_name:'Brain Tumor study',publication_year:2026,type:'article',doi:'https://doi.org/10.1234/test'}]});});
+ const result=await searchPublications(['Brain Tumor MRI Benchmark','Brain Tumor'],new Date('2026-11-17'),fetcher as any);expect(result.provider).toBe('OpenAlex');expect(result.papers).toHaveLength(1);expect(result.papers[0].basis).toBe('related');expect(result.queries).toHaveLength(2);
+});
+import {groundResearch} from '../src/worker/services/research';
+it('does not report invented future work or suggest laboratory work for image classification',()=>{
+ const idea={title:'Astroglia',gap:'Unknown',evidenceIds:['P1'],novelty:'Candidate',experiment:'Design a study using experimental and computational methods',codexPrompt:'Collect new tissue and segment images'};
+ const output=groundResearch({summary:'Metadata',covered:'Related work',futureWork:'Authors suggest training CNNs',limitations:'Unverified',ideas:[idea,idea]},[],{name:'Retina',subject_area:'Healthcare'});
+ expect(output.futureWork).toContain('No explicit');expect(output.ideas).toHaveLength(3);expect(output.ideas[0].codexPrompt).toContain('stop if they are folder/source identifiers');expect(output.ideas.map(i=>i.experiment).join(' ')).not.toContain('Collect new tissue');expect(output.ideas.every(i=>i.evidenceIds.length===0)).toBe(true);
+});

@@ -1,5 +1,5 @@
 import {z} from 'zod';
-export const researchVersion=1;
+export const researchVersion=2;
 export const researchIdea=z.object({
  title:z.string().min(1).max(160),
  gap:z.string().min(1).max(1000),

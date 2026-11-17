@@ -6,6 +6,7 @@ export class ResearchRepository {
  constructor(readonly env:Env){}
  async enqueue(){
   const now=new Date().toISOString();
+  await this.env.DB.prepare("UPDATE dataset_research SET status='failed',error='Superseded by a newer research version.',updated_at=? WHERE version<? AND status='queued'").bind(now,researchVersion).run();
   await this.env.DB.prepare(`INSERT OR IGNORE INTO dataset_research(run_id,version,project_id,created_at,updated_at) SELECT r.id,?,p.id,?,? FROM dataset_projects p JOIN feasibility_runs r ON r.id=p.current_run_id WHERE ${eligible}`).bind(researchVersion,now,now).run();
  }
  async get(project:string){

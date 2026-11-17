@@ -591,3 +591,6 @@ it('downloads a stored research brief and rejects unavailable/stale reports',asy
  const response=await f.request('/datasets/research/research/brief');expect(response.status).toBe(200);expect(response.headers.get('content-disposition')).toContain('research-codex-brief.md');expect(await response.text()).toContain('Codex brief');
  await f.service.queue('research','analysis','alice','later');expect((await f.request('/datasets/research/research/brief')).status).toBe(409);
 });
+it('supersedes queued old research generations while preserving completed history',async()=>{
+ const f=await researchFixture();await f.service.repo.run("INSERT INTO dataset_research(run_id,version,project_id,status,created_at,updated_at) VALUES('research-run',1,'research','queued','old','old')");await f.research.enqueue();expect((await f.research.get('research')).version).toBe(2);expect(f.sqlite.prepare('SELECT status FROM dataset_research WHERE version=1').get()!.status).toBe('failed');expect((await f.research.claim()).version).toBe(2);
+});
