@@ -14,6 +14,13 @@ export function RunSummary({raw}:{raw:string}){
  <div className="table-wrap"><table><thead><tr><th>Accuracy</th><th>Precision (macro)</th><th>Recall (macro)</th><th>F1 (macro)</th></tr></thead><tbody><tr><td>{summary.accuracy}</td><td>{summary.precision}</td><td>{summary.recall}</td><td>{summary.f1}</td></tr></tbody></table></div>
  <p>{summary.method} · {summary.parameterLabel}: <strong>{summary.parameter}</strong> · Mean five-fold validation accuracy: <strong>{summary.meanCV}</strong>{summary.support!==null&&<> · Holdout: <strong>{summary.support} images</strong></>}</p>
  {sampling?.mode==='adaptive'&&<p>Balanced sample: {sampling.finalTrainImages} training · {sampling.holdoutImages} holdout · {sampling.expanded?'expanded after screening':'screening size retained'}.</p>}
+ <DetailedMetrics metrics={(result as any)?.holdoutMetrics}/>
  <details><summary>Full results, per-fold metrics and confusion matrices (JSON)</summary><pre>{JSON.stringify(result,null,2)}</pre></details>
  </section>;
+}
+export function DetailedMetrics({metrics}:{metrics:any}){
+ const rows=Array.isArray(metrics?.perClass)?metrics.perClass:[],matrix=metrics?.confusionMatrix;
+ return <>{rows.length>0&&<><h3>Per-class metrics</h3><div className="table-wrap"><table><thead><tr><th>Class</th><th>Precision</th><th>Recall</th><th>F1</th><th>Support</th></tr></thead><tbody>{rows.map((r:any,i:number)=><tr key={i}><th scope="row">{r.category}</th><td>{percentage(r.precision)}</td><td>{percentage(r.recall)}</td><td>{percentage(r.f1)}</td><td>{r.support}</td></tr>)}</tbody></table></div></>}
+ {rows.length>0&&Array.isArray(matrix)&&matrix.length===rows.length&&matrix.every(r=>Array.isArray(r)&&r.length===rows.length)&&<><h3>Confusion matrix</h3><div className="table-wrap" tabIndex={0} role="region" aria-label="Confusion matrix"><table><caption>Rows: actual · Columns: predicted</caption><thead><tr><th>Actual / predicted</th>{rows.map((r:any,i:number)=><th key={i}>{r.category}</th>)}</tr></thead><tbody>{matrix.map((values:number[],i:number)=><tr key={i}><th scope="row">{rows[i].category}</th>{values.map((n,j)=><td key={j} style={{backgroundColor:i===j?'#e9f4ed':n?'#f8eaea':undefined}}>{n}</td>)}</tr>)}</tbody></table></div></>}
+ </>;
 }

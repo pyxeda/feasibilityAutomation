@@ -49,3 +49,5 @@ New analyses can earn one extra base time budget after more than half of planned
 Dashboard is the home page. Poor drill-downs show measured accuracy and audited Mark Good/Undo override. Failed drill-downs show causes with editable limit recovery or analysis retry; In Progress shows ETA remaining and the last completed milestone.
 
 Dashboard excludes Release Smoke projects and the exact categories Release verification, Agriculture, and Animals from rows, totals and drill-downs. Agriculture & food security remains included; records and interests elsewhere are unchanged.
+
+Research: every current Good result (including manual promotion) receives asynchronous publication research. Discuss with AI shows dataset-use evidence, mentions, recent related work, covered topics, reported future work, candidate gaps/novelty and a downloadable Codex experiment brief. Search coverage is bounded, not exhaustive; novelty remains unverified. Dataset tables show modality and clickable primary metrics; Details links to the original source and readable per-class metrics/confusion matrices. The current engine supports images and accuracy, not tabular regression.

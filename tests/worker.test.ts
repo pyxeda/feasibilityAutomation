@@ -24,7 +24,7 @@ function fixture(){
 }
 async function token(overrides:{aud?:string;iss?:string;exp?:number;email?:string}={}){return new SignJWT({email:overrides.email??'Staff@Example.com',name:'Staff'}).setProtectedHeader({alg:'RS256',kid:'test'}).setSubject('staff-id').setIssuer(overrides.iss??'https://schovia.cloudflareaccess.com').setAudience(overrides.aud??'test-audience').setExpirationTime(overrides.exp??Math.floor(Date.now()/1000)+3600).sign(privateKey);}
 describe('Access authentication',()=>{
- it('requires verified authentication for quality review and recovery',async()=>{const {env}=fixture();env.ENVIRONMENT='production';for(const path of ['/api/datasets/p/mark-good','/api/datasets/p/undo-quality-override','/api/failed-imports/r/retry'])expect((await worker.fetch(new Request('https://feasibility.schovia.work'+path,{method:'POST',headers:{'content-type':'application/json'},body:'{}'}),env)).status).toBe(401);});
+ it('requires verified authentication for quality review and recovery',async()=>{const {env}=fixture();env.ENVIRONMENT='production';for(const path of ['/api/datasets/p/research','/api/datasets/p/mark-good','/api/datasets/p/undo-quality-override','/api/failed-imports/r/retry'])expect((await worker.fetch(new Request('https://feasibility.schovia.work'+path,{method:'POST',headers:{'content-type':'application/json'},body:'{}'}),env)).status).toBe(401);});
 
  it('returns browser sign-in to this app only and preserves the selected view',async()=>{
   const {request}=fixture();
@@ -121,6 +121,6 @@ it('rejects epochs unsupported by the Python trainer before creating an upload r
 });
 it('requires verified Access for AI discussion, inventory and issue routes',async()=>{
  const {env}=fixture();env.ENVIRONMENT='production';
- for(const path of ['/api/datasets/example/discussion','/api/interests/inventory','/api/failures','/api/dashboard','/api/dashboard/datasets'])expect((await worker.fetch(new Request('https://feasibility.schovia.work'+path),env)).status).toBe(401);
+ for(const path of ['/api/datasets/example/research','/api/datasets/example/discussion','/api/interests/inventory','/api/failures','/api/dashboard','/api/dashboard/datasets'])expect((await worker.fetch(new Request('https://feasibility.schovia.work'+path),env)).status).toBe(401);
  expect((await worker.fetch(new Request('https://feasibility.schovia.work/api/datasets/example/discussion',{method:'POST',body:JSON.stringify({message:'Help',requestKey:crypto.randomUUID()})}),env)).status).toBe(401);
 });

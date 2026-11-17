@@ -8,6 +8,7 @@ import {projects} from './routes/projects';
 import {createCatalogRoutes} from './catalog/routes';
 import type {AppBindings,Env} from './types';
 import {findRun,updateRun} from './repositories/runs';
+import {ResearchService} from './services/research';
 export {Trainer} from './services/trainer';
 const app=new Hono<AppBindings>({strict:false});
 app.use('*',async(c,next)=>{const id=crypto.randomUUID();c.set('requestId',id);c.header('X-Request-Id',id);const start=Date.now();await next();if(c.req.path.startsWith('/api')){c.header('Cache-Control','no-store');console.log(JSON.stringify({event:'http_request',requestId:id,method:c.req.method,status:c.res.status,durationMs:Date.now()-start}));}});
@@ -40,5 +41,8 @@ export default {
   try{await service.reconcile();for(const message of batch.messages)message.ack();}
   catch(error){console.error(JSON.stringify({event:'dispatch_reconcile_failed',message:error instanceof Error?error.message:'Unknown'}));for(const message of batch.messages)message.ack();}
  },
- async scheduled(event:ScheduledController,env:Env){await new WorkspaceService(env).scheduled(new Date(event.scheduledTime));}
+ async scheduled(event:ScheduledController,env:Env){
+  const results=await Promise.allSettled([new WorkspaceService(env).scheduled(new Date(event.scheduledTime)),new ResearchService(env).process()]);
+  for(const result of results)if(result.status==='rejected')console.error(JSON.stringify({event:'scheduled_task_failed',type:result.reason?.name??'unknown'}));
+ }
 };

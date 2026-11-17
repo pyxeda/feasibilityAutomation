@@ -525,3 +525,64 @@ it('adds quality metadata to populated records without changing existing runs or
  db.exec("INSERT INTO dataset_projects(id,name,subject_area,source_provider,source_repository,source_spec,fetch_limits,analysis_config,created_by,created_at,updated_at,assigned_to,feasibility) VALUES('p','Images','Plants','huggingface','owner/images','{}','{}','{}','a','then','then','Student','poor'); INSERT INTO project_audit VALUES('a','p','a','created','{}','then'); INSERT INTO feasibility_runs(id,owner,name,config,result,created_at,updated_at,project_id) VALUES('r','a','r','{}','{\"holdoutMetrics\":{\"accuracy\":0.78}}','then','then','p');");
  db.exec(readFileSync('migrations/0019_quality_override.sql','utf8'));expect(db.prepare('SELECT assigned_to,feasibility,quality_override FROM dataset_projects').get()).toMatchObject({assigned_to:'Student',feasibility:'poor',quality_override:null});expect(db.prepare('SELECT result FROM feasibility_runs').get()!.result).toContain('0.78');expect(db.prepare('SELECT id FROM project_audit').get()!.id).toBe('a');expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 });
+
+// Research post-processing is independent of trainer dispatch and the Good decision.
+import {ResearchRepository} from '../src/worker/repositories/research';
+import {ResearchService} from '../src/worker/services/research';
+const researchOutput={summary:'Two testable directions.',covered:'No direct use evidence found.',futureWork:'No explicit future work in metadata.',limitations:'Metadata only; novelty unverified.',ideas:[{title:'Science fair robustness',gap:'Unverified shift sensitivity.',evidenceIds:[],novelty:'Test a controlled shift.',experiment:'Keep the holdout fixed.',codexPrompt:'Inspect the local runner and add a reproducible brightness ablation.'},{title:'Publication benchmark',gap:'Unverified calibration gap.',evidenceIds:[],novelty:'Compare calibration.',experiment:'Use group splits.',codexPrompt:'Inspect the runner; add calibration evaluation without tuning on holdout.'}]};
+async function researchFixture(accuracy=.9){const f=fixture();await f.project('research');await f.service.queue('research','analysis','alice','research-run');await updateRun(f.env,'research-run','completed',null,{categories:['a','b'],holdoutMetrics:{accuracy}});return {...f,research:new ResearchRepository(f.env)};}
+describe('durable research post-processing',()=>{
+ it('backfills current Good runs once, including manual promotion, and leaves training untouched',async()=>{
+  const f=await researchFixture(.78);await f.research.enqueue();expect(await f.research.get('research')).toBeNull();
+  expect((await f.request('/datasets/research/mark-good','POST',{runId:'research-run'})).status).toBe(200);
+  await f.research.enqueue();await f.research.enqueue();expect((await f.research.get('research')).status).toBe('queued');
+  expect(f.sqlite.prepare('SELECT COUNT(*) n FROM dataset_research').get()!.n).toBe(1);
+  expect((await f.service.repo.dataset('research'))!.accuracy).toBe(.78);expect(f.start).not.toHaveBeenCalled();
+  await f.request('/datasets/research/undo-quality-override','POST',{runId:'research-run'});expect(await f.research.claim()).toBeNull();expect(await f.research.get('research')).toBeNull();
+ });
+ it('claims once across overlapping workers, recovers expired leases and fences old completion',async()=>{
+  const f=await researchFixture();await f.research.enqueue();const [a,b]=await Promise.all([f.research.claim(),new ResearchRepository(f.env).claim()]);expect([a,b].filter(Boolean)).toHaveLength(1);const first=a??b;
+  await f.service.repo.run("UPDATE dataset_research SET lease_until='2000-01-01'");const second=await f.research.claim();expect(second.attempts).toBe(2);
+  await f.research.finish(first,{...researchOutput} as any,null);expect((await f.research.get('research')).status).toBe('running');
+  await f.research.finish(second,{...researchOutput} as any,null);expect((await f.research.get('research')).status).toBe('completed');
+  await f.research.finish(second,null,'late failure');expect((await f.research.get('research')).status).toBe('completed');
+  expect(f.sqlite.prepare("SELECT COUNT(*) n FROM workspace_activity WHERE action='research_completed'").get()!.n).toBe(1);
+ });
+ it('persists retries with backoff, bounds attempts, and lets staff retry failures only',async()=>{
+  const f=await researchFixture();await f.research.enqueue();
+  for(let i=1;i<=3;i++){const job=await f.research.claim();expect(job.attempts).toBe(i);await f.research.finish(job,null,'Search unavailable');if(i<3){expect(await f.research.claim()).toBeNull();await f.service.repo.run("UPDATE dataset_research SET retry_at='2000-01-01'");}}
+  expect((await f.research.get('research')).status).toBe('failed');expect(await f.research.claim()).toBeNull();
+  const retry=await f.request('/datasets/research/research','POST',{});expect(retry.status).toBe(202);expect((await f.research.get('research')).attempts).toBe(0);
+  const running=await f.research.claim();await f.request('/datasets/research/research','POST',{});expect((await f.research.get('research')).lease_token).toBeUndefined();expect(await f.research.claim()).toBeNull();
+  expect((await f.request('/datasets/research/research','POST',{actor:'admin'})).status).toBe(400);expect((await f.request('/datasets/missing/research')).status).toBe(404);
+  await f.research.finish(running,{...researchOutput} as any,null);await f.request('/datasets/research/research','POST',{});expect((await f.research.get('research')).status).toBe('completed');
+ });
+ it('keeps prior research historical when a new analysis starts or fails',async()=>{
+  const f=await researchFixture();await f.research.enqueue();const job=await f.research.claim();await f.research.finish(job,{...researchOutput} as any,null);
+  await f.service.queue('research','analysis','alice','new-run');expect(await f.research.get('research')).toBeNull();await updateRun(f.env,'new-run','failed','Error');await f.research.enqueue();expect(await f.research.claim()).toBeNull();
+  expect((await f.request('/datasets/research/research','POST',{})).status).toBe(409);
+  expect(f.sqlite.prepare('SELECT COUNT(*) n FROM dataset_research').get()!.n).toBe(1);
+  await updateRun(f.env,'new-run','completed',null,{holdoutMetrics:{accuracy:.95}});await f.research.enqueue();expect((await f.research.get('research')).run_id).toBe('new-run');
+ });
+ it('processes bounded scholarly searches, saves the report and supplies it to discussion without student names',async()=>{
+  const f=await researchFixture();await f.service.repo.assign('research','alice','Private Student');const ai=vi.fn(async()=>({response:JSON.stringify(researchOutput)}));f.env.AI={run:ai} as any;
+  const fetcher=vi.fn(async()=>Response.json({message:{items:[],'total-results':0}}));vi.stubGlobal('fetch',fetcher);
+  try{await new ResearchService(f.env).process();await new ResearchService(f.env).process();expect(ai).toHaveBeenCalledTimes(1);expect(fetcher).toHaveBeenCalledTimes(2);const result=await f.research.get('research');expect(result.report.ideas).toHaveLength(2);expect(result.report.provider).toBe('Crossref');expect(JSON.stringify(ai.mock.calls)).not.toContain('Private Student');
+   ai.mockResolvedValue({response:'The saved search found no direct evidence.'});expect((await f.request('/datasets/research/discussion','POST',{message:'What is the gap?',requestKey:crypto.randomUUID()})).status).toBe(200);expect(JSON.stringify(ai.mock.calls[1])).toContain('Unverified shift sensitivity');expect(JSON.stringify(ai.mock.calls[1])).not.toContain('Private Student');
+  }finally{vi.unstubAllGlobals();}
+ });
+ it('does not change Good or trainer work when scholarly providers fail',async()=>{
+  const f=await researchFixture();vi.stubGlobal('fetch',vi.fn(async()=>new Response('',{status:429})));
+  try{await new ResearchService(f.env).process();expect((await f.research.get('research')).status).toBe('queued');expect((await f.service.repo.dataset('research'))!.feasibility).toBe('good');expect(f.start).not.toHaveBeenCalled();}finally{vi.unstubAllGlobals();}
+ });
+});
+it('bounds research concurrency globally and makes repeatedly interrupted jobs retryable failures',async()=>{
+ const f=await researchFixture();for(let i=0;i<2;i++){const id='research-extra'+i;await f.project(id);await f.service.queue(id,'analysis','alice',id+'-run');await updateRun(f.env,id+'-run','completed',null,{holdoutMetrics:{accuracy:.9}});}
+ await f.research.enqueue();expect(await f.research.claim()).not.toBeNull();expect(await f.research.claim()).not.toBeNull();expect(await f.research.claim()).toBeNull();
+ await f.service.repo.run("UPDATE dataset_research SET attempts=3,lease_until='2000-01-01' WHERE status='running'");await f.research.expire();expect(f.sqlite.prepare("SELECT COUNT(*) n FROM dataset_research WHERE status='failed'").get()!.n).toBe(2);expect(await f.research.claim()).not.toBeNull();
+});
+it('adds research persistence without changing populated run, quality override, assignment or artifact records',()=>{
+ const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');for(const file of readdirSync('migrations').filter(f=>f.endsWith('.sql')&&f<'0020').sort())db.exec(readFileSync('migrations/'+file,'utf8'));
+ db.exec("INSERT INTO dataset_projects(id,name,subject_area,source_provider,source_repository,source_spec,fetch_limits,analysis_config,created_by,created_at,updated_at,assigned_to,quality_override) VALUES('p','Plants','Plants','huggingface','owner/plants','{}','{}','{}','a','now','now','Student','{\"runId\":\"r\"}'); INSERT INTO feasibility_runs(id,owner,name,config,created_at,updated_at,project_id) VALUES('r','a','r','{}','now','now','p');");
+ const before=db.prepare('SELECT * FROM dataset_projects').all();db.exec(readFileSync('migrations/0020_dataset_research.sql','utf8'));expect(db.prepare('SELECT * FROM dataset_projects').all()).toEqual(before);expect(db.prepare('SELECT project_id FROM feasibility_runs').get()!.project_id).toBe('p');expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);db.close();
+});

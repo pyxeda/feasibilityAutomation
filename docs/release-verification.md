@@ -186,3 +186,10 @@ The grouping is editorial, not an AIClub ranking. It uses [AIClub's interdiscipl
 - App `3930aee`, Worker `f86689c3-b2e0-4861-8331-20eda019e483`. No migration, record mutations or trainer changes.
 - Release gate passed: 187 Worker/client, 51 catalog and 59 Python tests (297 total). Regression verifies excluded names/categories across matrix totals, pagination, direct drill-down filters and empty interest rows, while preserving ordinary smoke datasets, Agriculture & food security, dataset details and configured interests.
 - Live browser shows twelve categories and total 290 (six smoke fixtures excluded). Archived total/drill-down contains only the remaining ordinary archived dataset. Screenshot: `/tmp/feasibility-dashboard-clean.jpg`.
+
+## Research and metric drill-through — 2026-11-17
+
+- Release gate: 200 Worker/client tests, 51 catalog tests, 59 Python tests; TypeScript, 18 migrations, populated research migration and production build pass. Python pinned dependencies restored in `/tmp/feasibility-training-venv`.
+- Research regressions cover automatic Good and promoted Good, repeated enqueue, global concurrency, lease expiry/fencing, bounded retries, stale runs, discussion context isolation, fabricated citation rejection, provider failure, auth denial and unchanged feasibility/trainer state.
+- Local Chrome: dashboard modality/primary-metric columns, metric link → per-class precision/recall/F1 and confusion matrix, prominent source URL, saved research panel and keyboard-driven discussion prompt verified. Mobile research panel checked at 390 × 844; viewport reset. Real bounded Crossref EuroSAT lookup: 38 records, 48 results examined, including 2026 works.
+- Pre-rollout: no queued/running trainer jobs; 58 current completed Good analyses. D1 recovery bookmark: `00000015-00000553-00005126-d4fb292a20bec121c7a1229b40108de8`. Trainer aliases/digests unchanged.

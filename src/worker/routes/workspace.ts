@@ -1,5 +1,6 @@
 import {dashboardQuery} from '../../shared/dashboard';
 import {DiscussionService} from '../services/discussions';
+import {ResearchService} from '../services/research';
 import {Hono} from 'hono';
 import {z} from 'zod';
 import {projectAssignment} from '../../shared/projects';
@@ -10,6 +11,8 @@ import {listQuery,bulkAction,controls,parseJSON,ruleConfig} from '../../shared/w
 export const workspace=new Hono<AppBindings>();
 workspace.onError((error,c)=>{if(error instanceof z.ZodError)return c.json({error:error.issues.map(issue=>(issue.path.length?issue.path.join('.')+': ':'')+issue.message).join('; '),requestId:c.get('requestId')},400);if(error instanceof SyntaxError)return c.json({error:'Invalid JSON request',requestId:c.get('requestId')},400);if('status' in error)return c.json({error:error.message,requestId:c.get('requestId')},(error as {status:400}).status);console.error(JSON.stringify({event:'workspace_failed',requestId:c.get('requestId'),type:error.name}));return c.json({error:'Operation failed. Retry or check Activity.',requestId:c.get('requestId')},500);});
 const cursor=z.coerce.number().int().min(0).default(0);
+workspace.get('/datasets/:id/research',async c=>c.json(await new ResearchService(c.env).get(c.req.param('id'))));
+workspace.post('/datasets/:id/research',async c=>{z.object({}).strict().parse(await c.req.json());return c.json(await new ResearchService(c.env).retry(c.req.param('id'),c.get('identity').email),202);});
 workspace.get('/datasets/:id/discussion',async c=>c.json(await new DiscussionService(c.env).list(c.req.param('id'),z.coerce.number().int().positive().optional().parse(c.req.query('before')))));
 workspace.post('/datasets/:id/discussion',async c=>c.json(await new DiscussionService(c.env).ask(c.req.param('id'),await c.req.json(),c.get('identity').email)));
 workspace.get('/interests/inventory',async c=>c.json({items:await new WorkspaceService(c.env).repo.interestInventory()}));
