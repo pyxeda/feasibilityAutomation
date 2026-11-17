@@ -586,3 +586,8 @@ it('adds research persistence without changing populated run, quality override, 
  db.exec("INSERT INTO dataset_projects(id,name,subject_area,source_provider,source_repository,source_spec,fetch_limits,analysis_config,created_by,created_at,updated_at,assigned_to,quality_override) VALUES('p','Plants','Plants','huggingface','owner/plants','{}','{}','{}','a','now','now','Student','{\"runId\":\"r\"}'); INSERT INTO feasibility_runs(id,owner,name,config,created_at,updated_at,project_id) VALUES('r','a','r','{}','now','now','p');");
  const before=db.prepare('SELECT * FROM dataset_projects').all();db.exec(readFileSync('migrations/0020_dataset_research.sql','utf8'));expect(db.prepare('SELECT * FROM dataset_projects').all()).toEqual(before);expect(db.prepare('SELECT project_id FROM feasibility_runs').get()!.project_id).toBe('p');expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);db.close();
 });
+it('downloads a stored research brief and rejects unavailable/stale reports',async()=>{
+ const f=await researchFixture();expect((await f.request('/datasets/research/research/brief')).status).toBe(409);await f.research.enqueue();const job=await f.research.claim();await f.research.finish(job,{...researchOutput,papers:[],queries:['Flowers']} as any,null);
+ const response=await f.request('/datasets/research/research/brief');expect(response.status).toBe(200);expect(response.headers.get('content-disposition')).toContain('research-codex-brief.md');expect(await response.text()).toContain('Codex brief');
+ await f.service.queue('research','analysis','alice','later');expect((await f.request('/datasets/research/research/brief')).status).toBe(409);
+});

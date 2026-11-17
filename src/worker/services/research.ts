@@ -5,6 +5,8 @@ import {searchPublications,synthesizeResearch} from '../adapters/research';
 import {discussionModel} from '../adapters/project-ai';
 import {parseJSON} from '../../shared/workspace';
 import {AppError} from '../lib/errors';
+import {z} from 'zod';
+export function researchName(name:string){return name.replace(/^[\w.-]+\//,'').replace(/\b(dataset|images)\b/gi,' ').replace(/[^\p{L}\p{N}\s-]/gu,' ').replace(/\s+/g,' ').trim().slice(0,160)||name.slice(0,160);}
 export class ResearchService {
  readonly repo:ResearchRepository;
  constructor(readonly env:Env){this.repo=new ResearchRepository(env);}
@@ -16,18 +18,19 @@ export class ResearchService {
   const started=Date.now();
   for(let i=0;i<6&&Date.now()-started<45000;i++){
    const job=await this.repo.claim();if(!job)return;
+   let phase='dataset context';
    try{
     const detail=await new WorkspaceRepository(this.env).detail(job.project_id);if(!detail)throw new Error('Dataset unavailable.');
     const p=detail.dataset,run=detail.runs.find(r=>r.id===job.run_id),snapshot=detail.snapshots.find(s=>s.dataset_key===p.dataset_key),provenance=parseJSON<any>(snapshot?.provenance);
     let result=parseJSON<any>(run?.result);
     if(result.artifact==='results.json'){const object=await this.env.ARTIFACTS.get(`runs/${job.run_id}/results.json`);if(object&&object.size<=4000000)result=parseJSON(await object.text());}
-    const name=p.name.replace(/\b(dataset|images)\b/gi,' ').replace(/[^\p{L}\p{N}\s-]/gu,' ').replace(/\s+/g,' ').trim().slice(0,160)||p.name;
-    const search=await searchPublications([name,`${name} image classification machine learning`]);
+    const name=researchName(p.name);
+    phase='publication search';const search=await searchPublications([name,`${name} image classification machine learning`]);
     const context={name:p.name,area:p.subject_area,source:parseJSON(p.source_spec),runId:job.run_id,accuracy:p.accuracy,manuallyAccepted:!!p.quality_override,labels:result.categories??Object.keys(result.inspection?.originalCounts??provenance.originalCounts??provenance.classCounts??{}),config:parseJSON(run?.config),caveats:result.caveats};
     const evidence=[...search.papers].sort((a,b)=>Number(b.basis==='use_evidence')-Number(a.basis==='use_evidence')).slice(0,16);
-    const synthesis=await synthesizeResearch(this.env,context,evidence);
+    phase='research synthesis';const synthesis=await synthesizeResearch(this.env,context,evidence);
     await this.repo.finish(job,{...synthesis,...search,dataset:{id:p.id,name:p.name,runId:job.run_id},model:discussionModel},null);
-   }catch(error){console.error(JSON.stringify({event:'dataset_research_failed',runId:job.run_id,type:error instanceof Error?error.name:'unknown'}));await this.repo.finish(job,null,'Publication search or research synthesis unavailable. Automatic retry up to 3 attempts; then retry from Discuss with AI.');}
+   }catch(error){console.error(JSON.stringify({event:'dataset_research_failed',runId:job.run_id,phase,type:error instanceof Error?error.name:'unknown',fields:error instanceof z.ZodError?error.issues.map(i=>({path:i.path,code:i.code})):undefined}));await this.repo.finish(job,null,phase+' unavailable. Automatic retry up to 3 attempts; then retry from Discuss with AI.');}
   }
  }
 }

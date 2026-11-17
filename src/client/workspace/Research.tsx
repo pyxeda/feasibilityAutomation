@@ -1,5 +1,5 @@
 import {useState} from 'react';
-import {researchBrief,type ResearchReport} from '../../shared/research';
+import {type ResearchReport} from '../../shared/research';
 import {date,request,useData} from './api';
 import {Notice} from './common';
 export function Research({id,onDiscuss}:{id:string;onDiscuss:(message:string)=>void}){
@@ -7,8 +7,7 @@ export function Research({id,onDiscuss}:{id:string;onDiscuss:(message:string)=>v
  const {data,error:loadError}=useData('/datasets/'+encodeURIComponent(id)+'/research',revision);
  const job=data?.research,report=job?.report as ResearchReport|undefined;
  async function retry(){setBusy(true);setError('');try{await request('/datasets/'+id+'/research','POST',{});setRevision(n=>n+1);}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
- function download(){if(!report)return;const url=URL.createObjectURL(new Blob([researchBrief(report,id)],{type:'text/markdown'})),a=document.createElement('a');a.href=url;a.download='research-codex-brief.md';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
- return <section className="research-report" aria-label="Dataset research"><div className="section-title"><h2>Research brief</h2>{report&&<button className="secondary" onClick={download}>Download Codex brief</button>}</div><Notice error={error||loadError}/>
+ return <section className="research-report" aria-label="Dataset research"><div className="section-title"><h2>Research brief</h2>{report&&<a className="secondary" download href={'/api/datasets/'+encodeURIComponent(id)+'/research/brief'}>Download Codex brief</a>}</div><Notice error={error||loadError}/>
  {!report&&<p role="status">{!data?'Loading…':!data.eligible?'Available after a Good result.':job?.status==='failed'?'Research failed.':job?.status==='running'?'Reviewing publications…':'Research queued…'}</p>}
  {job?.error&&<p className="muted">{job.error}</p>}{job?.status==='failed'&&<button disabled={busy} onClick={retry}>Retry research</button>}
  {report&&<><p>{report.summary}</p><h3>Covered so far</h3><p>{report.covered}</p><h3>Reported future work</h3><p>{report.futureWork}</p>

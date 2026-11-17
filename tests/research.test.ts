@@ -35,3 +35,10 @@ describe('research evidence and metadata',()=>{
   expect(html).toContain('Per-class metrics');expect(html).toContain('Rows: actual');expect(html).toContain('50.0%');expect(html).toContain('scope="row"');
  });
 });
+import {researchName} from '../src/worker/services/research';
+it('searches the dataset name without its provider namespace',()=>{expect(researchName('jonathan-roberts1/EuroSAT')).toBe('EuroSAT');expect(researchName('Brain Tumor Images')).toBe('Brain Tumor');});
+it('accepts validated structured Workers AI output and requests schema-constrained generation',async()=>{
+ const idea={title:'Test',gap:'Unverified gap',evidenceIds:[],novelty:'Candidate',experiment:'Fixed split',codexPrompt:'Inspect code first'};
+ const output={summary:'Summary',covered:'No evidence',futureWork:'Not reported',limitations:'Metadata only',ideas:[idea,idea]};const run=vi.fn(async()=>({response:output}));
+ expect(await synthesizeResearch({AI:{run}} as any,{},[])).toEqual(output);expect((run.mock.calls[0] as any)[1].response_format.type).toBe('json_schema');
+});
