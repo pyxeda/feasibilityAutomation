@@ -6,6 +6,7 @@ export class ResearchRepository {
  constructor(readonly env:Env){}
  async enqueue(){
   const now=new Date().toISOString();
+  await this.env.DB.prepare("UPDATE workspace_activity SET project_id=entity_id WHERE project_id IS NULL AND event_key LIKE 'research-%' AND EXISTS(SELECT 1 FROM dataset_projects p WHERE p.id=workspace_activity.entity_id)").run();
   await this.env.DB.prepare("UPDATE dataset_research SET status='failed',error='Superseded by a newer research version.',updated_at=? WHERE version<? AND status='queued'").bind(now,researchVersion).run();
   await this.env.DB.prepare(`INSERT OR IGNORE INTO dataset_research(run_id,version,project_id,created_at,updated_at) SELECT r.id,?,p.id,?,? FROM dataset_projects p JOIN feasibility_runs r ON r.id=p.current_run_id WHERE ${eligible}`).bind(researchVersion,now,now).run();
  }
@@ -18,7 +19,7 @@ export class ResearchRepository {
   await this.enqueue();
   await this.env.DB.batch([
    this.env.DB.prepare(`UPDATE dataset_research SET status='queued',attempts=0,error=NULL,retry_at=NULL,updated_at=? WHERE project_id=? AND version=? AND status='failed' AND run_id IN (SELECT r.id FROM dataset_projects p JOIN feasibility_runs r ON r.id=p.current_run_id WHERE ${eligible})`).bind(now,project,researchVersion),
-   this.env.DB.prepare("INSERT OR IGNORE INTO workspace_activity(entity_id,actor,action,status,details,created_at,event_key) SELECT project_id,?,'research_requested','queued',json_object('runId',run_id),?,?||run_id||updated_at FROM dataset_research WHERE project_id=? AND version=? AND status='queued'").bind(actor,now,'research-request-',project,researchVersion)
+   this.env.DB.prepare("INSERT OR IGNORE INTO workspace_activity(entity_id,project_id,actor,action,status,details,created_at,event_key) SELECT project_id,project_id,?,'research_requested','queued',json_object('runId',run_id),?,?||run_id||updated_at FROM dataset_research WHERE project_id=? AND version=? AND status='queued'").bind(actor,now,'research-request-',project,researchVersion)
   ]);
   return this.get(project);
  }
@@ -34,7 +35,7 @@ export class ResearchRepository {
   const now=new Date().toISOString(),status=report?'completed':job.attempts<3?'queued':'failed';
   await this.env.DB.batch([
    this.env.DB.prepare('UPDATE dataset_research SET status=?,report=?,error=?,lease_until=NULL,retry_at=?,updated_at=? WHERE run_id=? AND version=? AND lease_token=? AND status=\'running\'').bind(status,report?JSON.stringify(report):null,error,new Date(Date.now()+job.attempts*60000).toISOString(),now,job.run_id,researchVersion,job.lease_token),
-   this.env.DB.prepare("INSERT OR IGNORE INTO workspace_activity(entity_id,actor,action,status,details,created_at,event_key) SELECT project_id,'system','research_'||?, ?,json_object('runId',run_id,'error',error),?,? FROM dataset_research WHERE run_id=? AND version=? AND lease_token=? AND updated_at=?").bind(status,status,now,'research-'+job.lease_token,job.run_id,researchVersion,job.lease_token,now)
+   this.env.DB.prepare("INSERT OR IGNORE INTO workspace_activity(entity_id,project_id,actor,action,status,details,created_at,event_key) SELECT project_id,project_id,'system','research_'||?, ?,json_object('runId',run_id,'error',error),?,? FROM dataset_research WHERE run_id=? AND version=? AND lease_token=? AND updated_at=?").bind(status,status,now,'research-'+job.lease_token,job.run_id,researchVersion,job.lease_token,now)
   ]);
  }
 }

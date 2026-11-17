@@ -594,3 +594,8 @@ it('downloads a stored research brief and rejects unavailable/stale reports',asy
 it('supersedes queued old research generations while preserving completed history',async()=>{
  const f=await researchFixture();await f.service.repo.run("INSERT INTO dataset_research(run_id,version,project_id,status,created_at,updated_at) VALUES('research-run',1,'research','queued','old','old')");await f.research.enqueue();expect((await f.research.get('research')).version).toBe(2);expect(f.sqlite.prepare('SELECT status FROM dataset_research WHERE version=1').get()!.status).toBe('failed');expect((await f.research.claim()).version).toBe(2);
 });
+it('links research outcomes to their datasets and repairs early activity rows',async()=>{
+ const f=await researchFixture();await f.research.enqueue();const job=await f.research.claim();await f.research.finish(job,{...researchOutput} as any,null);
+ const activity=await f.service.repo.activityPage(0,'research');expect(activity.some(a=>a.action==='research_completed'&&a.dataset_name==='Flowers'&&a.project_id==='research')).toBe(true);
+ await f.service.repo.run("UPDATE workspace_activity SET project_id=NULL WHERE action='research_completed'");await f.research.enqueue();expect((await f.service.repo.activityPage(0,'research')).some(a=>a.action==='research_completed')).toBe(true);
+});
