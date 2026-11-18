@@ -24,7 +24,7 @@ Dataset details expose provenance, settings, results, artifacts and run history.
 - Daily defaults: disabled, 08:00 America/Los_Angeles, outstanding target 10, download cap 5, attempt budget 15, total analysis cap 10. New downloads reserve analysis slots; remaining capacity processes existing unprocessed datasets oldest first. Run now uses the same daily allowance.
 - Local runner uses the same Python engine; dataset download is separate and local results are not uploaded.
 
-Advanced navigation retains metadata catalog, uploads, experiment runs, methodology and infrastructure checks. Old project/run links and APIs remain compatible. Future connector candidates: Zenodo, OpenML/UCI and TFDS/Torchvision; no adapters are promised for these.
+Advanced navigation retains metadata catalog, Feasibility check, experiment runs, methodology and infrastructure checks. Old project/run links and APIs remain compatible. Zenodo and UCI support public image-classification ZIP discovery. Future connector candidates: OpenML and TFDS/Torchvision.
 
 Student assignment is free text (up to 150 characters), with explicit Assign and Unassign actions on details and bulk selections. It does not require a student account. Ready usable inventory means completed, Good, unassigned, non-archived datasets with stored bytes. Usable-inventory daily rules fetch up to their daily cap when below the threshold; these are independent of the older outstanding-work rules.
 
