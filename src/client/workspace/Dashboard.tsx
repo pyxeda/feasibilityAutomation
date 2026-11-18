@@ -6,7 +6,7 @@ import {FailureRecoveryEditor,recoveryAction} from './FailureRecovery';
 import {Header,Notice} from './common';
 import {percentage} from './selection';
 import {QualityOverride} from './QualityOverride';
-import {datasetType,PrimaryMetric} from './DatasetMetadata';
+import {datasetType,PrimaryMetric,DatasetSize} from './DatasetMetadata';
 
 type Selection={subject?:string;state?:DashboardState};
 const selectionTitle=({subject,state}:Selection)=>[subject??'All categories',state?dashboardLabels[state]:'All states'].join(' · ');
@@ -30,9 +30,9 @@ function DatasetList({selection,onClose,onChanged}:{selection:Selection;onClose:
 export function DashboardDatasetTable({datasets,state,onClose,onSaved}:{datasets:any[];state?:DashboardState;onClose:()=>void;onSaved:()=>void}){
  const [recovering,setRecovering]=useState<any>(null);
  const failed=state==='failed',running=state==='in_progress';
- const columns=failed?['Dataset','Type','Category','Primary metric','Failure reason','Recovery']:running?['Dataset','Type','Category','Primary metric','Status','ETA remaining','Last step completed']:['Dataset','Type','Category','Primary metric','Status','Student',''];
+ const columns=failed?['Dataset','Type','Stored sample','Category','Primary metric','Failure reason','Recovery']:running?['Dataset','Type','Stored sample','Category','Primary metric','Status','ETA remaining','Last step completed']:['Dataset','Type','Stored sample','Category','Primary metric','Status','Student',''];
  return <>{recovering&&<FailureRecoveryEditor key={recovering.current_run_id} dataset={recovering} onCancel={()=>setRecovering(null)} onSaved={()=>{setRecovering(null);onSaved();}}/>}<div className="table-wrap"><table><thead><tr>{columns.map((label,i)=><th key={i}>{label}</th>)}</tr></thead><tbody>{datasets.map(p=><tr key={p.id}>
- <td><a onClick={onClose} href={'#datasets/'+encodeURIComponent(p.id)}>{p.name}</a></td><td>{datasetType(p)}</td><td>{p.subject_area}</td><td><PrimaryMetric dataset={p} onClick={onClose}/></td>
+ <td><a onClick={onClose} href={'#datasets/'+encodeURIComponent(p.id)}>{p.name}</a></td><td>{datasetType(p)}</td><td><DatasetSize dataset={p}/></td><td>{p.subject_area}</td><td><PrimaryMetric dataset={p} onClick={onClose}/></td>
  {failed?<><td className="failure-reason">{p.error||'Failure details unavailable'}</td><td>{recoveryAction(p)?<button className="secondary" onClick={()=>setRecovering(p)}>{recoveryAction(p)}</button>:<a onClick={onClose} href={'#datasets/'+encodeURIComponent(p.id)+'?tab=settings'}>Inspect dataset</a>}</td></>:<><td>{title(p.stage)}{p.quality_override&&<small>Manual override</small>}</td>{running?<><td title={p.progress?.eta?.basis}>{etaLabel(p.progress?.eta)}</td><td>{lastCompletedStep(p.progress?.lastCompletedEvent)}</td></>:<><td>{p.assigned_to??'—'}</td><td><QualityOverride dataset={p} onSaved={onSaved}/></td></>}</>}
  </tr>)}{!datasets.length&&<tr><td colSpan={columns.length}>No datasets</td></tr>}</tbody></table></div></>;
 }

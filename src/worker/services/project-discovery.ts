@@ -1,3 +1,4 @@
+import {discoverPublicDatasets} from '../adapters/public-datasets';
 import {inspectMetadata} from './dataset-preflight';
 import {sourceSpec} from '../../shared/projects';
 
@@ -6,7 +7,8 @@ export class DiscoveryError extends Error {
 }
 const MAX_BODY=4*1024*1024;
 const clean=(value:unknown,max=2000)=>typeof value==='string'?value.slice(0,max):'';
-export async function discoverProjects(provider:'kaggle'|'huggingface',query:string,limit:number,cursor?:string){
+export async function discoverProjects(provider:'kaggle'|'huggingface'|'zenodo'|'uci',query:string,limit:number,cursor?:string){
+ if(provider==='zenodo'||provider==='uci'){try{return await discoverPublicDatasets(provider,query,limit,cursor);}catch(error){throw new DiscoveryError(error instanceof Error?error.message:'Public metadata search failed');}}
  const url=new URL(provider==='kaggle'?'https://www.kaggle.com/api/v1/datasets/list':'https://huggingface.co/api/datasets');
  url.searchParams.set('search',query);
  if(provider==='kaggle')url.searchParams.set('page',cursor&&/^\d+$/.test(cursor)?cursor:'1');

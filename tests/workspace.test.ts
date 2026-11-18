@@ -599,3 +599,46 @@ it('links research outcomes to their datasets and repairs early activity rows',a
  const activity=await f.service.repo.activityPage(0,'research');expect(activity.some(a=>a.action==='research_completed'&&a.dataset_name==='Flowers'&&a.project_id==='research')).toBe(true);
  await f.service.repo.run("UPDATE workspace_activity SET project_id=NULL WHERE action='research_completed'");await f.research.enqueue();expect((await f.service.repo.activityPage(0,'research')).some(a=>a.action==='research_completed')).toBe(true);
 });
+
+describe('source options, snapshot sizes and extension backfill',()=>{
+ it('adds enabled source choices through authenticated routes and retains source validation',async()=>{
+  const f=fixture();const sources=await (await f.request('/sources')).json() as any;
+  for(const provider of ['zenodo','uci'])expect(sources.items.find((s:any)=>s.id===provider)).toMatchObject({provider,enabled:true,kind:'search'});
+  expect((await f.request('/sources','POST',{name:'Bad',kind:'search',provider:'arbitrary'})).status).toBe(400);
+  expect((await f.request('/sources','POST',{name:'Zenodo saved query',kind:'search',provider:'zenodo',query:'plant disease'})).status).toBe(201);
+ });
+ it('backfills app/hardware ideas for old and promoted Good runs without altering study plans or active work',async()=>{
+  const f=fixture();for(const id of ['old','promoted']){await f.project(id);await f.service.queue(id,'analysis','alice@example.com',id+'-analysis');await updateRun(f.env,id+'-analysis','completed',null,{holdoutMetrics:{accuracy:id==='old'?.9:.7}});}
+  await f.service.overrideQuality('promoted',{runId:'promoted-analysis'},'alice@example.com','promote');
+  const old=f.sqlite.prepare('SELECT ideas FROM dataset_project_ideas WHERE run_id=?').get('old-analysis')!.ideas;
+  f.sqlite.exec('DELETE FROM dataset_extension_ideas');await f.project('active');await f.service.queue('active','analysis','alice@example.com','active-run');
+  await backfillProjectIdeas(f.env);await backfillProjectIdeas(f.env);
+  expect(f.sqlite.prepare('SELECT COUNT(*) n FROM dataset_extension_ideas').get()!.n).toBe(2);
+  expect(f.sqlite.prepare('SELECT ideas FROM dataset_project_ideas WHERE run_id=?').get('old-analysis')!.ideas).toBe(old);
+  expect(f.sqlite.prepare('SELECT status FROM feasibility_runs WHERE id=?').get('active-run')!.status).toBe('queued');
+  const detail=await f.service.repo.detail('old');expect((detail!.extensionIdeas as any).app.title).toContain('Flowers');
+  await f.service.queue('old','analysis','alice@example.com','new-run');await backfillProjectIdeas(f.env);expect((await f.service.repo.detail('old'))!.extensionIdeas).toBeNull();expect(f.sqlite.prepare('SELECT COUNT(*) n FROM dataset_extension_ideas').get()!.n).toBe(2);
+ });
+ it('reads sizes from the current immutable snapshot, never from an unrelated run or older snapshot',async()=>{
+  const f=fixture();const p=await f.project();await f.service.repo.snapshot(p,{id:'fetch-stats',created_at:'2026-11-01'},{size:2340000},{imageCount:120});
+  for(const data of [await f.service.repo.dataset(p.id),(await f.service.repo.datasets({search:'',subject:'',filter:'',archived:'no',page:1,pageSize:25,sort:'name',direction:'asc'})).datasets[0],(await f.service.repo.dashboardDatasets({subject:'Plants',state:undefined,page:1,pageSize:25})).datasets[0]])expect(data).toMatchObject({dataset_bytes:2340000,sample_count:120});
+  await f.service.repo.run('UPDATE dataset_projects SET dataset_key=? WHERE id=?','new-snapshot',p.id);expect(await f.service.repo.dataset(p.id)).toMatchObject({dataset_bytes:null,sample_count:null});
+ });
+ it('recovers validated counts from an uploaded analysis while preserving unknown counts on unfinished uploads',async()=>{
+  const f=fixture();await f.project();await f.service.queue('dataset1','analysis','alice@example.com','count-run');await updateRun(f.env,'count-run','completed',null,{inspection:{originalCounts:{a:30,b:40}},holdoutMetrics:{accuracy:.9}});
+  expect(await f.service.repo.dataset('dataset1')).toMatchObject({sample_count:70});await f.project('other');expect(await f.service.repo.dataset('other')).toMatchObject({sample_count:null});
+ });
+});
+
+it('applies source/options migration to populated data without changing existing sources, jobs or study ideas',()=>{
+ const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');
+ for(const file of readdirSync('migrations').filter(f=>f.endsWith('.sql')&&f<'0021').sort())db.exec(readFileSync('migrations/'+file,'utf8'));
+ db.exec(`INSERT INTO workspace_settings VALUES('zenodo','source','Custom Zenodo','{"kind":"search","provider":"zenodo","enabled":false}','old','old');
+ INSERT INTO dataset_projects(id,name,subject_area,source_provider,source_repository,source_spec,fetch_limits,analysis_config,created_by,created_at,updated_at,stage,current_run_id) VALUES('old-project','Old','Plants','upload','old-run','{}','{}','{}','staff','old','old','analyzing','old-run');
+ INSERT INTO feasibility_runs(id,owner,name,status,config,created_at,updated_at,project_id,job_kind) VALUES('old-run','staff','Old','running','{}','old','old','old-project','analysis');
+ INSERT INTO dataset_project_ideas VALUES('old-run','old-project',1,'[{"type":"Science fair"}]','old');`);
+ db.exec(readFileSync('migrations/0021_source_options_and_extension_ideas.sql','utf8'));
+ expect(db.prepare("SELECT status FROM feasibility_runs WHERE id='old-run'").get()!.status).toBe('running');
+ expect(db.prepare("SELECT config FROM workspace_settings WHERE id='zenodo'").get()!.config).toContain('"enabled":false');
+ expect(db.prepare('SELECT COUNT(*) n FROM dataset_project_ideas').get()!.n).toBe(1);expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);db.close();
+});

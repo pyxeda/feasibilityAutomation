@@ -80,7 +80,7 @@ Lifecycle: discovered → fetch queued/fetching → fetched → analysis queued/
 
 **Operational control** groups all projects by subject, stage, quality, assignment and dataset-fetched date (UTC). Filtered project lists show at most 500 rows with an explicit truncation notice; operational counts cover the full database. Stored standalone uploads are now shared with their original run history after R2 verification.
 
-Suggested future discovery sources: TensorFlow Datasets/Torchvision benchmarks, Zenodo versioned research records, OpenML and UCI. These are suggestions, not implemented automatic adapters; verify each dataset's labels, license and access requirements.
+Zenodo and UCI are supported for public image-classification ZIP discovery. Additional future options: TensorFlow Datasets/Torchvision benchmarks and OpenML; verify each dataset's labels, license and access requirements.
 
 ## Shared workspace (0.3)
 
