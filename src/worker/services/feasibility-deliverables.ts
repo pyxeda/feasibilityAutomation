@@ -1,0 +1,146 @@
+import {runConfig} from '../../shared/contracts';
+import sources from '../generated/local-runner.json';
+
+export type FeasibilityDeliverableInput={
+ datasetName:string;runId:string;createdAt:string;measuredAccuracy:number|null;qualityThreshold:number;
+ results?:unknown;config?:unknown;sourceUrl?:string|null;snapshotId?:string|null;datasetSha256?:string|null;dataLimits?:{maxFiles:number;maxExtractedBytes?:number};
+};
+const utf8=new TextEncoder();
+const object=(value:unknown):Record<string,unknown>=>value!==null&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:{};
+const finite=(v:unknown):number|null=>typeof v==='number'&&Number.isFinite(v)?v:null;
+const fraction=(v:unknown):number|null=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=1?v:null;
+const count=(v:unknown):number|null=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0?v:null;
+const pct=(v:unknown)=>{const n=fraction(v);return n===null?'Not recorded':(100*n).toFixed(1)+'%';};
+const numberText=(v:unknown)=>count(v)?.toLocaleString('en-US')??'Not recorded';
+function plain(v:unknown,n=180){
+ return typeof v==='string'?v.normalize('NFKC').replace(/[\p{Cc}\p{Cf}]/gu,' ').replace(/\s+/g,' ').trim().slice(0,n):'';
+}
+function publicOrigin(v:unknown){
+ if(typeof v!=='string')return '';
+ // Report links include no search parameters, fragments, usernames, or passwords.
+ // Clip to the origin: paths or link labels can also contain credentials or IDs.
+ try{const u=new URL(v);return u.protocol==='https:'&&!u.username&&!u.password?plain(u.origin):'';}catch{return '';}
+}
+function dateText(v:unknown){const iso=plain(v,35);return /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(iso)?iso:'Not recorded';}
+function inputConfig(input:FeasibilityDeliverableInput){
+ for(const value of [object(input.results).config,input.config]){
+  let raw=value;
+  if(typeof raw==='string'&&raw.length<=4096){try{raw=JSON.parse(raw);}catch{continue;}}
+  const data=object(raw);
+  // Legacy rows with no saved seed/time budget are not silently replayed using defaults.
+  if(!Object.hasOwn(data,'seed')||!Object.hasOwn(data,'maxRunSeconds')||!Object.hasOwn(data,'learningRates'))continue;
+  const evidence=object(input.results);
+  const protocol=data.trainingProtocol??(evidence.architecture==='resnet152'?'resnet152-v1':evidence.protocol==='feature-screen-v1'?'feature-screen-v1':undefined);
+  if(!protocol)continue;
+  const parsed=runConfig.safeParse({...data,trainingProtocol:protocol});
+  if(parsed.success)return parsed.data;
+ }
+}
+function report(input:FeasibilityDeliverableInput){
+ const result=object(input.results),m=object(result.holdoutMetrics),sampling=object(result.sampling),balance=object(result.balance);
+ const train=count(sampling.finalTrainImages)??count(balance.trainCount);
+ const matrix=Array.isArray(m.confusionMatrix)&&m.confusionMatrix.length<=100?m.confusionMatrix:null;
+ const matrixCount=matrix&&matrix.every(row=>Array.isArray(row)&&row.length===matrix.length&&row.every(cell=>count(cell)!==null))
+   ?matrix.reduce((a:number,row:unknown)=>a+(row as number[]).reduce((n,c)=>n+c,0),0):null;
+ const holdout=count(sampling.holdoutImages)??count(balance.testCount)??count(balance.holdoutCount)??count(result.holdoutCount)??count(matrixCount);
+ const macro=object(m.macro);
+ const checked=fraction(input.measuredAccuracy);
+ const threshold=fraction(input.qualityThreshold);
+ const status=checked===null||threshold===null?'Insufficient evidence to compare with the quality threshold':checked>=threshold?'Meets quality threshold':'Below quality threshold';
+ const config=inputConfig(input);
+ const protocol=/^(?:resnet152|feature-screen-v1|resnet152-v1|resnet18)$/.test(plain(result.protocol??result.architecture))
+   ?plain(result.protocol??result.architecture):config?.trainingProtocol??'Not recorded';
+ const rates=Array.isArray(result.trials)?result.trials.slice(0,20).map(object):[];
+ const selected=finite(result.selectedLearningRate)??finite(result.selectedRegularizationAlpha);
+ const trial=rates.find(t=>selected!==null&&(t.learningRate===selected||t.regularizationAlpha===selected));
+ const src=publicOrigin(input.sourceUrl);
+ return [
+  'IMAGE CLASSIFICATION | EXPERIMENT RECORD',
+  'Dataset: '+(plain(input.datasetName)||'Unnamed dataset'),
+  'Run: '+(plain(input.runId,100)||'Not recorded'),
+  'Run date (UTC): '+dateText(input.createdAt),
+  'Snapshot: '+(plain(input.snapshotId,100)||'Not recorded'),
+  ...(src?['Source site: '+src]:[]),
+  '',
+  'DECISION',
+  status+'. Notebook eligibility uses the measured holdout and threshold recorded for this run; it is not a scientific approval.',
+  'Holdout accuracy: '+pct(checked)+' | Quality threshold: '+pct(threshold),
+  '',
+  'OBSERVED RESULTS',
+  'Protocol: '+protocol+' | Training: '+numberText(train)+' | Holdout: '+numberText(holdout)+' images',
+  'Macro precision: '+pct(macro.precision??m.precisionMacro)+' | Macro recall: '+pct(macro.recall??m.recallMacro)+' | Macro F1: '+pct(macro.f1??m.f1Macro),
+  'Selected mean cross-validation accuracy: '+pct(trial?.meanAccuracy),
+  ...(holdout!==null&&holdout<30?['CAUTION: Fewer than 30 held-out images. The score is an unstable estimate; do not treat it as a performance guarantee.']:[]),
+  '',
+  'METHOD',
+  'The trainer removes exact image duplicates, balances classes and keeps an untouched holdout. Model selection uses five folds of training/validation. The final model is refit before the holdout is evaluated.',
+  'A downloaded snapshot and run configuration reproduce the protocol, not necessarily the identical numerical result. The deployed trainer is pinned to a container; the bundled local trainer, libraries and hardware can differ. Verify the split against the original manifest.',
+  '',
+  'LIMITATIONS AND NEXT CHECKS',
+  'This screening result does not establish novelty, causality, or external validity. Near-duplicate, subject or collection-group leakage can remain. Review image rights before any use.',
+  'Before comparing with a publication or a second pipeline, align the data snapshot, exact holdout and evaluation metrics. Do not tune on the holdout; use a new held-out dataset if this score is used to revise the design.',
+  'Download the run manifest and raw results in the app for split and metric details.'
+ ];
+}
+function pdfSafe(value:string){
+ return value.normalize('NFKD').replace(/\p{M}/gu,'').replace(/[\u2018\u2019]/g,"'").replace(/[\u2013\u2014]/g,'-').replace(/[^\x20-\x7e]/g,'?');
+}
+function wrap(line:string,max=88){
+ const words=pdfSafe(line).split(' '),lines:string[]=[];
+ let current='';
+ for(let word of words){
+  if(current&&current.length+word.length+1>max){lines.push(current);current='';}
+  while(word.length>max){lines.push(word.slice(0,max));word=word.slice(max);}
+  if(!word)continue;
+  current+=(current?' ':'')+word;
+ }
+ lines.push(current);
+ return lines;
+}
+export function buildFeasibilityPdf(input:FeasibilityDeliverableInput):Uint8Array{
+ const lines=report(input).flatMap(l=>wrap(l)).slice(0,92);
+ const pages: string[][]=[];
+ for(let i=0;i<lines.length;i+=44)pages.push(lines.slice(i,i+44));
+ const escape=(s:string)=>s.replace(/[\\()]/g,'\\$&');
+ const objects=['<< /Type /Catalog /Pages 2 0 R >>','', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+ const pageIds:number[]=[];
+ for(const [i,page] of pages.entries()){
+  const pageId=objects.length+1;
+  pageIds.push(pageId);
+  objects.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents '+(pageId+1)+' 0 R >>');
+  const stream='BT /F1 18 Tf 48 749 Td (Feasibility report) Tj ET\nBT /F1 10 Tf 13 TL 48 718 Td\n'+
+   page.map(l=>'('+escape(l)+') Tj T*').join('\n')+'\nET\nBT /F1 9 Tf 48 35 Td (Schovia | '+(i+1)+' / '+pages.length+') Tj ET\n';
+  objects.push('<< /Length '+stream.length+' >>\nstream\n'+stream+'endstream');
+ }
+ objects[1]='<< /Type /Pages /Kids ['+pageIds.map(id=>id+' 0 R').join(' ')+'] /Count '+pageIds.length+' >>';
+ let body='%PDF-1.4\n';
+ const offsets=[0];
+ for(const [i,o] of objects.entries()){offsets.push(body.length);body+=(i+1)+' 0 obj\n'+o+'\nendobj\n';}
+ const xref=body.length;
+ body+='xref\n0 '+offsets.length+'\n0000000000 65535 f \n'+offsets.slice(1).map(n=>String(n).padStart(10,'0')+' 00000 n \n').join('')+
+  'trailer\n<< /Size '+offsets.length+' /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF\n';
+ return utf8.encode(body);
+}
+
+export function buildFeasibilityNotebook(input:FeasibilityDeliverableInput):Uint8Array{
+ const config=inputConfig(input);
+ const validHash=typeof input.datasetSha256==='string'&&/^[a-f0-9]{64}$/i.test(input.datasetSha256)?input.datasetSha256.toLowerCase():null;
+ const modelKit=Object.fromEntries(Object.entries(sources).filter(([k])=>['time_budget.py','feature_screen.py','engine.py','run.py','requirements.txt'].includes(k)));
+ const cells:unknown[]=[];
+ const add=(cell_type:'markdown'|'code',source:string)=>{
+  cells.push({id:'step-'+(cells.length+1),cell_type,metadata:{},source,
+   ...(cell_type==='code'?{execution_count:null,outputs:[]}:{} )});
+ };
+ add('markdown','# Reproduce an image classification feasibility run\n\nThis notebook reruns the saved protocol on the original dataset snapshot. In the authenticated feasibility app, open **Results & logs**, select this run, and download its **evaluation-dataset.zip** snapshot and **training-kit.zip**. The notebook contains the same local runner; keep the kit for command-line replay. Optionally download the original **manifest.json** to compare split membership. No dataset, API key or app login is contained in this notebook. Run it in a private local Python 3.11+ Jupyter environment; opening it on a hosted service moves data to that service only if you choose to upload it.\n\n## Recorded observations\n\n'+report(input).filter(l=>l.length>0).map(l=>'    '+l).join('\n')+'\n');
+ add('markdown','## 1. Set up the pinned runner\n\nRun this once to write the trusted runner files into a new private temporary directory. Review the requirements and install them in a dedicated virtual environment if needed. Package installation and the first download of official ImageNet weights require network access unless pre-cached. The notebook does not install packages automatically.');
+ // JSON is emitted as an escaped literal piped through json.loads; metadata never becomes Python syntax.
+ const payload=JSON.stringify({files:modelKit,config:config??null,dataset:{sha256:validHash,qualityThreshold:fraction(input.qualityThreshold)??.8,dataLimits:input.dataLimits}});
+ const codeLiteral=JSON.stringify(payload).replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029');
+ add('code','import json, subprocess, sys, tempfile\nfrom pathlib import Path\n\nbundle = json.loads('+codeLiteral+')\nworkspace = Path(tempfile.mkdtemp(prefix="feasibility-replay-"))\nfor name, source in bundle["files"].items():\n    (workspace / name).write_text(source, encoding="utf-8")\nassert bundle["config"] is not None, "The saved run configuration is unavailable. Export it from the original run before relaunching; defaults cannot reproduce this run."\n(workspace / "config.json").write_text(json.dumps(bundle["config"]), encoding="utf-8")\n(workspace / "dataset.json").write_text(json.dumps(bundle["dataset"]), encoding="utf-8")\nprint("Requirements file:", workspace / "requirements.txt")\n');
+ add('markdown','## 2. Re-run the saved protocol\n\nSet the absolute path if evaluation-dataset.zip is not next to this notebook or has been renamed. This may take several hours on CPU. The runner verifies the snapshot SHA-256 when it was recorded.');
+ add('code','dataset = Path("evaluation-dataset.zip").resolve()\nassert dataset.is_file(), "Download the original snapshot as evaluation-dataset.zip first."\noutput = workspace / "results"\nsubprocess.run([sys.executable, str(workspace / "run.py"), str(dataset), "--output", str(output)], cwd=workspace, check=True)\n');
+ add('markdown','## 3. Review the metrics and split\n\nCompare the rerun with the recorded observations above. If the original split manifest is available, compare training and holdout paths before treating this as an exact split match. Never select a model or adjust settings using the holdout.');
+ add('code','result = json.loads((output / "results.json").read_text())\nprint(json.dumps(result.get("holdoutMetrics", {}), indent=2))\noriginal_manifest = Path("manifest.json")\nif original_manifest.is_file():\n    original = json.loads(original_manifest.read_text())\n    replay = json.loads((output / "manifest.json").read_text())\n    for split in ("train", "holdout"):\n        before = sorted(x["path"] for x in original[split])\n        after = sorted(x["path"] for x in replay[split])\n        print(f"{split}: {len(after)} rows; exact path match: {before == after}")\n');
+ const nb={cells,metadata:{kernelspec:{name:'python3',language:'python',display_name:'Python 3'},language_info:{name:'python'}},nbformat:4,nbformat_minor:5};
+ return utf8.encode(JSON.stringify(nb,null,2)+'\n');
+}

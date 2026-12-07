@@ -8,10 +8,11 @@ function setup(active?:any){
  const fetch=vi.fn(async(url:string)=>new Response(JSON.stringify(url.includes('/events')?{events:[]}:{status:'running'})));
  const container={running:true,getTcpPort:()=>({fetch}),setInactivityTimeout:vi.fn(),destroy:vi.fn(),start:vi.fn(),images:{base:'image',recovery:'recovery-image',singlepass:'singlepass-image',continuation:'continuation-image'}};
  const storage={get:vi.fn(async(k:string)=>data.get(k)),put:vi.fn(async(k:string,v:any)=>{data.set(k,structuredClone(v));}),delete:vi.fn(async(k:string)=>data.delete(k)),setAlarm:vi.fn(),deleteAlarm:vi.fn()};
- let lock=Promise.resolve();const ctx={id:{toString:()=>'test-slot'},container,storage,blockConcurrencyWhile:(fn:any)=>{const next=lock.then(fn);lock=next.catch(()=>{});return next;}};
+ const background:Promise<unknown>[]=[];
+ let lock=Promise.resolve();const ctx={id:{toString:()=>'test-slot'},container,storage,waitUntil:(p:Promise<unknown>)=>{background.push(p);},blockConcurrencyWhile:(fn:any)=>{const next=lock.then(fn);lock=next.catch(()=>{});return next;}};
  const artifacts={get:vi.fn(async()=>({body:new ReadableStream({start(c){c.enqueue(new Uint8Array([1]));c.close();}}),size:1})),put:vi.fn()};
  const trainer=new Trainer(ctx as any,{ARTIFACTS:artifacts} as any);
- return {trainer,container,storage,fetch,artifacts,data};
+ return {trainer,container,storage,fetch,artifacts,data,background};
 }
 const req=(runId:string)=>new Request('https://worker/start',{method:'POST',body:JSON.stringify({runId})});
 beforeEach(()=>{vi.clearAllMocks();vi.mocked(claimRun).mockResolvedValue(true);vi.mocked(findRun).mockResolvedValue({status:'queued',config:JSON.stringify({maxRunSeconds:14400})} as any);});
@@ -143,4 +144,17 @@ it('persists the earned deadline before retryable event-storage failures',async(
  const state=continuationState(),f=setup(state);f.fetch.mockImplementation(async(url:string)=>url.includes('/events')?Response.json({events:new URL(url).searchParams.get('after')==='0'?[{sequence:1,event:grant(state)}]:[]}):Response.json({status:'running'}));
  vi.mocked(logEvent).mockRejectedValueOnce(new Error('R2 offline'));await f.trainer.alarm();expect(f.data.get('active')).toMatchObject({extended:true,cursor:0});expect(f.container.destroy).not.toHaveBeenCalled();
  await f.trainer.alarm();expect(f.data.get('active').cursor).toBe(1);expect(f.data.get('active').deadline).toBe(state.originalDeadline+60000);
+});
+
+it('automatically exports measured qualifying runs after freeing the trainer, without approval',async()=>{
+ const now=Date.now(),f=setup({runId:'qualified',kind:'analysis',phase:'running',started:now,deadline:now+100000,cursor:0});
+ const metrics={holdoutMetrics:{accuracy:.85},holdoutCount:30};
+ vi.mocked(findRun).mockResolvedValue({status:'completed',job_kind:'analysis',id:'qualified',name:'Practice images',created_at:'2026-11-18',config:'{}',input_spec:'{"qualityThreshold":0.85}'} as any);
+ f.fetch.mockImplementation(async(url:string)=>url.includes('/events')?Response.json({events:[]}):url.endsWith('/status')?Response.json({status:'completed',result:metrics}):new Response('artifact'));
+ await f.trainer.alarm();
+ expect(f.container.destroy).toHaveBeenCalledOnce();
+ await Promise.all(f.background);
+ expect(f.artifacts.put.mock.calls.map(c=>c[0])).toEqual(expect.arrayContaining([
+  'runs/qualified/deliverables/v1/feasibility-report.pdf','runs/qualified/deliverables/v1/feasibility-notebook.ipynb',
+ ]));
 });

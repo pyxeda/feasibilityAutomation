@@ -1,3 +1,4 @@
+import {prepareCompletedDeliverables,type DeliverableRun} from './run-deliverables';
 import {DurableObject} from 'cloudflare:workers';
 import {downloadInstance,preflightSource} from './dataset-preflight';
 import {sourceSpec} from '../../shared/projects';
@@ -124,7 +125,13 @@ export class Trainer extends DurableObject<Env>{
      if(r.ok)await this.env.ARTIFACTS.put(`runs/${state.runId}/${name}`,r.body);
      else if(status.status==='completed')throw new Error(`Missing ${name}`);else await r.body?.cancel();
     }
-    await updateRun(this.env,state.runId,status.status==='completed'?'completed':'failed',status.error??null,status.result);await this.stop();return;
+    await updateRun(this.env,state.runId,status.status==='completed'?'completed':'failed',status.error??null,status.result);
+    await this.stop();
+    if(state.kind!=='fetch'&&status.status==='completed')this.ctx.waitUntil((async()=>{
+     const row=await findRun(this.env,state.runId);
+     if(row)await prepareCompletedDeliverables(this.env,row as DeliverableRun,status.result);
+    })().catch(()=>console.warn(JSON.stringify({event:'deliverables_export_failed',runId:state.runId}))));
+    return;
    }
    if(Date.now()>=state.deadline){
     const log=await port.fetch('http://container/artifacts/log.jsonl',{signal:AbortSignal.timeout(10000)});if(log.ok)await this.env.ARTIFACTS.put(`runs/${state.runId}/log.jsonl`,log.body);else await log.body?.cancel();

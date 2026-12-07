@@ -124,3 +124,42 @@ it('requires verified Access for AI discussion, inventory and issue routes',asyn
  for(const path of ['/api/datasets/example/research','/api/datasets/example/discussion','/api/interests/inventory','/api/failures','/api/dashboard','/api/dashboard/datasets'])expect((await worker.fetch(new Request('https://feasibility.schovia.work'+path),env)).status).toBe(401);
  expect((await worker.fetch(new Request('https://feasibility.schovia.work/api/datasets/example/discussion',{method:'POST',body:JSON.stringify({message:'Help',requestKey:crypto.randomUUID()})}),env)).status).toBe(401);
 });
+
+it('offers image PDFs for measured runs and notebooks only at the recorded passing threshold, regardless of later labels',async()=>{
+ const f=fixture(),id=await f.create();
+ const root='/api/feasibility/runs/'+id+'/deliverables';
+ const save=f.sqlite.prepare("UPDATE feasibility_runs SET status=?,input_spec=?,result=? WHERE id=?");
+ const results=(accuracy:number)=>JSON.stringify({holdoutMetrics:{accuracy},holdoutCount:30});
+ save.run('completed',JSON.stringify({qualityThreshold:.85}),results(.84),id);
+ expect(await (await f.request(root)).json()).toMatchObject({report:true,notebook:false,measuredAccuracy:.84,qualityThreshold:.85});
+ expect((await f.request(root+'/feasibility-notebook.ipynb')).status).toBe(404);
+ const pdf=await f.request(root+'/feasibility-report.pdf');
+ expect(pdf.headers.get('content-type')).toBe('application/pdf');expect(await pdf.text()).toMatch(/^%PDF-/);
+ save.run('completed',JSON.stringify({qualityThreshold:.85}),results(.85),id);
+ f.objects.set('runs/'+id+'/dataset.zip',new TextEncoder().encode('snapshot'));
+ expect(await (await f.request(root)).json()).toMatchObject({report:true,notebook:true,snapshotAvailable:true});
+ const notebook=await f.request(root+'/feasibility-notebook.ipynb');
+ expect(notebook.status).toBe(200);expect(await notebook.json()).toMatchObject({nbformat:4});
+ expect(await (await f.request(root+'/evaluation-dataset.zip')).text()).toBe('snapshot');
+ expect((await f.request(root+'/training-kit.zip')).headers.get('content-type')).toBe('application/zip');
+ for(const path of [root,root+'/feasibility-notebook.ipynb',root+'/evaluation-dataset.zip']){
+  expect((await f.request(path,{},'another@example.com')).status).toBe(404);
+ }
+ expect(f.JOBS.send).not.toHaveBeenCalled();
+ expect(f.ARTIFACTS.put).not.toHaveBeenCalled(); // Historical downloads are computed, not written.
+ save.run('failed',JSON.stringify({qualityThreshold:.85}),results(.90),id);
+ expect(await (await f.request(root)).json()).toMatchObject({report:false,notebook:false});
+ expect((await f.request(root+'/feasibility-report.pdf')).status).toBe(404);
+});
+
+it('uses persisted holdout evidence for oversized results and never substitutes unrelated snapshot paths',async()=>{
+ const f=fixture(),id=await f.create();
+ f.sqlite.prepare("UPDATE feasibility_runs SET status='completed',input_spec=?,result=? WHERE id=?")
+  .run(JSON.stringify({datasetKey:'runs/unrelated/dataset.zip'}),JSON.stringify({artifact:'results.json'}),id);
+ f.sqlite.prepare('INSERT INTO feasibility_events(run_id,sequence,payload) VALUES(?,?,?)')
+  .run(id,2,JSON.stringify({event:'holdout_metrics',metrics:{accuracy:.9},images:42}));
+ f.objects.set('runs/unrelated/dataset.zip',new TextEncoder().encode('private'));
+ const root='/api/feasibility/runs/'+id+'/deliverables';
+ expect(await (await f.request(root)).json()).toMatchObject({report:true,notebook:true,measuredAccuracy:.9,snapshotAvailable:false});
+ expect((await f.request(root+'/evaluation-dataset.zip')).status).toBe(404);
+});

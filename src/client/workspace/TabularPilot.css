@@ -1,0 +1,7 @@
+@media print {
+ body:has(.tabular-output) .app-shell {display:block !important;width:auto !important;}
+ body:has(.tabular-output) .app-shell > .sidebar,
+ .tabular-pilot:has(.tabular-output) > :not(.tabular-output), .tabular-output button {display:none !important;}
+ body:has(.tabular-output) .tabular-pilot {color:black !important;background:white !important;border:none !important;padding:0 !important;box-shadow:none !important;}
+ .tabular-output {overflow-wrap:anywhere;}
+}

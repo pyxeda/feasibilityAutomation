@@ -1,3 +1,4 @@
+import {contentType,deliverableNames,deliverableStatus,getDeliverable,type DeliverableName,type DeliverableRun} from '../services/run-deliverables';
 import {WorkspaceService} from '../services/workspace';
 import {Hono} from 'hono';
 import {createRun} from '../../shared/contracts';
@@ -12,3 +13,20 @@ feasibility.put('/runs/:id/dataset',async c=>{const id=c.req.param('id');const r
 feasibility.post('/runs/:id/start',async c=>{if(c.env.TRAINING_ENABLED!=='true')return c.json({error:'Training runtime is not configured yet'},503);const id=c.req.param('id'),run=await findRun(c.env,id,c.get('identity').email);if(run?.status==='receiving')return c.json({error:'Upload is in progress'},409);if(run&&['queued','running','completed'].includes(run.status))return c.json({status:run.status},202);if(run?.status!=='uploading')return c.json({error:'Use the dataset page to retry this analysis'},409);await new WorkspaceService(c.env).shareUpload(id,true);return c.json({status:'queued'},202);});
 feasibility.get('/runs/:id/events',async c=>{const after=Number(c.req.query('after')??-1);if(!Number.isSafeInteger(after)||after < -1)return c.json({error:'Event cursor must be an integer at least -1'},400);return c.json((await c.env.DB.prepare('SELECT sequence,payload FROM feasibility_events WHERE run_id=? AND sequence>? ORDER BY sequence LIMIT 500').bind(c.req.param('id'),after).all()).results);});
 feasibility.get('/runs/:id/artifacts/:name',async c=>{const name=c.req.param('name');if(!['model.pt','manifest.json','results.json','log.jsonl','dataset.zip','fetch.json'].includes(name))return c.json({error:'Not found'},404);const obj=await c.env.ARTIFACTS.get(`runs/${c.req.param('id')}/${name}`);return obj?new Response(obj.body,{headers:{'content-type':name==='model.pt'?'application/octet-stream':name==='dataset.zip'?'application/zip':'application/json','content-disposition':`attachment; filename="${name}"`,'cache-control':'no-store'}}):c.json({error:'Artifact not available'},404);});
+
+feasibility.get('/runs/:id/deliverables',async c=>{
+ if(c.get('identity').kind==='service')return c.json({error:'User sign-in required'},403);
+ const run=await findRun(c.env,c.req.param('id'),c.get('identity').email);
+ if(!run)return c.json({error:'Run not found'},404);
+ return c.json(await deliverableStatus(c.env,run as DeliverableRun));
+});
+feasibility.get('/runs/:id/deliverables/:name',async c=>{
+ if(c.get('identity').kind==='service')return c.json({error:'User sign-in required'},403);
+ const name=c.req.param('name') as DeliverableName;
+ if(!deliverableNames.includes(name))return c.json({error:'Export not found'},404);
+ const run=await findRun(c.env,c.req.param('id'),c.get('identity').email);
+ if(!run)return c.json({error:'Run not found'},404);
+ const body=await getDeliverable(c.env,run as DeliverableRun,name);
+ return body?new Response(body,{headers:{'Content-Type':contentType(name),'Content-Disposition':'attachment; filename="'+name+'"','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}})
+  :c.json({error:'Export is not available for this run'},404);
+});

@@ -1,0 +1,109 @@
+export const TABULAR_LIMITS={bytes:750_000,rows:2_500,columns:48,features:24,classes:8,minPerClass:15} as const;
+export type TabularCsv={headers:string[];rows:string[][]};
+export function parseTabularCsv(source:string):TabularCsv{
+ if(new TextEncoder().encode(source).length>TABULAR_LIMITS.bytes)throw new Error("CSV exceeds 750 KB.");
+ const s=source.replace(/^\ufeff/,"");if(!s.trim()||s.includes("\0"))throw new Error("Choose a valid UTF-8 CSV.");
+ const rows:string[][]=[];let row:string[]=[],value="",quoted=false,closed=false;
+ const cell=()=>{row.push(value.trim());if(row.length>TABULAR_LIMITS.columns)throw new Error("CSV exceeds 48 columns.");value="";closed=false;};
+ const record=()=>{cell();if(row.some(Boolean))rows.push(row);if(rows.length>TABULAR_LIMITS.rows+1)throw new Error("CSV exceeds 2,500 data rows.");row=[];};
+ for(let i=0;i<s.length;i++){
+  const c=s[i];
+  if(quoted){
+   if(c==='"'){if(s[i+1]==='"'){value+='"';i++;}else{quoted=false;closed=true;}}else value+=c;
+  }else if(c===',')cell();
+  else if(c==='\n'||c==='\r'){if(c==='\r'&&s[i+1]==='\n')i++;record();}
+  else if(c==='"'){if(value||closed)throw new Error("Malformed CSV quote.");quoted=true;}
+  else if(closed)throw new Error("Malformed CSV after a closing quote.");
+  else value+=c;
+  if(value.length>500)throw new Error("CSV fields must be at most 500 characters.");
+ }
+ if(quoted)throw new Error("An input field is missing its closing quote.");
+ if(value||row.length||closed)record();
+ const headers=rows.shift();
+ if(!headers||headers.length<2||headers.some(h=>!h||h.length>80)||new Set(headers.map(h=>h.toLowerCase())).size!==headers.length)throw new Error("CSV needs distinct nonempty column names (at most 80 characters).");
+ if(!rows.length||rows.some(r=>r.length!==headers.length))throw new Error("Every data row must have the same number of fields as the header.");
+ return {headers,rows};
+}
+const missing=(cell:string)=>/^(?:|na|n\/a|null|nan)$/i.test(cell);
+const numberPattern=/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+const asNumber=(s:string)=>numberPattern.test(s)&&Math.abs(Number(s))<=1e15?Number(s):null;
+export function numericTabularColumns(table:TabularCsv,target:string){
+ return table.headers.filter((header,i)=>{
+  if(header===target||/(?:^|[^a-z])(?:id|index|uuid|identifier|date|timestamp|time)(?:$|[^a-z])/i.test(header))return false;
+  const present=table.rows.map(row=>row[i]).filter(x=>!missing(x));
+  return present.length>=Math.ceil(table.rows.length/2)&&present.every(s=>asNumber(s)!==null);
+ });
+}
+type Sample={row:number;label:string;values:(number|null)[]};
+export type TabularMetrics={accuracy:number;balancedAccuracy:number;macroF1:number;confusion:number[][]};
+export type TabularResult={
+ method:"standardized-nearest-centroid";target:string;features:string[];labels:string[];
+ rowCount:number;removedDuplicates:number;seed:number;threshold:number;metrics:TabularMetrics;baseline:TabularMetrics;
+ crossValidation:{accuracy:number;balancedAccuracy:number;macroF1:number}[];
+ manifest:{trainRows:number[];holdoutRows:number[];foldValidationRows:number[][]};holdoutSupport:{label:string;count:number}[];
+ gate:{passed:boolean;reasons:string[]};
+};
+const average=(xs:number[])=>xs.reduce((a,b)=>a+b,0)/xs.length;
+function fit(train:Sample[],labels:string[],size:number){
+ const sums=Array.from({length:size},(_,i)=>train.flatMap(r=>r.values[i]===null?[]:[r.values[i]!]));
+ if(sums.some(values=>!values.length))throw new Error("A training fold has an entirely empty feature. Remove sparse features and retry.");
+ const mean=sums.map(average),sd=sums.map((values,i)=>Math.sqrt(average(values.map(x=>(x-mean[i])**2)))||1);
+ const scale=(row:Sample)=>row.values.map((x,i)=>x===null?0:(x-mean[i])/sd[i]);
+ const classes=labels.map(label=>train.filter(r=>r.label===label).map(scale));
+ const centers=classes.map(rows=>Array.from({length:size},(_,i)=>average(rows.map(x=>x[i]))));
+ let largest=0;for(let i=1;i<classes.length;i++)if(classes[i].length>classes[largest].length)largest=i;
+ return {majority:labels[largest],predict(row:Sample){
+  const values=scale(row),distance=(center:number[])=>center.reduce((total,c,i)=>total+(c-values[i])**2,0);
+  let best=0,d=distance(centers[0]);for(let i=1;i<centers.length;i++){const x=distance(centers[i]);if(x<d){best=i;d=x;}}return labels[best];
+ }};
+}
+function metrics(rows:Sample[],predict:(row:Sample)=>string,labels:string[]):TabularMetrics{
+ const n=labels.length,m=Array.from({length:n},()=>Array<number>(n).fill(0)),idx=new Map(labels.map((label,i)=>[label,i]));
+ for(const row of rows)m[idx.get(row.label)!][idx.get(predict(row))!]++;
+ let correct=0;const recall:number[]=[],f1:number[]=[];
+ for(let i=0;i<n;i++){const tp=m[i][i],pos=m[i].reduce((a,b)=>a+b,0),pred=m.reduce((total,line)=>total+line[i],0);correct+=tp;recall.push(tp/pos);f1.push((2*tp)/(pred+pos));}
+ return {accuracy:correct/rows.length,balancedAccuracy:average(recall),macroF1:average(f1),confusion:m};
+}
+export function evaluateTabular(table:TabularCsv,options:{target:string;features:string[];qualityThreshold?:number;seed?:number}):TabularResult{
+ const {target,features}=options,seed=options.seed??42,threshold=options.qualityThreshold??.8;
+ if(!Number.isInteger(seed)||seed<1||seed>2_147_483_646)throw new Error("Seed must be a positive 32-bit integer.");
+ if(!Number.isFinite(threshold)||threshold<0||threshold>1)throw new Error("Quality threshold must be between 0 and 1.");
+ const targetIndex=table.headers.indexOf(target),eligible=new Set(numericTabularColumns(table,target));
+ if(targetIndex===-1)throw new Error("Choose a target column with class labels.");
+ if(!features.length||features.length>TABULAR_LIMITS.features||new Set(features).size!==features.length||features.some(f=>!eligible.has(f)))throw new Error("Select 1–24 eligible numeric features, excluding the target.");
+ const cols=features.map(f=>table.headers.indexOf(f)),groups=new Map<string,Sample[]>(),seen=new Map<string,string>();
+ let removedDuplicates=0;
+ for(let i=0;i<table.rows.length;i++){
+  const r=table.rows[i],label=r[targetIndex];
+  if(missing(label)||label.length>60)throw new Error("Class labels must be present and at most 60 characters.");
+  const values=cols.map(c=>asNumber(r[c]));
+  if(values.every(n=>n===null))throw new Error("A row has no selected feature values. Remove unusable rows or select more features.");
+  const key=JSON.stringify(values),prior=seen.get(key);
+  if(prior!==undefined){if(prior!==label)throw new Error("Identical feature rows have conflicting labels. Resolve them before evaluating.");removedDuplicates++;continue;}
+  seen.set(key,label);if(!groups.has(label))groups.set(label,[]);
+  groups.get(label)!.push({row:i+1,label,values});
+ }
+ if(groups.size<2||groups.size>TABULAR_LIMITS.classes||[...groups.values()].some(r=>r.length<TABULAR_LIMITS.minPerClass))throw new Error("Use 2–8 classes with at least 15 unique rows per class.");
+ if(cols.every((_,i)=>new Set([...groups.values()].flat().map(r=>r.values[i]).filter(v=>v!==null)).size<2))throw new Error("Selected features have no informative variation.");
+ const labels=[...groups.keys()].sort(),held:Sample[]=[],train:Sample[]=[],folds=Array.from({length:5},()=>[] as Sample[]);
+ let state=seed;
+ const shuffle=(rows:Sample[])=>{const a=[...rows];for(let i=a.length-1;i>0;i--){state=(Math.imul(state,1664525)+1013904223)>>>0;const j=Math.floor((state/4294967296)*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;};
+ for(const label of labels){
+  const g=shuffle(groups.get(label)!);const holdoutSize=Math.floor(g.length*.2);
+  held.push(...g.slice(0,holdoutSize));
+  const pool=g.slice(holdoutSize);train.push(...pool);
+  pool.forEach((x,i)=>folds[i%5].push(x));
+ }
+ const crossValidation=folds.map((validation,i)=>{
+  const {predict}=fit(folds.filter((_,j)=>j!==i).flat(),labels,cols.length);
+  const {accuracy,balancedAccuracy,macroF1}=metrics(validation,predict,labels);return {accuracy,balancedAccuracy,macroF1};
+ });
+ const model=fit(train,labels,cols.length),performance=metrics(held,model.predict,labels),baseline=metrics(held,()=>model.majority,labels);
+ const holdoutSupport=labels.map(label=>({label,count:held.filter(r=>r.label===label).length}));
+ const reasons:string[]=[];
+ if(held.length<30||holdoutSupport.some(s=>s.count<5))reasons.push("Holdout support is too small for the pilot gate: at least 30 total and 5 per class.");
+ if(performance.accuracy<threshold||performance.balancedAccuracy<threshold||average(crossValidation.map(f=>f.balancedAccuracy))<threshold)reasons.push("Holdout accuracy, holdout balanced accuracy, and mean CV balanced accuracy must all meet the selected threshold.");
+ if(performance.balancedAccuracy<=baseline.balancedAccuracy)reasons.push("Holdout balanced accuracy did not beat the training majority baseline.");
+ return {method:"standardized-nearest-centroid",target,features:[...features],labels,rowCount:table.rows.length,removedDuplicates,seed,threshold,metrics:performance,baseline,crossValidation,
+  manifest:{trainRows:train.map(r=>r.row),holdoutRows:held.map(r=>r.row),foldValidationRows:folds.map(rows=>rows.map(r=>r.row))},holdoutSupport,gate:{passed:!reasons.length,reasons}};
+}
