@@ -1,3 +1,4 @@
+import {resolveZenodoRecord} from '../adapters/public-datasets';
 import {importFailureReason} from '../../shared/import-failures';
 import {controls,qualityOverrideInput} from '../../shared/workspace';
 import {backfillProjectIdeas} from '../repositories/project-ideas';
@@ -81,14 +82,18 @@ export class WorkspaceService {
  async importURL(input:unknown,actor:string,id:string){return this.locked('orchestration',async()=>{
  const config=urlImport.parse(input),url=new URL(config.url);
  if(url.protocol!=='https:'||url.username||url.password||url.hash||(url.port&&url.port!=='443'))return fail('Use a public HTTPS dataset URL without credentials or a fragment',400);
- const parts=url.pathname.split('/').filter(Boolean);let source:Row;
+ const parts=url.pathname.split('/').filter(Boolean);let source:Row;let resolvedName:string|undefined;
  if(['kaggle.com','www.kaggle.com','huggingface.co','www.huggingface.co'].includes(url.hostname)){
  if(parts.length!==3||parts[0]!=='datasets')return fail('Use the dataset repository URL: https://provider/datasets/owner/name',400);
  source={provider:url.hostname.includes('kaggle')?'kaggle':'huggingface',repository:parts.slice(1).join('/')};
+ }else if(url.hostname==='zenodo.org'&&parts.length===2&&parts[0]==='records'&&/^\d{1,20}$/.test(parts[1])){
+  const metadata=await resolveZenodoRecord(parts[1]).catch(()=>null);
+  if(!metadata)return fail('This Zenodo record could not be resolved to one public ZIP. Paste the specific ZIP download link instead.',400);
+  resolvedName=metadata.name;source={provider:'zip',repository:metadata.url};
  }else source={provider:'zip',repository:url.href};
  source=sourceSpec.parse(source);const key=sourceKey(source),existing=await this.repo.registry(key);
  const projectId=existing?.project_id??'import-'+id;
- if(!existing&&!await this.repo.dataset(projectId))await this.repo.insertProject(projectId,actor,config.name??parts.at(-1)?.slice(0,150)??'Imported dataset',config.subjectArea,source,config.controls,null,key);
+ if(!existing&&!await this.repo.dataset(projectId))await this.repo.insertProject(projectId,actor,config.name??resolvedName??parts.at(-1)?.slice(0,150)??'Imported dataset',config.subjectArea,source,config.controls,null,key);
  const operation=await this.queue(projectId,'fetch',actor,'import-fetch-'+id,config.controls,null,'dedicated');
  return {...operation,datasetId:projectId,executionMode:'dedicated'};
  });}

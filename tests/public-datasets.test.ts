@@ -32,3 +32,16 @@ it('fails closed on redirects, oversized metadata and invalid envelopes',async()
   vi.stubGlobal('fetch',vi.fn(async()=>response));await expect(discoverProjects('zenodo','images',10)).rejects.toMatchObject({status:502});
  }
 });
+
+it('resolves an explicit public Zenodo record only when it contains one unambiguous ZIP',async()=>{
+ const {resolveZenodoRecord}=await import('../src/worker/adapters/public-datasets');
+ const dataset={id:17355839,metadata:{title:'fish',access_right:'open',resource_type:{type:'dataset'}},files:[{key:'fishdata.zip',size:394400000}]};
+ const fetcher=vi.fn(async(_url:URL)=>new Response(JSON.stringify(dataset),{headers:{'content-type':'application/json'}}));
+ vi.stubGlobal('fetch',fetcher);
+ try{
+  await expect(resolveZenodoRecord('17355839')).resolves.toEqual({name:'fish',url:'https://zenodo.org/records/17355839/files/fishdata.zip?download=1'});
+  expect(String(fetcher.mock.lastCall?.[0])).toBe('https://zenodo.org/api/records/17355839');
+  dataset.files.push({key:'other.zip',size:1});
+  await expect(resolveZenodoRecord('17355839')).resolves.toBeNull();
+ }finally{vi.unstubAllGlobals();}
+});

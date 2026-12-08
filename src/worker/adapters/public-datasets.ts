@@ -26,6 +26,18 @@ function zenodoCandidate(raw:unknown):PublicDatasetCandidate|null{
  const file=archives[0];if(!file.key||/[\\/]/.test(file.key))return null;
  return {name:text(m.title,150),provider:'zip',repository:`https://zenodo.org/records/${r.id}/files/${encodeURIComponent(file.key)}?download=1`,url:`https://zenodo.org/records/${r.id}`,description:text(m.description),license:m.license?.id??'Not specified',...(file.size===undefined?{}:{bytes:file.size})};
 }
+// Resolve an explicitly supplied public record without downloading its archive.
+export async function resolveZenodoRecord(recordId:string) {
+ if(!/^\d{1,20}$/.test(recordId))return null;
+ const raw=await official(new URL('https://zenodo.org/api/records/'+recordId),AbortSignal.timeout(12000));
+ const parsed=zenodoRecord.safeParse(raw);
+ if(!parsed.success||String(parsed.data.id)!==recordId)return null;
+ const {metadata,files}=parsed.data;
+ if(metadata.access_right!=='open'||metadata.resource_type.type!=='dataset')return null;
+ const archives=files.filter(f=>/\.zip$/i.test(f.key));
+ if(archives.length!==1||/[\\/]/.test(archives[0].key))return null;
+ return {name:text(metadata.title,150),url:'https://zenodo.org/records/'+recordId+'/files/'+encodeURIComponent(archives[0].key)+'?download=1'};
+}
 async function uciCandidate(raw:unknown,signal:AbortSignal):Promise<PublicDatasetCandidate|null>{
  const parsed=uciRecord.safeParse(raw);if(!parsed.success)return null;const r=parsed.data;
  const description=text([r.abstract,r.additional_info?.summary].filter(Boolean).join(' '));
