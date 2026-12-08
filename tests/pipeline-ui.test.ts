@@ -18,3 +18,13 @@ describe('pipeline status and limits',()=>{
   expect(html).toContain('value="20480"');expect(html).toContain('value="2000"');expect(html).toContain('value="30"');expect(html).toContain('value="1024"');expect(html).toContain('max="20"');
  });
 });
+
+it('renders useful active-run View content before the first trainer event',async()=>{
+ const {RunProgress,elapsedLabel}=await import('../src/client/RunProgress');
+ const html=renderToStaticMarkup(createElement(RunProgress,{run:{id:'run',status:'running'}}));
+ expect(html).toContain('Run progress');
+ expect(html).toContain('Waiting for the first progress update');
+ expect(html).toContain('No completed step yet');
+ expect(html).not.toContain('Download');
+ expect(elapsedLabel('2026-12-08T11:00:00Z','2026-12-08T12:14:00Z')).toBe('1 h 14 min');
+});

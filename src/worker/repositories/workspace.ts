@@ -133,7 +133,7 @@ export class WorkspaceRepository {
  COALESCE(SUM(feasibility='good' AND stage='completed' AND assigned_to IS NULL AND dataset_key IS NOT NULL),0) AS usable,
  COALESCE(SUM(feasibility='poor'),0) AS poor FROM dataset_projects WHERE archived_at IS NULL`);
  const counts=await this.all("SELECT job_kind,status,execution_mode,COUNT(*) AS count FROM feasibility_runs WHERE status IN ('queued','running') GROUP BY job_kind,status,execution_mode");
- const jobs=await this.all(`SELECT r.id,r.project_id,r.name,r.status,r.job_kind,r.execution_mode,r.trainer_slot,r.trainer_claimed_at,r.created_at,r.config,p.archived_at,
+ const jobs=await this.all(`SELECT r.id,r.project_id,r.name,r.status,r.job_kind,r.execution_mode,r.trainer_slot,r.trainer_claimed_at,r.created_at,r.finished_at,r.config,p.archived_at,
  (SELECT payload FROM feasibility_events e WHERE e.run_id=r.id ORDER BY sequence DESC LIMIT 1) AS latest_event,
  (SELECT json_object('event',json_extract(e.payload,'$.event'),'phase',json_extract(e.payload,'$.phase'),'epoch',json_extract(e.payload,'$.epoch'),'fold',json_extract(e.payload,'$.fold'),'stage',json_extract(e.payload,'$.stage'),'images',json_extract(e.payload,'$.images'),'index',json_extract(e.payload,'$.index'),'timestamp',json_extract(e.payload,'$.timestamp')) FROM feasibility_events e WHERE e.run_id=r.id AND json_extract(e.payload,'$.event') IN ('epoch','fold_metrics','features_extracted','model_selected','holdout_metrics','dataset_inspected','downsampled','file_downloaded','fetch_completed','source_preflight') ORDER BY sequence DESC LIMIT 1) AS last_completed_event,
  (SELECT COUNT(*) FROM feasibility_events e WHERE e.run_id=r.id AND json_extract(e.payload,'$.event')='fold_metrics') AS completedFolds,
@@ -147,7 +147,7 @@ export class WorkspaceRepository {
  }
  async progressForRuns(ids:string[]){
  if(!ids.length)return {jobs:[],asOf:timestamp()};
- const jobs=await this.all(`SELECT r.id,r.project_id,r.name,r.status,r.job_kind,r.execution_mode,r.trainer_slot,r.trainer_claimed_at,r.created_at,r.config,p.archived_at,
+ const jobs=await this.all(`SELECT r.id,r.project_id,r.name,r.status,r.job_kind,r.execution_mode,r.trainer_slot,r.trainer_claimed_at,r.created_at,r.finished_at,r.config,p.archived_at,
  (SELECT payload FROM feasibility_events e WHERE e.run_id=r.id ORDER BY sequence DESC LIMIT 1) AS latest_event,
  (SELECT json_object('event',json_extract(e.payload,'$.event'),'phase',json_extract(e.payload,'$.phase'),'epoch',json_extract(e.payload,'$.epoch'),'fold',json_extract(e.payload,'$.fold'),'stage',json_extract(e.payload,'$.stage'),'images',json_extract(e.payload,'$.images'),'index',json_extract(e.payload,'$.index'),'timestamp',json_extract(e.payload,'$.timestamp')) FROM feasibility_events e WHERE e.run_id=r.id AND json_extract(e.payload,'$.event') IN ('epoch','fold_metrics','features_extracted','model_selected','holdout_metrics','dataset_inspected','downsampled','file_downloaded','fetch_completed','source_preflight') ORDER BY sequence DESC LIMIT 1) AS last_completed_event,
  (SELECT COUNT(*) FROM feasibility_events e WHERE e.run_id=r.id AND json_extract(e.payload,'$.event')='fold_metrics') AS completedFolds,
@@ -162,13 +162,14 @@ export class WorkspaceRepository {
  'event',json_extract(payload,'$.event'),'timestamp',json_extract(payload,'$.timestamp'),
  'phase',json_extract(payload,'$.phase'),'stage',json_extract(payload,'$.stage'),
  'epoch',json_extract(payload,'$.epoch'),'learningRate',json_extract(payload,'$.learningRate'),
+ 'fold',json_extract(payload,'$.fold'),'workers',json_extract(payload,'$.workers'),'durationSeconds',json_extract(payload,'$.durationSeconds'),
  'images',json_extract(payload,'$.images'),'trainCount',json_extract(payload,'$.trainCount'),
  'holdoutCount',json_extract(payload,'$.holdoutCount'),'screeningTrainImages',json_extract(payload,'$.screeningTrainImages'),
  'deadline',json_extract(payload,'$.deadline'),'expand',json_extract(payload,'$.expand')) timing FROM (
  SELECT run_id,sequence,payload,ROW_NUMBER() OVER(PARTITION BY run_id,json_extract(payload,'$.event') ORDER BY sequence DESC) rank
  FROM feasibility_events WHERE run_id IN (${timingIds.map(()=>'?').join(',')})
- AND json_extract(payload,'$.event') IN ('epoch','fold_metrics','downsampled','sampling_started','sampling_decision','features_extracted','model_selected','holdout_metrics','fetch_completed','time_budget_extended')
- ) WHERE rank<=32 ORDER BY run_id,sequence`,...timingIds):[];
+ AND json_extract(payload,'$.event') IN ('epoch','fold_metrics','fold_parallelism','fold_started','downsampled','sampling_started','sampling_decision','features_extracted','model_selected','holdout_metrics','fetch_completed','time_budget_extended')
+ ) WHERE rank<=64 ORDER BY run_id,sequence`,...timingIds):[];
  const asOf=timestamp(),byRun=new Map<string,any[]>();
  for(const row of timings){const list=byRun.get(row.run_id)??[],event=parseJSON<Row>(row.timing);if(event.expand!==null)event.expand=!!event.expand;list.push(event);byRun.set(row.run_id,list);}
  return {jobs:jobs.map(({config,latest_event,last_completed_event,...r})=>({...r,lastCompletedEvent:parseJSON(last_completed_event,null),timeExtension:(byRun.get(r.id)??[]).find(e=>e.event==='time_budget_extended')??null,eta:estimateRunEta({...r,status:r.status,job_kind:r.job_kind,config:parseJSON<Row>(config)},byRun.get(r.id)??[],Date.parse(asOf)),totalFolds:5*(parseJSON<Row>(config).trainingProtocol==='feature-screen-v1'?3:new Set(parseJSON<Row>(config).learningRates??[.001,.0001]).size)*(r.expandedSample?2:1),latestEvent:parseJSON(latest_event,null)})),asOf};

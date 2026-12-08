@@ -2,15 +2,22 @@
 export const trainingSlots=['singleton','pool-2','pool-3','pool-4','pool-5','pool-6'];
 export const downloadSlots=['download-1','download-2'];
 
-export type ProgressRun={status:string;job_kind:string;trainer_slot?:string|null;completedFolds:number;totalFolds:number;latestEvent?:{event?:string;phase?:string;epoch?:number;images?:number;timestamp?:number}|null};
+export type ProgressRun={status:string;job_kind:string;trainer_slot?:string|null;completedFolds:number;totalFolds:number;latestEvent?:{event?:string;phase?:string;epoch?:number;fold?:number;stage?:string;workers?:number;images?:number;timestamp?:number}|null};
 export function progressLabel(run:ProgressRun){
  if(run.status==='queued')return run.trainer_slot?'Starting container':'Waiting for '+(run.job_kind==='fetch'?'download':'analysis')+' capacity';
  const event=run.latestEvent;
  if(run.job_kind==='analysis'){
+  if(event?.event==='fold_parallelism')return event.workers&&event.workers>1?`Preparing ${event.workers} parallel validation folds`:'Preparing validation folds';
+  if(event?.event==='fold_started')return `Validation fold ${event.fold??'—'} started · ${run.completedFolds}/${run.totalFolds} complete`;
+  if(event?.event==='dataset_inspected')return 'Images inspected · preparing stratified splits';
+  if(event?.event==='downsampled'||event?.event==='sampling_started')return 'Dataset prepared · starting validation';
+  if(event?.event==='holdout_metrics')return 'Holdout evaluated · saving results';
   if(event?.event==='features_extracted')return `${event.images??0} image features extracted · ${event.phase??'training'}`;
   const folds=`${run.completedFolds}/${run.totalFolds} validation folds complete`;
-  if(event?.phase==='refit-all-training'||event?.event==='model_selected')return folds+' · final training';
-  return folds+(event?.event==='epoch'?` · ${event.phase}, epoch ${event.epoch}`:'');
+  if(event?.phase==='refit-all-training'||event?.event==='model_selected')return folds+' · final training'+(event?.event==='epoch'?` · epoch ${event.epoch}`:'');
+  if(!event)return 'Starting analysis · waiting for trainer updates';
+  const phase=event?.phase?.replace(/^(screening|expanded|full)-fold-(\d+)$/i,(_,stage,fold)=>stage+' fold '+fold)??'training';
+  return folds+(event?.event==='epoch'?` · ${phase}, epoch ${event.epoch}`:'');
  }
  return event?.event?event.event.replaceAll('_',' '):'Downloading / validating';
 }

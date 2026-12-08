@@ -7,6 +7,7 @@ import {backfillProjectIdeas,saveProjectIdeas} from '../src/worker/repositories/
 import {WorkspaceService,localClock,nextRun} from '../src/worker/services/workspace';
 import {workspace} from '../src/worker/routes/workspace';
 import {projects} from '../src/worker/routes/projects';
+import {feasibility} from '../src/worker/routes/feasibility';
 import {updateRun,claimRun} from '../src/worker/repositories/runs';
 import {authenticate} from '../src/worker/adapters/cloudflareAccess';
 import {ruleConfig} from '../src/shared/workspace';
@@ -18,7 +19,7 @@ function fixture(){
  const objects=new Map<string,string>();const ARTIFACTS={head:vi.fn(async(key:string)=>objects.has(key)?{size:objects.get(key)!.length,uploaded:new Date('2026-11-01T10:00:00Z')}:null),get:vi.fn(async(key:string)=>objects.has(key)?{size:objects.get(key)!.length,body:new Response(objects.get(key)).body,text:async()=>objects.get(key)}:null)};
  const start=vi.fn(async()=>new Response(null,{status:409})),JOBS={send:vi.fn(async()=>{})};
  const env={DB,ARTIFACTS,JOBS,TRAINER:{idFromName:()=> 'singleton',get:()=>({fetch:start})},TRAINING_ENABLED:'true',APP_RELEASE_VERSION:'test'} as unknown as Env;
- const service=new WorkspaceService(env);const app=new Hono<AppBindings>();app.use('*',async(c,next)=>{c.set('identity',{email:'alice@example.com',displayName:'Alice',subject:'test'});await next();});app.onError((e,c)=>c.json({error:e.message},('status' in e?(e as any).status:400)));app.route('/api',workspace);app.route('/api/projects',projects);
+ const service=new WorkspaceService(env);const app=new Hono<AppBindings>();app.use('*',async(c,next)=>{c.set('identity',{email:'alice@example.com',displayName:'Alice',subject:'test'});await next();});app.onError((e,c)=>c.json({error:e.message},('status' in e?(e as any).status:400)));app.route('/api',workspace);app.route('/api/projects',projects);app.route('/api/feasibility',feasibility);
  const request=(path:string,method='GET',body?:unknown,key?:string)=>app.request('/api'+path,{method,headers:{'Content-Type':'application/json',...(key?{'Idempotency-Key':key}:{})},body:body===undefined?undefined:JSON.stringify(body)},env);
  const project=async(id='dataset1')=>{const p=await service.repo.insertProject(id,'alice@example.com','Flowers','Plants',{provider:'huggingface',repository:'owner/'+id},{});objects.set('snapshot-'+id,'PKxx');await service.repo.run("UPDATE dataset_projects SET stage='fetched',dataset_key=?,fetched_at=? WHERE id=?",'snapshot-'+id,'2026-11-01T10:00:00Z',id);return (await service.repo.dataset(p.id))!;};
  const interest=()=>service.save('interest','plants',{name:'Plants',terms:['flowers'],sourceIds:['huggingface']},'alice@example.com');
@@ -641,4 +642,25 @@ it('applies source/options migration to populated data without changing existing
  expect(db.prepare("SELECT status FROM feasibility_runs WHERE id='old-run'").get()!.status).toBe('running');
  expect(db.prepare("SELECT config FROM workspace_settings WHERE id='zenodo'").get()!.config).toContain('"enabled":false');
  expect(db.prepare('SELECT COUNT(*) n FROM dataset_project_ideas').get()!.n).toBe(1);expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);db.close();
+});
+
+it('returns direct live progress for an authorized run, and not a different owner’s private upload',async()=>{
+ const f=fixture(),now=Date.now();
+ await f.project('progress-detail');
+ await f.service.queue('progress-detail','analysis','alice@example.com','progress-detail-run');
+ await claimRun(f.env,'progress-detail-run','singleton');
+ await f.service.repo.run("UPDATE feasibility_runs SET config=json_set(config,'$.trainingProtocol',?) WHERE id=?",'resnet152-v1','progress-detail-run');
+ await updateRun(f.env,'progress-detail-run','running');
+ for(const [i,payload] of [
+  {event:'fold_parallelism',stage:'screening',workers:2,timestamp:(now-30000)/1000},
+  {event:'fold_started',stage:'screening',fold:1,learningRate:.001,timestamp:(now-29000)/1000},
+  {event:'epoch',phase:'screening-fold-1',epoch:1,learningRate:.001,timestamp:(now-20000)/1000},
+  {event:'epoch',phase:'screening-fold-1',epoch:2,learningRate:.001,timestamp:(now-10000)/1000},
+ ].entries())await f.service.repo.run('INSERT INTO feasibility_events(run_id,sequence,payload) VALUES(?,?,?)','progress-detail-run',i,JSON.stringify(payload));
+ const result=await f.request('/feasibility/runs/progress-detail-run/progress');
+ expect(result.status).toBe(200);
+ expect(await result.json()).toMatchObject({id:'progress-detail-run',status:'running',asOf:expect.any(String),lastCompletedEvent:{event:'epoch',epoch:2},latestEvent:{event:'epoch'},eta:{state:'estimated',basis:expect.stringContaining('2 validation folds at once')}});
+ await f.service.repo.run('INSERT INTO feasibility_runs(id,owner,name,config,created_at,updated_at) VALUES(?,?,?,?,?,?)','private','bob@example.com','Private','{}',new Date(now).toISOString(),new Date(now).toISOString());
+ expect((await f.request('/feasibility/runs/private/progress')).status).toBe(404);
+ expect((await f.request('/feasibility/runs/missing/progress')).status).toBe(404);
 });

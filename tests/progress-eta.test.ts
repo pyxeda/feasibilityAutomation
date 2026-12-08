@@ -60,3 +60,36 @@ it('uses the earned extended deadline for ETA budget warnings',()=>{
  expect(estimateRunEta(r,events.slice(0,2),220000).budgetRisk).toBe(true);
  expect(estimateRunEta(r,events,220000).budgetRisk).toBe(false);
 });
+
+it('uses interleaved per-fold timings, preserves the learning-rate barrier and leaves final refit serial',()=>{
+ const config={...run.config,epochs:3};
+ const timing=[
+  {event:'fold_parallelism',stage:'screening',workers:2,timestamp:101},
+  {event:'fold_started',stage:'screening',fold:1,learningRate:.001,timestamp:102},
+  {event:'fold_started',stage:'screening',fold:2,learningRate:.001,timestamp:102},
+  {event:'epoch',phase:'screening-fold-1',learningRate:.001,epoch:1,timestamp:200},
+  {event:'epoch',phase:'screening-fold-2',learningRate:.001,epoch:1,timestamp:202},
+  {event:'epoch',phase:'screening-fold-1',learningRate:.001,epoch:2,timestamp:300},
+  {event:'epoch',phase:'screening-fold-2',learningRate:.001,epoch:2,timestamp:302},
+ ];
+ const result=estimateRunEta({...run,config},[...start,...timing],302000);
+ expect(result.state).toBe('estimated');
+ // At 100 seconds/epoch, five folds per rate need up to three waves, even
+ // though ten folds across both rates could fit into five waves.
+ expect(result.remainingSeconds).toBeGreaterThan(1850);
+ expect(result.remainingSeconds).toBeLessThan(2250);
+ expect(result.basis).toContain('2 validation folds at once');
+ const final=[...start,...timing,{event:'model_selected',timestamp:400},{event:'epoch',phase:'refit-all-training',epoch:1,timestamp:500}];
+ const serial=final.filter(e=>e.event!=='fold_parallelism');
+ expect(estimateRunEta({...run,config},final,500000).remainingSeconds).toBe(estimateRunEta({...run,config},serial,500000).remainingSeconds);
+});
+
+it('uses reported fold duration for a parallel one-epoch run without mistaking simultaneous completions for a fast fold',()=>{
+ const result=estimateRunEta({...run,config:{...run.config,epochs:1,learningRates:[.001]}},[
+  ...start,
+  {event:'fold_parallelism',stage:'screening',workers:2,timestamp:110},
+  {event:'fold_metrics',stage:'screening',fold:1,learningRate:.001,durationSeconds:99,timestamp:210},
+  {event:'fold_metrics',stage:'screening',fold:2,learningRate:.001,durationSeconds:100,timestamp:211},
+ ],211000);
+ expect(result.remainingSeconds).toBeGreaterThan(300);
+});
