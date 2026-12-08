@@ -72,7 +72,7 @@
           "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-singlepass@sha256:db659b902276b37728ca1185f5a7b9d41a95f631fba08fd7b2b9b7e3b7de6d1b"
         },
         "continuation": {
-          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-continuation@sha256:d626d1eb568dc482d51efd0e4f1d54bfec12c2e93ea30fbf87fb0063845c65f9"
+          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-continuation@sha256:20241823fa2437f976571f58f0d5b01b27293c723c262fa1d97695e13260daf9"
         }
       }
     }
@@ -97,7 +97,7 @@
   },
   "vars": {
     "APP_URL": "https://feasibility.schovia.work",
-    "APP_RELEASE_VERSION": "0.4.0",
+    "APP_RELEASE_VERSION": "0.4.1",
     "WORKSPACE_ID": "schovia-feasibility",
     "ENVIRONMENT": "production",
     "ALLOW_DEV_AUTH": "false",
