@@ -1,5 +1,5 @@
 """Reproduce a saved feasibility configuration on a downloaded dataset snapshot."""
-import argparse, hashlib, json, subprocess, sys, tempfile, time
+import argparse, hashlib, json, os, signal, subprocess, sys, tempfile, time
 from pathlib import Path
 from engine import safe_extract, run_experiment
 
@@ -12,7 +12,18 @@ def main():
     args = parser.parse_args()
     config = json.loads(args.config.read_text())
     if not args.worker:
-        subprocess.run([sys.executable, __file__, str(args.dataset), '--output', str(args.output), '--config', str(args.config), '--worker'], check=True, timeout=config['maxRunSeconds']*(2 if config.get('timeExtensionPolicy')=='promising-v1' else 1))
+        command=[sys.executable,__file__,str(args.dataset),'--output',str(args.output),'--config',str(args.config),'--worker']
+        timeout=config['maxRunSeconds']*(2 if config.get('timeExtensionPolicy')=='promising-v1' else 1)
+        with subprocess.Popen(command,start_new_session=os.name=='posix') as process:
+            try:code=process.wait(timeout=timeout)
+            except (subprocess.TimeoutExpired,KeyboardInterrupt):
+                if os.name=='posix':
+                    try:os.killpg(process.pid,signal.SIGKILL)
+                    except ProcessLookupError:pass
+                else:process.kill()
+                process.wait()
+                raise
+            if code:raise subprocess.CalledProcessError(code,command)
         return
     started=time.monotonic()
     manifest_path=Path(__file__).with_name('dataset.json')

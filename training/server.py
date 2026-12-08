@@ -1,5 +1,5 @@
 """Internal Container service; reachable only through the authenticated Worker binding."""
-import json, math, time, os, re, shutil, subprocess, sys, tempfile, threading, urllib.parse
+import json, math, time, os, re, shutil, signal, subprocess, sys, tempfile, threading, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from runner import send_json, log_failure
@@ -38,7 +38,7 @@ def execute(payload):
     global STATE
     path=WORK/'request.json';path.write_text(json.dumps(payload));path.chmod(0o600)
     try:
-        process=subprocess.Popen([sys.executable,str(Path(__file__).with_name('fetch_runner.py' if payload.get('kind')=='fetch' else 'runner.py')),str(path)],stdout=subprocess.DEVNULL)
+        process=subprocess.Popen([sys.executable,str(Path(__file__).with_name('fetch_runner.py' if payload.get('kind')=='fetch' else 'runner.py')),str(path)],stdout=subprocess.DEVNULL,start_new_session=os.name=='posix')
         base_deadline=min(time.time()+payload['maxRunSeconds'],payload.get('analysisDeadline',float('inf')))
         try:
             try:code=process.wait(timeout=max(0,base_deadline-time.time()))
@@ -55,7 +55,11 @@ def execute(payload):
                 # Exactly one extension; a stuck native call is still killed at this hard deadline.
                 code=process.wait(timeout=max(0,base_deadline+payload['maxRunSeconds']-time.time()))
         except subprocess.TimeoutExpired:
-            process.kill();process.wait();raise TimeoutError('Job exceeded wall-clock limit (including any earned extension)')
+            if os.name=='posix':
+                try:os.killpg(process.pid,signal.SIGKILL)
+                except ProcessLookupError:pass
+            else:process.kill()
+            process.wait();raise TimeoutError('Job exceeded wall-clock limit (including any earned extension)')
         if (WORK/'terminal.json').exists():
             terminal=json.loads((WORK/'terminal.json').read_text())
             with LOCK: STATE=terminal

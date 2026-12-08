@@ -1,6 +1,7 @@
 """Reproducible image feasibility experiment. Holdout is never used for selection."""
 from __future__ import annotations
-import hashlib, json, math, os, random, re, shutil, stat, time, zipfile
+import hashlib, json, math, multiprocessing as mp, os, random, re, shutil, stat, time, zipfile
+from multiprocessing.connection import wait
 from collections import Counter
 from pathlib import Path
 
@@ -160,13 +161,198 @@ def should_expand(trials, threshold):
 
 
 
+# Independent CPU models need private RNG and optimizer state. Keep the two
+# processes under one existing container/run, rather than adding billed jobs.
+_GIB = 1024**3
+_MAX_FOLD_WORKERS = 2
+_MIN_TWO_FOLD_HEADROOM = 9 * _GIB
+
+def _resource_text(path):
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return ''
+
+def _cpu_capacity(read=_resource_text):
+    cpus=os.cpu_count() or 1
+    if hasattr(os,'sched_getaffinity'):
+        try:cpus=min(cpus,len(os.sched_getaffinity(0)))
+        except OSError:pass
+    try:
+        quota,period=read('/sys/fs/cgroup/cpu.max').split()
+        if quota!='max':cpus=min(cpus,max(1,int(quota)//int(period)))
+    except (TypeError,ValueError,ZeroDivisionError):
+        for prefix in ('/sys/fs/cgroup/cpu/','/sys/fs/cgroup/cpu,cpuacct/'):
+            try:
+                quota=int(read(prefix+'cpu.cfs_quota_us'));period=int(read(prefix+'cpu.cfs_period_us'))
+                if quota>0:cpus=min(cpus,max(1,quota//period))
+            except (TypeError,ValueError,ZeroDivisionError):pass
+    return max(1,min(4,cpus))
+
+def _memory_headroom(read=_resource_text):
+    bounds=[]
+    for limit,used in [('/sys/fs/cgroup/memory.max','/sys/fs/cgroup/memory.current'),
+                       ('/sys/fs/cgroup/memory/memory.limit_in_bytes','/sys/fs/cgroup/memory/memory.usage_in_bytes')]:
+        try:bounds.append(max(0,int(read(limit))-int(read(used))))
+        except (TypeError,ValueError):pass
+    m=re.search(r'^MemAvailable:\s+(\d+) kB',read('/proc/meminfo'),re.M)
+    if m:bounds.append(int(m[1])*1024)
+    return min(bounds) if bounds else None
+
+def fold_execution(requested=None,cpu=None,memory=None):
+    # Local kits and old images default to serial. Never assume free capacity on
+    # a platform whose memory limit we cannot observe.
+    if requested is None:requested=os.environ.get('FEASIBILITY_FOLD_WORKERS','1')
+    try:requested=max(1,min(_MAX_FOLD_WORKERS,int(requested)))
+    except (TypeError,ValueError):requested=1
+    cpu=_cpu_capacity() if cpu is None else cpu
+    if requested>1 and memory is None:memory=_memory_headroom()
+    workers=2 if requested==2 and cpu>=4 and memory is not None and memory>=_MIN_TWO_FOLD_HEADROOM else 1
+    return workers,max(1,cpu//workers)
+
+def _cpu_model(config,categories,model_factory=None):
+    import torch
+    from torch.utils.data import Dataset,DataLoader
+    from torchvision import models,transforms
+    from PIL import Image,ImageOps
+    seed=config['seed'];lookup={c:i for i,c in enumerate(categories)}
+    transform=transforms.Compose([transforms.Resize(256),transforms.CenterCrop(224),transforms.ToTensor(),transforms.Normalize([.485,.456,.406],[.229,.224,.225])])
+    class Images(Dataset):
+        def __init__(self,data):self.data=data
+        def __len__(self):return len(self.data)
+        def __getitem__(self,index):
+            row=self.data[index]
+            with Image.open(row['path']) as image:x=transform(ImageOps.exif_transpose(image).convert('RGB'))
+            return x,lookup[row['category']]
+    def factory():
+        if model_factory:return model_factory(len(categories))
+        model=models.resnet152(weights=models.ResNet152_Weights.IMAGENET1K_V2)
+        model.fc=torch.nn.Linear(model.fc.in_features,len(categories))
+        return model
+    def fit(data,rate,tag,check,emit):
+        torch.manual_seed(seed);model=factory().cpu();optimizer=torch.optim.Adam(model.parameters(),lr=rate)
+        loader=DataLoader(Images(data),batch_size=min(4,len(data)),shuffle=True,generator=torch.Generator().manual_seed(seed),num_workers=0)
+        for epoch in range(config['epochs']):
+            model.train();loss_sum=0
+            for module in model.modules():
+                if isinstance(module,torch.nn.modules.batchnorm._BatchNorm):module.eval()
+            for x,y in loader:
+                check();optimizer.zero_grad();loss=torch.nn.functional.cross_entropy(model(x),y)
+                if not torch.isfinite(loss):raise ValueError('Non-finite training loss')
+                loss.backward();optimizer.step();loss_sum+=float(loss.detach())*len(y)
+            emit('epoch',phase=tag,learningRate=rate,epoch=epoch+1,loss=loss_sum/len(data))
+        return model
+    def evaluate(model,data,check):
+        model.eval();actual=[];predicted=[]
+        with torch.no_grad():
+            for x,y in DataLoader(Images(data),batch_size=4,num_workers=0):
+                check();predicted.extend(model(x).argmax(1).tolist());actual.extend(y.tolist())
+        return metrics(actual,predicted,categories)
+    return fit,evaluate
+
+def _fold_worker(pipe,config,categories,threads,deadline,model_factory):
+    # Set native libraries' thread caps before importing numpy / sklearn / Torch.
+    for name in ('OMP_NUM_THREADS','MKL_NUM_THREADS','OPENBLAS_NUM_THREADS','VECLIB_MAXIMUM_THREADS'):
+        os.environ[name]=str(threads)
+    fold=None
+    try:
+        import numpy as np
+        import torch
+        torch.set_num_threads(threads);torch.set_num_interop_threads(1);torch.use_deterministic_algorithms(True)
+        fit,evaluate=_cpu_model(config,categories,model_factory)
+        def check():
+            if time.monotonic()>=deadline.value:raise TimeoutError('Analysis time limit reached')
+        def emit(kind,**data):pipe.send((kind,data))
+        while True:
+            task=pipe.recv()
+            if task is None:break
+            fold,train,validation,rate,stage=task
+            check()
+            random.seed(config['seed']);np.random.seed(config['seed'])
+            model=fit(train,rate,f'{stage}-fold-{fold}',check,emit)
+            score=evaluate(model,validation,check)
+            del model
+            pipe.send(('result',(fold,score)))
+    except EOFError:
+        pass
+    except Exception as exc:
+        pipe.send(('error',(fold,type(exc).__name__,str(exc)[:500])))
+    finally:
+        pipe.close()
+
+class _ParallelFolds:
+    def __init__(self,workers,threads,config,categories,runtime,emit,model_factory):
+        self.context=mp.get_context('spawn')
+        self.deadline=self.context.Value('d',runtime.deadline,lock=False)
+        self.workers=workers;self.threads=threads;self.config=config;self.categories=categories
+        self.runtime=runtime;self.emit=emit;self.factory=model_factory;self.entries={}
+    def __enter__(self):
+        try:
+            for _ in range(self.workers):
+                end,child=self.context.Pipe()
+                proc=self.context.Process(target=_fold_worker,args=(child,self.config,self.categories,self.threads,self.deadline,self.factory),daemon=True)
+                try:proc.start()
+                except BaseException:
+                    end.close();raise
+                finally:child.close()
+                self.entries[end]=proc
+        except BaseException:
+            self.__exit__(None,None,None);raise
+        return self
+    def __exit__(self,exc_type,exc,tb):
+        for pipe,proc in self.entries.items():
+            if proc.is_alive():
+                if exc_type is not None:proc.terminate()
+                else:
+                    try:pipe.send(None)
+                    except (OSError,EOFError):pass
+            pipe.close()
+        for proc in self.entries.values():
+            proc.join(timeout=2)
+            if proc.is_alive():proc.kill();proc.join(timeout=2)
+            if not proc.is_alive():proc.close()
+    def trial(self,data,folds,rate,stage):
+        pending=iter(enumerate(folds,1));active={};results={}
+        def assign(pipe):
+            task=next(pending,None)
+            if task:
+                fold,(a,b)=task
+                # Nothing outside the training partition is dispatched.
+                self.runtime.check()
+                self.emit('fold_started',stage=stage,learningRate=rate,fold=fold)
+                active[pipe]=(fold,time.monotonic())
+                pipe.send((fold,[data[i] for i in a],[data[i] for i in b],rate,stage))
+        for pipe in self.entries:assign(pipe)
+        while active:
+            self.runtime.check()
+            ready=wait(list(active),timeout=.25)
+            if not ready:
+                if any(not self.entries[p].is_alive() for p in active):
+                    raise RuntimeError('A fold process stopped unexpectedly; retry with serial folds or check container memory')
+                continue
+            for pipe in ready:
+                try:kind,detail=pipe.recv()
+                except (EOFError,OSError) as exc:raise RuntimeError('A fold process stopped unexpectedly; retry with serial folds or check container memory') from exc
+                if kind=='error':
+                    fold,error,message=detail
+                    if error=='TimeoutError':raise TimeoutError(message)
+                    raise RuntimeError(f'Fold {fold or "startup"} failed: {message}')
+                if kind=='epoch':
+                    self.emit(kind,**detail);continue
+                fold,score=detail
+                expected,started=active.pop(pipe)
+                if expected!=fold or fold in results:raise RuntimeError('Invalid fold result')
+                results[fold]=score
+                self.emit('fold_metrics',stage=stage,learningRate=rate,fold=fold,metrics=score,durationSeconds=time.monotonic()-started)
+                self.deadline.value=self.runtime.deadline
+                assign(pipe)
+        return [results[fold] for fold in range(1,len(folds)+1)]
+
+
 def run_experiment(root: Path, output: Path, config: dict, event=None, model_factory=None, data_limits=None, quality_threshold=.8, budget_seconds=None):
     analysis_started=time.monotonic()
     import numpy as np
     import torch
-    from torch.utils.data import Dataset,DataLoader
-    from torchvision import models, transforms
-    from PIL import Image, ImageOps
     from sklearn.model_selection import StratifiedKFold
     config=validate_config(config); output.mkdir(parents=True,exist_ok=True)
     from time_budget import AnalysisBudget
@@ -181,7 +367,7 @@ def run_experiment(root: Path, output: Path, config: dict, event=None, model_fac
             with (output/'events.jsonl').open('a') as stream:stream.write(json.dumps(extension,allow_nan=False)+'\n')
             if event:event(extension)
     seed=config['seed']; random.seed(seed); np.random.seed(seed); torch.manual_seed(seed)
-    torch.set_num_threads(max(1,min(4,os.cpu_count() or 1)))
+    torch.set_num_threads(_cpu_capacity())
     torch.use_deterministic_algorithms(True)
     rows,inspection=inspect_dataset(root,data_limits)
     source_file=root/'_feasibility_source.json'
@@ -212,54 +398,29 @@ def run_experiment(root: Path, output: Path, config: dict, event=None, model_fac
         remaining=(budget_seconds if budget_seconds is not None else config['maxRunSeconds'])-(time.monotonic()-analysis_started)
         if remaining<15:raise TimeoutError('Dataset inspection exhausted the analysis budget')
         return run_screen(output,config,inspection,train,expanded_train,holdout,balance,sampling,categories,emit,quality_threshold,seconds=remaining,analysis_budget=runtime)
-    # Same fixed ImageNet normalization throughout; no fitted preprocessing on holdout.
-    transform=transforms.Compose([transforms.Resize(256),transforms.CenterCrop(224),transforms.ToTensor(),transforms.Normalize([.485,.456,.406],[.229,.224,.225])])
-    class Images(Dataset):
-        def __init__(self, data): self.data=data
-        def __len__(self): return len(self.data)
-        def __getitem__(self,index):
-            row=self.data[index]
-            with Image.open(row['path']) as image: x=transform(ImageOps.exif_transpose(image).convert('RGB'))
-            return x,lookup[row['category']]
-    def factory():
-        if model_factory: return model_factory(len(categories))
-        model=models.resnet152(weights=models.ResNet152_Weights.IMAGENET1K_V2)
-        model.fc=torch.nn.Linear(model.fc.in_features,len(categories))
-        return model
-    def fit(data,rate,tag):
-        torch.manual_seed(seed); model=factory().cpu(); optimizer=torch.optim.Adam(model.parameters(),lr=rate)
-        loader=DataLoader(Images(data),batch_size=min(4,len(data)),shuffle=True,generator=torch.Generator().manual_seed(seed),num_workers=0)
-        for epoch in range(config['epochs']):
-            model.train(); loss_sum=0
-            # Freeze batchnorm running statistics for tiny batches, not model parameters.
-            for module in model.modules():
-                if isinstance(module,torch.nn.modules.batchnorm._BatchNorm): module.eval()
-            for x,y in loader:
-                runtime.check()
-                optimizer.zero_grad(); loss=torch.nn.functional.cross_entropy(model(x),y)
-                if not torch.isfinite(loss): raise ValueError('Non-finite training loss')
-                loss.backward(); optimizer.step(); loss_sum+=float(loss.detach())*len(y)
-            emit('epoch',phase=tag,learningRate=rate,epoch=epoch+1,loss=loss_sum/len(data))
-        return model
-    def evaluate(model,data):
-        model.eval(); actual=[]; predicted=[]
-        with torch.no_grad():
-            for x,y in DataLoader(Images(data),batch_size=4,num_workers=0):
-                runtime.check()
-                predicted.extend(model(x).argmax(1).tolist());actual.extend(y.tolist())
-        return metrics(actual,predicted,categories)
+    fit,evaluate=_cpu_model(config,categories,model_factory)
+    workers,cpu_threads=fold_execution()
     def cross_validate(data,stage):
+        from contextlib import nullcontext
         folds=list(StratifiedKFold(5,shuffle=True,random_state=seed).split(data,[lookup[r['category']] for r in data]))
         trials=[]
-        for rate in config['learningRates']:
-            scores=[]
-            for fold,(fit_ids,val_ids) in enumerate(folds,1):
-                model=fit([data[i] for i in fit_ids],rate,f'{stage}-fold-{fold}')
-                score=evaluate(model,[data[i] for i in val_ids]);scores.append(score)
-                emit('fold_metrics',stage=stage,learningRate=rate,fold=fold,metrics=score)
-                del model
-            trial={'learningRate':rate,'folds':scores,'meanAccuracy':float(np.mean([s['accuracy'] for s in scores])), 'stdAccuracy':float(np.std([s['accuracy'] for s in scores]))}
-            trials.append(trial);emit('trial_completed',stage=stage,**trial)
+        emit('fold_parallelism',stage=stage,workers=workers,cpuThreads=cpu_threads)
+        manager=_ParallelFolds(workers,cpu_threads,config,categories,runtime,emit,model_factory) if workers>1 else nullcontext()
+        with manager as pool:
+            for rate in config['learningRates']:
+                if pool:
+                    scores=pool.trial(data,folds,rate,stage)
+                else:
+                    scores=[]
+                    for fold,(fit_ids,val_ids) in enumerate(folds,1):
+                        emit('fold_started',stage=stage,learningRate=rate,fold=fold)
+                        started=time.monotonic()
+                        model=fit([data[i] for i in fit_ids],rate,f'{stage}-fold-{fold}',runtime.check,emit)
+                        score=evaluate(model,[data[i] for i in val_ids],runtime.check);scores.append(score)
+                        emit('fold_metrics',stage=stage,learningRate=rate,fold=fold,metrics=score,durationSeconds=time.monotonic()-started)
+                        del model
+                trial={'learningRate':rate,'folds':scores,'meanAccuracy':float(np.mean([s['accuracy'] for s in scores])), 'stdAccuracy':float(np.std([s['accuracy'] for s in scores]))}
+                trials.append(trial);emit('trial_completed',stage=stage,**trial)
         return trials
     trials=cross_validate(train,'screening' if adaptive else 'full');screening_trials=None
     if adaptive and config.get('expandSample',True) and len(expanded_train)>len(train):
@@ -274,8 +435,8 @@ def run_experiment(root: Path, output: Path, config: dict, event=None, model_fac
     (output/'manifest.json').write_text(json.dumps(manifest,indent=2))
     best=max(trials,key=lambda x:(x['meanAccuracy'],-x['learningRate']))
     emit('model_selected',learningRate=best['learningRate'],meanCVAccuracy=best['meanAccuracy'],selection='Highest mean five-fold validation accuracy; ties prefer lower learning rate')
-    final=fit(train,best['learningRate'],'refit-all-training')
-    score=evaluate(final,holdout)
+    final=fit(train,best['learningRate'],'refit-all-training',runtime.check,emit)
+    score=evaluate(final,holdout,runtime.check)
     runtime.check()
     torch.save({'state_dict':final.state_dict(),'categories':categories,'learningRate':best['learningRate'],'config':config,'architecture':'resnet152','weights':'IMAGENET1K_V2'},output/'model.pt')
     result={'sampling':sampling,'screeningTrials':screening_trials,'architecture':'resnet152','pretrainedWeights':'IMAGENET1K_V2','config':config,'inspection':inspection,'balance':balance,'trials':trials,'selectedLearningRate':best['learningRate'],'selectionMetric':'meanCVAccuracy','holdoutMetrics':score,'categories':categories,'caveats':['Small holdouts give uncertain accuracy estimates.','Exact decoded-image duplicates removed before splitting; near duplicates and related subjects may still leak.','Existing folds ignored as requested; original group/subject boundaries are not preserved.']}

@@ -18,6 +18,20 @@ ZIP limits: 100 MiB compressed, 1 GiB extracted, 100,000 entries, 100 MiB/file, 
 
 Deterministic seeded downsampling to smallest category, then stratified holdout (10% per class rounded up, effective ratio logged). Five stratified folds are generated once from the remaining training partition and reused for each learning rate. Every model starts independently from ImageNet weights. Highest mean validation accuracy selects the rate (ties: smaller learning rate), followed by fresh refit on all training images and a single final holdout evaluation. No holdout access during selection. Logs include loss per epoch, per-fold accuracy, macro/micro/weighted precision/recall/F1, per-class support and confusion matrices. Small holdouts require cautious interpretation.
 
+Full ResNet-152 analyses may run two folds per learning rate in separate CPU
+processes on the existing standard-4 container (4 vCPU, 12 GiB), never in
+separate billed containers. Each fold gets two native CPU threads, an
+independent model and seed, and only its training and validation rows. The
+parent forwards live events, preserves fold-number order in results, and runs
+the single final refit and holdout after workers exit. An earned deadline
+extension is propagated to the same run; a hard timeout kills the whole process
+group. If four CPU cores and at least nine GiB of available memory cannot be
+verified, execution stays serial. Set `FEASIBILITY_FOLD_WORKERS=1` to disable
+parallelism (also the local runner default). The frozen-feature fast protocol
+still extracts each image once and runs its small ridge fits serially. Wall-time
+savings depend on CPU utilization and I/O; two workers do not mean half the
+total training time.
+
 ## Container pull protocol
 
 1. `PUT /dataset` with Content-Length and ZIP body (internal Worker binding only).

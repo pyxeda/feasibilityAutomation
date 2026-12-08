@@ -49,10 +49,13 @@ class ServerTests(unittest.TestCase):
     def test_watchdog_failure_is_logged_and_partial_line_repaired(self):
         out=server.WORK/'output';out.mkdir();(out/'events.jsonl').write_text('{"event":"prior"}\n{"incomplete":')
         payload={'runId':'timeout','pullMode':True,'workDirectory':str(server.WORK),'maxRunSeconds':60,'config':{}}
-        with patch.object(server.subprocess,'Popen') as popen:
+        with patch.object(server.subprocess,'Popen') as popen,patch.object(server.os,'killpg') as killpg:
             popen.return_value.wait.side_effect=[subprocess.TimeoutExpired('runner',60),0]
             server.execute(payload)
-            popen.return_value.kill.assert_called_once()
+            if os.name=='posix':
+                killpg.assert_called_once_with(popen.return_value.pid,server.signal.SIGKILL)
+                self.assertTrue(popen.call_args.kwargs['start_new_session'])
+            else:popen.return_value.kill.assert_called_once()
         events=[json.loads(x) for x in (out/'events.jsonl').read_text().splitlines()]
         self.assertEqual([e['event'] for e in events],['prior','failed'])
         self.assertEqual(server.STATE['status'],'failed')
@@ -65,10 +68,10 @@ class ServerTests(unittest.TestCase):
                 payload={'runId':'continue','pullMode':True,'workDirectory':str(server.WORK),'maxRunSeconds':60,'analysisDeadline':1060,'config':CONFIG,'qualityThreshold':.8}
                 eligible=count>5 and score>=.75
                 waits=[subprocess.TimeoutExpired('runner',60),0] if terminal or not eligible else [subprocess.TimeoutExpired('runner',60),subprocess.TimeoutExpired('runner',60),0]
-                with patch.object(server.subprocess,'Popen') as popen,patch.object(server.time,'time',return_value=1000):
+                with patch.object(server.subprocess,'Popen') as popen,patch.object(server.time,'time',return_value=1000),patch.object(server.os,'killpg') as killpg:
                     popen.return_value.wait.side_effect=waits
                     server.execute(payload)
-                    self.assertEqual(popen.return_value.kill.called,not terminal)
+                    self.assertEqual((killpg if os.name=='posix' else popen.return_value.kill).called,not terminal)
                     self.assertEqual(server.STATE['status'],'completed' if terminal else 'failed')
                     if eligible:self.assertEqual(popen.return_value.wait.call_args_list[1].kwargs['timeout'],120)
                 (server.WORK/'terminal.json').unlink(missing_ok=True)
