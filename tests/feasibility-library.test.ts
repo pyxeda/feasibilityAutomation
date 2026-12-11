@@ -74,6 +74,43 @@ describe('Completed Feasibilities',()=>{
   expect((await doAssign('Other student',2)).status).toBe(200);
   expect(await (await send('?status=assigned')).json()).toMatchObject({items:[{student_name:'Other student',revision:3}]});
  });
+ it('retains unsuccessful reports but excludes and blocks new assignments',async()=>{
+  const {send}=scenario();
+  const p=await (await send('','POST',{...base,notify:[],outcome:'unsuccessful'})).json() as {id:string};
+  expect(await (await send('?status=available')).json()).toMatchObject({items:[]});
+  expect(await (await send('?q=edge&outcome=unsuccessful')).json()).toMatchObject({items:[{id:p.id,outcome:'unsuccessful',report_url:expect.any(String)}]});
+  expect((await send('/'+p.id+'/assignment','PATCH',{studentName:'Student One',revision:0})).status).toBe(409);
+  expect(await (await send('/notices')).json()).toEqual({items:[]});
+ });
+ it('validates outcomes, keeps existing assignments, and makes edits revision-safe',async()=>{
+  const {send}=scenario();
+  expect((await send('','POST',{...base,outcome:'invalid'})).status).toBe(400);
+  const p=await (await send('','POST',{...base,notify:[]})).json() as {id:string};
+  expect(await (await send('?outcome=not_assessed')).json()).toMatchObject({items:[{id:p.id}]});
+  const patch=(outcome:string,revision:number,actor?:string|null)=>send('/'+p.id+'/outcome','PATCH',{outcome,revision},actor);
+  expect((await patch('unsuccessful',0,null)).status).toBe(403);
+  expect((await patch('unsuccessful',0,'service:internal')).status).toBe(403);
+  expect((await patch('invalid',0)).status).toBe(400);
+  expect((await send('/missing/outcome','PATCH',{outcome:'successful',revision:0})).status).toBe(404);
+  expect((await send('/'+p.id+'/assignment','PATCH',{studentName:'Existing Student',revision:0})).status).toBe(200);
+  expect((await patch('unsuccessful',0)).status).toBe(409);
+  const updates=await Promise.all([patch('unsuccessful',1),patch('unsuccessful',1)]);
+  expect(updates.map(r=>r.status).sort()).toEqual([200,409]);
+  expect(await (await send('?status=assigned&outcome=unsuccessful')).json()).toMatchObject({items:[{id:p.id,student_name:'Existing Student',revision:2}]});
+  expect((await send('/'+p.id+'/assignment','PATCH',{studentName:null,revision:2})).status).toBe(200);
+  expect((await patch('successful',3)).status).toBe(200);
+  expect(await (await send('?status=available&outcome=successful')).json()).toMatchObject({items:[{id:p.id,student_name:null,revision:4}]});
+ });
+ it('migrates existing studies without inferring an outcome or clearing their assignments',()=>{
+  const db=new DatabaseSync(':memory:');
+  try{
+   db.exec(readFileSync('migrations/0023_completed_feasibilities.sql','utf8'));
+   db.exec("INSERT INTO completed_feasibilities (id,project_code,title,modality,domain,report_url,dataset_url,summary,owner,created_at,updated_at,student_name,assigned_by,assigned_at,revision) VALUES ('old','OLD','Old','Image','X','https://example.test','https://example.test','','staff','2026','2026','Student','staff','2026',3)");
+   db.exec(readFileSync('migrations/0024_completed_feasibility_outcomes.sql','utf8'));
+   expect(db.prepare("SELECT outcome,student_name,revision FROM completed_feasibilities WHERE id='old'").get()).toMatchObject({outcome:'not_assessed',student_name:'Student',revision:3});
+   expect(()=>db.exec("UPDATE completed_feasibilities SET outcome='other'")).toThrow();
+  }finally{db.close();}
+ });
  it('paginates and treats SQL wildcards as literal search text',async()=>{
   const {send}=scenario();
   for(let n=0;n<26;n++)expect((await send('','POST',{...base,projectCode:'LIB-'+n,notify:[]})).status).toBe(201);

@@ -1,7 +1,8 @@
 import {Hono} from 'hono';
 import type {AppBindings} from '../types';
-import {completedFeasibilityInput,completedFeasibilityFilter,completedFeasibilityAssignment,type CompletedFeasibility,type FeasibilityNotice} from '../../shared/feasibility-library';
-const columns='id,project_code,title,modality,domain,report_url,dataset_url,summary,created_at,updated_at,student_name,revision';
+import {updateOutcome} from '../repositories/feasibility-library';
+import {completedFeasibilityInput,completedFeasibilityFilter,completedFeasibilityAssignment,completedFeasibilityOutcome,type CompletedFeasibility,type FeasibilityNotice} from '../../shared/feasibility-library';
+const columns='id,project_code,title,modality,domain,report_url,dataset_url,summary,created_at,updated_at,student_name,outcome,revision';
 const pageSize=25;
 export const feasibilityLibrary=new Hono<AppBindings>();
 feasibilityLibrary.use('*',async(c,next)=>{
@@ -19,7 +20,8 @@ feasibilityLibrary.get('/',async c=>{
  }
  if(f.modality){filters.push('modality=?');args.push(f.modality);}
  if(f.domain){filters.push('instr(lower(domain),lower(?))>0');args.push(f.domain);}
- if(f.status)filters.push(f.status==='assigned'?'student_name IS NOT NULL':'student_name IS NULL');
+ if(f.status)filters.push(f.status==='assigned'?'student_name IS NOT NULL':"student_name IS NULL AND outcome!='unsuccessful'");
+ if(f.outcome){filters.push('outcome=?');args.push(f.outcome);}
  const where=filters.length?' WHERE '+filters.join(' AND '):'';
  const db=c.env.DB;
  const result=await db.prepare('SELECT '+columns+' FROM completed_feasibilities'+where+' ORDER BY created_at DESC,id LIMIT ? OFFSET ?')
@@ -37,8 +39,8 @@ feasibilityLibrary.post('/',async c=>{
   const missing=notify.filter(email=>!people.results.some(p=>p.email===email));
   if(missing.length)return c.json({error:'Each recipient must have signed into this workspace. Check the addresses, or save without notifying them.'},400);
  }
- const statements=[db.prepare('INSERT INTO completed_feasibilities (id,project_code,title,modality,domain,report_url,dataset_url,summary,owner,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project_code) DO NOTHING')
-  .bind(id,input.projectCode,input.title,input.modality,input.domain,input.reportUrl,input.datasetUrl,input.summary,actor,now,now)];
+ const statements=[db.prepare('INSERT INTO completed_feasibilities (id,project_code,title,modality,domain,report_url,dataset_url,summary,outcome,owner,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project_code) DO NOTHING')
+  .bind(id,input.projectCode,input.title,input.modality,input.domain,input.reportUrl,input.datasetUrl,input.summary,input.outcome,actor,now,now)];
  for(const email of notify)statements.push(db.prepare('INSERT INTO feasibility_library_notices (project_id,recipient,created_at) SELECT id,?,? FROM completed_feasibilities WHERE id=?').bind(email,now,id));
  const result=await db.batch(statements);
  if(!result[0].meta.changes)return c.json({error:'That project ID is already in the library.'},409);
@@ -54,15 +56,25 @@ feasibilityLibrary.post('/notices/:id/read',async c=>{
   .bind(new Date().toISOString(),c.req.param('id'),c.get('identity').email.toLowerCase()).run();
  return done.meta.changes?c.json({ok:true}):c.json({error:'Notification not found.'},404);
 });
+feasibilityLibrary.patch('/:id/outcome',async c=>{
+ const parsed=completedFeasibilityOutcome.safeParse(await c.req.json());
+ if(!parsed.success)return c.json({error:'Choose a valid outcome.'},400);
+ const {outcome,revision}=parsed.data,id=c.req.param('id');
+ const state=await updateOutcome(c.env.DB,id,outcome,revision,new Date().toISOString());
+ if(state==='stale')return c.json({error:'This study changed. Refresh the list before trying again.'},409);
+ if(state==='missing')return c.json({error:'Project not found.'},404);
+ return c.json({ok:true,revision:revision+1});
+});
 feasibilityLibrary.patch('/:id/assignment',async c=>{
  const parsed=completedFeasibilityAssignment.safeParse(await c.req.json());
  if(!parsed.success)return c.json({error:'Provide a student name or release the current assignment.'},400);
  const {studentName,revision}=parsed.data,id=c.req.param('id'),db=c.env.DB,now=new Date().toISOString();
- const result=await db.prepare('UPDATE completed_feasibilities SET student_name=?,assigned_by=?,assigned_at=?,updated_at=?,revision=revision+1 WHERE id=? AND revision=? AND '+(studentName===null?'student_name IS NOT NULL':'student_name IS NULL'))
+ const result=await db.prepare('UPDATE completed_feasibilities SET student_name=?,assigned_by=?,assigned_at=?,updated_at=?,revision=revision+1 WHERE id=? AND revision=? AND '+(studentName===null?'student_name IS NOT NULL':"student_name IS NULL AND outcome!='unsuccessful'"))
   .bind(studentName,studentName===null?null:c.get('identity').email,studentName===null?null:now,now,id,revision).run();
  if(!result.meta.changes){
-  const exists=await db.prepare('SELECT id FROM completed_feasibilities WHERE id=?').bind(id).first();
-  return exists?c.json({error:'The assignment changed. Refresh before trying again.'},409):c.json({error:'Project not found.'},404);
+  const exists=await db.prepare('SELECT outcome FROM completed_feasibilities WHERE id=?').bind(id).first<{outcome:string}>();
+  if(exists?.outcome==='unsuccessful'&&studentName!==null)return c.json({error:'Unsuccessful studies are retained for reference and cannot be assigned.'},409);
+  return exists?c.json({error:'The study or assignment changed. Refresh before trying again.'},409):c.json({error:'Project not found.'},404);
  }
  return c.json({ok:true,revision:revision+1});
 });

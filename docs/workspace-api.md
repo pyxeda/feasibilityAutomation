@@ -131,3 +131,10 @@ Dashboard: `GET /api/dashboard` returns category rows and totals. `GET /api/dash
 New analysis admission adds `timeExtensionPolicy:"promising-v1"`. The base `maxRunSeconds` remains 60–14400; eligible runs receive that many additional seconds once (total ceiling 28800). Pipeline jobs expose `timeExtension` from the persisted event, and ETA budget warnings use the earned deadline. Download limits are unchanged.
 
 `POST /api/datasets/:id/mark-good` and `/undo-quality-override` accept `{ "runId": "current completed analysis ID", "reason": "optional" }` and idempotency keys. They return 200 with effective feasibility and unchanged accuracy; stale, archived, missing-score or ineligible reviews return 409. Audit actor comes from authentication. Dashboard dataset results include accuracy and per-row progress (ETA and lastCompletedEvent).
+
+
+### Completed Feasibilities: outcomes
+
+Staff can save Successful, Unsuccessful, or Not assessed while adding a report or through Edit outcome. Existing reports start as Not assessed; this field reflects a staff assessment, not an automated training result. Unsuccessful reports remain visible in All outcomes and the Unsuccessful filter, but Ready to assign excludes them and the assignment API refuses new claims. Existing assignments stay intact and may be released. Changing an outcome neither sends notifications nor changes file permissions.
+
+The library list supports an optional outcome filter (successful, unsuccessful, not_assessed). Staff use PATCH /api/completed-feasibilities/:id/outcome with outcome and revision to edit a saved record. Outcome edits and assignment changes share a revision; after a conflict, refresh and retry with the current record. Migration 0024 is additive and leaves all previous report and assignment data intact.
