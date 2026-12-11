@@ -89,3 +89,9 @@ Zenodo and UCI are supported for public image-classification ZIP discovery. Addi
 Dataset actions include cloud analysis, stable snapshot download, a versioned local runner, assignment/unassignment, and archive/restore. Archive hides a dataset from normal views and future automation; requested work finishes. Existing uploads become shared with their original history and stored timestamps. Original APIs and legacy navigation remain compatible.
 
 See [workspace API and rollout guide](docs/workspace-api.md) for programmatic examples, daily budgets, durable dispatch, migration/recovery, and optional machine-credential configuration. A queued job no longer fails merely because all trainer slots are busy. Cloudflare Cron reconciles accepted work and evaluates daily rules. The original four-hour/CPU/byte ceilings still apply.
+
+### Completed Feasibilities
+
+Open **Completed Feasibilities** for studies already completed outside the trainer. Add the report (Google Docs), dataset URL, title, modality, domain, and a stable project ID. Use the supplied ID or enter the team's shared ID to match the external report and dataset. Links are stored, not fetched, and saving does not upload any dataset, grant access, or start a training run.
+
+Filter by project ID/title/summary, modality, domain, and assignment status. An available study can be assigned once; release it explicitly before reassigning. Optional recipients must already have a workspace account, and receive a private in-app alert under **My notifications**. No emails or Slack messages are sent; learners are not contacted.

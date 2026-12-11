@@ -3,6 +3,7 @@ import {ZodError} from 'zod';
 import {requireAuth} from './middleware/auth';
 import {feasibility} from './routes/feasibility';
 import {workspace} from './routes/workspace';
+import {feasibilityLibrary} from './routes/feasibility-library';
 import {WorkspaceService} from './services/workspace';
 import {projects} from './routes/projects';
 import {createCatalogRoutes} from './catalog/routes';
@@ -27,6 +28,7 @@ app.get('/api/me',async c=>{const identity=c.get('identity');if(identity.kind===
 app.get('/api/ops/tests',async c=>c.json((await c.env.DB.prepare('SELECT id,created_at,result FROM production_tests ORDER BY created_at DESC LIMIT 20').all()).results));
 app.post('/api/ops/tests',async c=>{const id=crypto.randomUUID();const checks:Record<string,boolean>={access:!!c.get('identity').subject};const key=`synthetics/${id}`;try{await c.env.DB.prepare('SELECT 1').first();checks.database=true;await c.env.ARTIFACTS.put(key,'synthetic-test');checks.storage=(await (await c.env.ARTIFACTS.get(key))?.text())==='synthetic-test';await c.env.ARTIFACTS.delete(key);}catch{checks.storage=false;}const result={ok:Object.values(checks).every(Boolean),checks,scope:'Access, D1, R2. No training or external crawl is executed.'};await c.env.DB.prepare('INSERT INTO production_tests(id,actor,created_at,result) VALUES(?,?,?,?)').bind(id,c.get('identity').email,new Date().toISOString(),JSON.stringify(result)).run();if(!result.ok)console.error(JSON.stringify({event:'production_test_failed',id,checks}));return c.json({id,...result});});
 app.route('/api/feasibility',feasibility);
+app.route('/api/completed-feasibilities',feasibilityLibrary);
 app.route('/api/projects',projects);
 app.route('/api',workspace);
 app.route('/api',createCatalogRoutes());

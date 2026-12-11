@@ -1,0 +1,86 @@
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync,readdirSync} from 'node:fs';
+import {Hono} from 'hono';
+import {describe,expect,it} from 'vitest';
+import {feasibilityLibrary} from '../src/worker/routes/feasibility-library';
+import type {Env,AppBindings} from '../src/worker/types';
+const base={projectCode:'ESP32-2026-01',title:'Low-power edge study',modality:'Hardware / edge',domain:'Embedded ML',
+ reportUrl:'https://docs.google.com/document/d/1FakeDocExample0000/edit?usp=sharing',
+ datasetUrl:'https://drive.google.com/drive/folders/example-dataset',summary:'Completed study with a reproducible dataset.',
+ notify:['Mentor@example.test','mentor@example.test','ops@example.test']};
+function scenario(){
+ const sqlite=new DatabaseSync(':memory:');
+ for(const file of readdirSync('migrations').filter(x=>x.endsWith('.sql')).sort())sqlite.exec(readFileSync('migrations/'+file,'utf8'));
+ sqlite.exec("INSERT INTO app_users(email,display_name,last_seen) VALUES ('mentor@example.test','Mentor','2026-12-10'),('ops@example.test','Ops','2026-12-10')");
+ const prepare=(sql:string)=>{
+  let bindings:(string|number|null)[]=[];
+  const statement=sqlite.prepare(sql);
+  const runSync=()=>({meta:{changes:Number(statement.run(...bindings).changes)}});
+  return {bind(...args:typeof bindings){bindings=args;return this;},async first(){return statement.get(...bindings)??null;},async all(){return {results:statement.all(...bindings)};},run:async()=>runSync(),runSync};
+ };
+ const DB={prepare,async batch(statements:ReturnType<typeof prepare>[]){
+  sqlite.exec('BEGIN');try{const result=statements.map(s=>s.runSync());sqlite.exec('COMMIT');return result;}catch(e){sqlite.exec('ROLLBACK');throw e;}
+ }};
+ const app=new Hono<AppBindings>();
+ app.use('*',async(c,next)=>{const email=c.req.header('X-Test-Actor');if(email)c.set('identity',{email,subject:email,displayName:email,kind:email.startsWith('service:')?'service':'user'});await next();});
+ app.onError((_e,c)=>c.json({error:'Invalid request'},400));
+ app.route('/api/completed-feasibilities',feasibilityLibrary);
+ return {sqlite,send:(path='',method='GET',value?:unknown,email:string|null='ops@example.test')=>app.request('/api/completed-feasibilities'+path,{
+  method,headers:{'Content-Type':'application/json',...(email?{'X-Test-Actor':email}:{})},body:value===undefined?undefined:JSON.stringify(value),
+ },{DB} as unknown as Env)};
+}
+describe('Completed Feasibilities',()=>{
+ it('requires a staff identity and refuses service credentials',async()=>{
+  const {send}=scenario();
+  expect((await send('','GET',undefined,null)).status).toBe(403);
+  expect((await send('/notices','GET',undefined,'service:internal')).status).toBe(403);
+  expect((await send('','POST',base,'service:internal')).status).toBe(403);
+ });
+ it('creates an available study once, filters it, and scopes notifications to the named recipient',async()=>{
+  const {send,sqlite}=scenario();
+  const response=await send('','POST',base);expect(response.status).toBe(201);
+  const p=await response.json() as {id:string;notified:number};expect(p.notified).toBe(1);
+  expect((await send('','POST',{...base,projectCode:base.projectCode.toLowerCase()})).status).toBe(409);
+  expect(sqlite.prepare('SELECT count(*) AS n FROM feasibility_library_notices').get()).toMatchObject({n:1});
+  const row=await (await send('?q=edge&domain=embedded&status=available&modality=Hardware%20%2F%20edge')).json();
+  expect(row).toMatchObject({items:[{id:p.id,student_name:null,report_url:'https://docs.google.com/document/d/1FakeDocExample0000/edit'}],hasNext:false});
+  expect(await (await send('?status=assigned')).json()).toMatchObject({items:[]});
+  expect(await (await send('/notices')).json()).toEqual({items:[]});
+  expect(await (await send('/notices','GET',undefined,'mentor@example.test')).json()).toMatchObject({items:[{project_id:p.id,read_at:null}]});
+  expect((await send('/notices/'+p.id+'/read','POST')).status).toBe(404);
+  expect((await send('/notices/'+p.id+'/read','POST',undefined,'MENTOR@example.test')).status).toBe(200);
+  const notices=await (await send('/notices','GET',undefined,'mentor@example.test')).json();
+  expect(notices).toMatchObject({items:[{project_id:p.id,read_at:expect.any(String)}]});
+ });
+ it('rejects invalid or credential-bearing URLs and unknown recipients without saving a project',async()=>{
+  const {send,sqlite}=scenario();
+  for(const data of [{reportUrl:'https://docs.google.com.evil.example/document/d/123456789ABC'},
+   {datasetUrl:'https://user:pass@example.test/data'},{datasetUrl:'javascript:alert(1)'},
+   {datasetUrl:'http://example.test/file'},{datasetUrl:'https://example.test/?X-Amz-Signature=test'},
+   {notify:['unregistered@example.test']},{projectCode:'bad/id'}, {modality:'invalid'}])
+   expect((await send('','POST',{...base,...data})).status).toBe(400);
+  expect(sqlite.prepare('SELECT count(*) AS n FROM completed_feasibilities').get()).toMatchObject({n:0});
+ });
+ it('makes simultaneous claims mutually exclusive and refuses out-of-date releases',async()=>{
+  const {send}=scenario();
+  const p=await (await send('','POST',base)).json() as {id:string};
+  const path='/'+p.id+'/assignment';
+  const doAssign=(studentName:string|null,revision:number)=>send(path,'PATCH',{studentName,revision});
+  const claimed=await Promise.all([doAssign('Student One',0),doAssign('Student Two',0)]);
+  expect(claimed.map(r=>r.status).sort()).toEqual([200,409]);
+  expect((await doAssign('Other student',1)).status).toBe(409);
+  expect((await doAssign(null,0)).status).toBe(409);
+  expect((await doAssign(null,1)).status).toBe(200);
+  expect((await doAssign('Other student',2)).status).toBe(200);
+  expect(await (await send('?status=assigned')).json()).toMatchObject({items:[{student_name:'Other student',revision:3}]});
+ });
+ it('paginates and treats SQL wildcards as literal search text',async()=>{
+  const {send}=scenario();
+  for(let n=0;n<26;n++)expect((await send('','POST',{...base,projectCode:'LIB-'+n,notify:[]})).status).toBe(201);
+  const one=await (await send()).json() as {items:unknown[];hasNext:boolean};
+  const two=await (await send('?page=2')).json() as {items:unknown[];hasNext:boolean};
+  expect(one.items).toHaveLength(25);expect(one.hasNext).toBe(true);
+  expect(two.items).toHaveLength(1);expect(two.hasNext).toBe(false);
+  expect(await (await send('?q=%25')).json()).toMatchObject({items:[]});
+ });
+});
