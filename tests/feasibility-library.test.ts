@@ -2,6 +2,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,readdirSync} from 'node:fs';
 import {Hono} from 'hono';
 import {describe,expect,it} from 'vitest';
+import {addThreeMonths,submissionTiming} from '../src/shared/feasibility-library';
 import {feasibilityLibrary} from '../src/worker/routes/feasibility-library';
 import type {Env,AppBindings} from '../src/worker/types';
 const base={projectCode:'ESP32-2026-01',title:'Low-power edge study',modality:'Hardware / edge',domain:'Embedded ML',
@@ -109,6 +110,10 @@ describe('Completed Feasibilities',()=>{
    db.exec(readFileSync('migrations/0024_completed_feasibility_outcomes.sql','utf8'));
    expect(db.prepare("SELECT outcome,student_name,revision FROM completed_feasibilities WHERE id='old'").get()).toMatchObject({outcome:'not_assessed',student_name:'Student',revision:3});
    expect(()=>db.exec("UPDATE completed_feasibilities SET outcome='other'")).toThrow();
+   db.exec("UPDATE completed_feasibilities SET outcome='successful' WHERE id='old'");
+   db.exec(readFileSync('migrations/0025_completed_feasibility_planning.sql','utf8'));
+   expect(db.prepare("SELECT outcome,student_name,revision,planning_json FROM completed_feasibilities WHERE id='old'").get()).toMatchObject({outcome:'successful',student_name:'Student',revision:3,planning_json:null});
+   expect(()=>db.exec("UPDATE completed_feasibilities SET planning_json='[]'")).toThrow();
   }finally{db.close();}
  });
  it('paginates and treats SQL wildcards as literal search text',async()=>{
@@ -119,5 +124,56 @@ describe('Completed Feasibilities',()=>{
   expect(one.items).toHaveLength(25);expect(one.hasNext).toBe(true);
   expect(two.items).toHaveLength(1);expect(two.hasNext).toBe(false);
   expect(await (await send('?q=%25')).json()).toMatchObject({items:[]});
+ });
+});
+
+const plan={
+ noveltyBasis:'public_basic_ml',referenceDate:'2026-01-31',reviewDate:'2026-04-30',reason:'',estimatedFinish:'2026-04-15',
+ conferences:[
+  {name:'Venue One',track:'Main papers',url:'https://example.test/cfp',deadline:'2026-04-01',timezone:'AoE',verifiedOn:'2026-01-01'},
+  {name:'Venue Two',track:'Short papers',url:'https://example.test/short',deadline:null,timezone:null,verifiedOn:null},
+ ],
+};
+describe('Successful project planning',()=>{
+ it('defaults to three calendar months and distinguishes late, same-day, unverified and early dates',()=>{
+  expect(addThreeMonths('2026-01-31')).toBe('2026-04-30');
+  expect(addThreeMonths('2027-11-30')).toBe('2028-02-29');
+  expect(addThreeMonths('2026-02-30')).toBe('');
+  expect(submissionTiming(plan.estimatedFinish,plan.conferences[0])).toContain('after');
+  expect(submissionTiming('2026-04-01',plan.conferences[0])).toContain('Same day');
+  expect(submissionTiming('2026-03-31',plan.conferences[0])).toContain('before');
+  expect(submissionTiming('2026-03-31',{...plan.conferences[0],verifiedOn:null})).toContain('not verified');
+ });
+ it('persists multiple conferences without changing outcome or an assignment; retains data when hidden',async()=>{
+  const {send,sqlite}=scenario();
+  const {id}=await (await send('','POST',{...base,notify:[],outcome:'successful'})).json() as {id:string};
+  const path='/'+id+'/plan';
+  expect(await (await send(path)).json()).toEqual({plan:null,revision:0});
+  expect((await send('/'+id+'/assignment','PATCH',{studentName:'Existing Student',revision:0})).status).toBe(200);
+  expect((await send(path,'PATCH',{plan,revision:0})).status).toBe(409);
+  const attempts=await Promise.all([send(path,'PATCH',{plan,revision:1}),send(path,'PATCH',{plan,revision:1})]);
+  expect(attempts.map(r=>r.status).sort()).toEqual([200,409]);
+  expect(await (await send(path)).json()).toEqual({plan,revision:2});
+  expect(sqlite.prepare('SELECT outcome,student_name FROM completed_feasibilities').get()).toMatchObject({outcome:'successful',student_name:'Existing Student'});
+  expect((await send('/'+id+'/outcome','PATCH',{outcome:'unsuccessful',revision:2})).status).toBe(200);
+  expect((await send(path)).status).toBe(409);
+  expect((await send(path,'PATCH',{plan,revision:3})).status).toBe(409);
+  expect((await send('/'+id+'/outcome','PATCH',{outcome:'successful',revision:3})).status).toBe(200);
+  expect(await (await send(path)).json()).toEqual({plan,revision:4});
+ });
+ it('rejects anonymous/service, invalid dates, unreasoned changes, duplicates, and unsafe links',async()=>{
+  const {send}=scenario();
+  const {id}=await (await send('','POST',{...base,notify:[],outcome:'successful'})).json() as {id:string};
+  const path='/'+id+'/plan', c=plan.conferences[0];
+  expect((await send(path,'GET',undefined,null)).status).toBe(403);
+  expect((await send(path,'PATCH',{plan,revision:0},'service:internal')).status).toBe(403);
+  expect((await send('/missing/plan','PATCH',{plan,revision:0})).status).toBe(404);
+  for(const changes of [
+   {reviewDate:'2026-04-29'}, {referenceDate:null}, {estimatedFinish:'2026-02-30'},
+   {conferences:[c,c]}, {conferences:[{...c,timezone:'Mars/Olympus'}]},
+   {conferences:[{...c,url:'https://example.test/?X-Amz-Signature=secret'}]},
+   {conferences:[{...c,url:'javascript:alert(1)'}]}, {conferences:[{...c,verifiedOn:'9999-01-01'}]},
+  ])expect((await send(path,'PATCH',{plan:{...plan,...changes},revision:0})).status).toBe(400);
+  expect(await (await send(path)).json()).toEqual({plan:null,revision:0});
  });
 });

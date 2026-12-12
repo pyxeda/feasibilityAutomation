@@ -1,7 +1,7 @@
 import {Hono} from 'hono';
 import type {AppBindings} from '../types';
-import {updateOutcome} from '../repositories/feasibility-library';
-import {completedFeasibilityInput,completedFeasibilityFilter,completedFeasibilityAssignment,completedFeasibilityOutcome,type CompletedFeasibility,type FeasibilityNotice} from '../../shared/feasibility-library';
+import {decodePlan,updateOutcome,updatePlan} from '../repositories/feasibility-library';
+import {completedFeasibilityInput,completedFeasibilityFilter,completedFeasibilityAssignment,completedFeasibilityOutcome,feasibilityPlanUpdate,type CompletedFeasibility,type FeasibilityNotice} from '../../shared/feasibility-library';
 const columns='id,project_code,title,modality,domain,report_url,dataset_url,summary,created_at,updated_at,student_name,outcome,revision';
 const pageSize=25;
 export const feasibilityLibrary=new Hono<AppBindings>();
@@ -55,6 +55,25 @@ feasibilityLibrary.post('/notices/:id/read',async c=>{
  const done=await c.env.DB.prepare('UPDATE feasibility_library_notices SET read_at=COALESCE(read_at,?) WHERE project_id=? AND recipient=?')
   .bind(new Date().toISOString(),c.req.param('id'),c.get('identity').email.toLowerCase()).run();
  return done.meta.changes?c.json({ok:true}):c.json({error:'Notification not found.'},404);
+});
+feasibilityLibrary.get('/:id/plan',async c=>{
+ const row=await c.env.DB.prepare('SELECT revision,outcome,planning_json FROM completed_feasibilities WHERE id=?')
+  .bind(c.req.param('id')).first<{revision:number;outcome:string;planning_json:string|null}>();
+ if(!row)return c.json({error:'Project not found.'},404);
+ if(row.outcome!=='successful')return c.json({error:'Planning is available for Successful projects.'},409);
+ return c.json({revision:row.revision,plan:decodePlan(row.planning_json)});
+});
+feasibilityLibrary.patch('/:id/plan',async c=>{
+ const parsed=feasibilityPlanUpdate.safeParse(await c.req.json().catch(()=>null));
+ if(!parsed.success)return c.json({error:parsed.error.issues[0]?.message??'Check the planning details.'},400);
+ const {plan,revision}=parsed.data;
+ const today=new Date().toISOString().slice(0,10);
+ if(plan.conferences.some(v=>v.verifiedOn&&v.verifiedOn>today))return c.json({error:'Verification cannot be dated in the future.'},400);
+ const state=await updatePlan(c.env.DB,c.req.param('id'),plan,revision,new Date().toISOString());
+ if(state==='missing')return c.json({error:'Project not found.'},404);
+ if(state==='not_successful')return c.json({error:'Planning is available for Successful projects.'},409);
+ if(state==='stale')return c.json({error:'This study changed. Close planning, refresh the list, and reopen it.'},409);
+ return c.json({ok:true,revision:revision+1});
 });
 feasibilityLibrary.patch('/:id/outcome',async c=>{
  const parsed=completedFeasibilityOutcome.safeParse(await c.req.json());

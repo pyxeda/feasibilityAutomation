@@ -1,3 +1,4 @@
+import {FeasibilityPlanning} from './FeasibilityPlanning';
 import {useEffect,useState,type FormEvent} from 'react';
 import {modalities,outcomes,type FeasibilityOutcome,type CompletedFeasibility,type FeasibilityNotice} from '../../shared/feasibility-library';
 const outcomeOptions=Object.entries(outcomes).map(([value,label])=><option key={value} value={value}>{label}</option>);
@@ -16,6 +17,7 @@ export function CompletedFeasibilities(){
  const [revision,setRevision]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState(''),[inboxError,setInboxError]=useState(''),[feedback,setFeedback]=useState('');
  const [creating,setCreating]=useState(false),[code,setCode]=useState(projectCode),[busy,setBusy]=useState(false);
  const [editingOutcome,setEditingOutcome]=useState<CompletedFeasibility|null>(null);
+ const [planning,setPlanning]=useState<CompletedFeasibility|null>(null);
  const [selected,setSelected]=useState<CompletedFeasibility|null>(null);
  useEffect(()=>{
   const controller=new AbortController();setLoading(true);setError('');
@@ -78,7 +80,7 @@ export function CompletedFeasibilities(){
  }
  return <>
   <header className="page-header"><div><h1>Completed Feasibilities</h1><p>Find finished studies and assign available projects to students.</p></div>
-   <button className="primary" disabled={busy} onClick={()=>{setCreating(!creating);setSelected(null);setEditingOutcome(null);setError('');}}>{creating?'Close form':'Add completed study'}</button></header>
+   <button className="primary" disabled={busy} onClick={()=>{setCreating(!creating);setPlanning(null);setSelected(null);setEditingOutcome(null);setError('');}}>{creating?'Close form':'Add completed study'}</button></header>
   {feedback&&<p className="notice" role="status">{feedback}</p>}
   {error&&<p className="notice error" role="alert">{error} <button type="button" className="quiet" disabled={busy} onClick={()=>{setError('');setSelected(null);setEditingOutcome(null);setRevision(x=>x+1);}}>Refresh list</button></p>}
   {creating&&<form className="panel" onSubmit={add} aria-label="Add completed study">
@@ -122,13 +124,15 @@ export function CompletedFeasibilities(){
    <p className="muted">This records the assignment in Feasibility only. It does not contact the student or give them file access.</p>
    <div className="toolbar"><button className="primary" disabled={busy}>{selected.student_name?'Release assignment':'Confirm assignment'}</button><button type="button" className="quiet" disabled={busy} onClick={()=>setSelected(null)}>Cancel</button></div>
   </form>}
+  {planning&&<FeasibilityPlanning key={planning.id} project={planning} close={()=>setPlanning(null)} saved={()=>{setPlanning(null);setFeedback(planning.project_code+' planning saved.');setRevision(x=>x+1);}}/>}
   {loading?<p role="status">Loading studies…</p>:!items.length?<p className="panel muted">No completed studies match these filters.</p>:<div className="table-wrap"><table><thead>
    <tr><th>Project</th><th>Domain &amp; modality</th><th>Materials</th><th>Outcome</th><th>Assignment</th><th>Actions</th></tr></thead><tbody>
    {items.map(r=><tr key={r.id}><td><strong>{r.title}</strong><p className="muted">{r.project_code}</p>{r.summary&&<p>{r.summary}</p>}</td><td>{r.domain}<p className="muted">{r.modality}</p></td>
     <td><a href={r.report_url} target="_blank" rel="noopener noreferrer">Report</a>{' · '}<a href={r.dataset_url} target="_blank" rel="noopener noreferrer">Dataset</a></td>
     <td>{outcomes[r.outcome]}</td><td>{r.student_name?'Assigned to '+r.student_name:r.outcome==='unsuccessful'?'Reference only':'Available'}</td>
-    <td>{(r.student_name||r.outcome!=='unsuccessful')&&<button className="quiet" type="button" disabled={busy} aria-label={(r.student_name?'Release ':'Assign ')+r.title} onClick={()=>{setSelected(r);setEditingOutcome(null);setCreating(false);setError('');}}>{r.student_name?'Release':'Assign'}</button>}
-    <button className="quiet" type="button" disabled={busy} aria-label={'Edit outcome for '+r.title} onClick={()=>{setEditingOutcome(r);setSelected(null);setCreating(false);setError('');}}>Edit outcome</button></td></tr>)}</tbody></table></div>}
+    <td>{(r.student_name||r.outcome!=='unsuccessful')&&<button className="quiet" type="button" disabled={busy} aria-label={(r.student_name?'Release ':'Assign ')+r.title} onClick={()=>{setSelected(r);setPlanning(null);setEditingOutcome(null);setCreating(false);setError('');}}>{r.student_name?'Release':'Assign'}</button>}
+    <button className="quiet" type="button" disabled={busy} aria-label={'Edit outcome for '+r.title} onClick={()=>{setEditingOutcome(r);setPlanning(null);setSelected(null);setCreating(false);setError('');}}>Edit outcome</button>
+    {r.outcome==='successful'&&<button className="quiet" type="button" disabled={busy} aria-label={'Plan '+r.title} onClick={()=>{setPlanning(r);setEditingOutcome(null);setSelected(null);setCreating(false);setError('');}}>Plan TIE &amp; conferences</button>}</td></tr>)}</tbody></table></div>}
   {(page>1||hasNext)&&<nav className="toolbar" aria-label="Completed studies pages"><button type="button" disabled={page===1||loading} onClick={()=>setPage(x=>x-1)}>Previous</button><span>Page {page}</span><button type="button" disabled={!hasNext||loading} onClick={()=>setPage(x=>x+1)}>Next</button></nav>}
  </>;
 }

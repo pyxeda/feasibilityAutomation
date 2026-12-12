@@ -46,6 +46,47 @@ export const completedFeasibilityAssignment=z.object({
 export const completedFeasibilityOutcome=z.object({outcome:outcomeSchema,revision:z.number().int().nonnegative()}).strict();
 export type CompletedFeasibility={
  id:string;project_code:string;title:string;modality:string;domain:string;report_url:string;dataset_url:string;
- summary:string;created_at:string;updated_at:string;student_name:string|null;outcome:FeasibilityOutcome;revision:number;
+ summary:string;created_at:string;updated_at:string;student_name:string|null;outcome:FeasibilityOutcome;revision:number;plan?:FeasibilityPlan|null;
 };
 export type FeasibilityNotice={project_id:string;project_code:string;title:string;created_at:string;read_at:string|null};
+
+const date=z.iso.date().refine(s=>s>='1900-01-01'&&s<='9999-12-31','Enter a date from 1900 onward.');
+const timezone=text(80).refine(s=>{
+ if(s==='AoE')return true;
+ if(!/^(?:UTC|[A-Za-z_+-]+\/[A-Za-z_+\-/0-9]+)$/.test(s))return false;
+ try{new Intl.DateTimeFormat('en',{timeZone:s});return true;}catch{return false;}
+},'Use UTC, AoE, or a named zone such as America/Los_Angeles.');
+const conference=z.object({
+ name:text(160),track:text(120),url:dataset,
+ deadline:date.nullable(),timezone:timezone.nullable(),verifiedOn:date.nullable(),
+}).strict().superRefine((v,ctx)=>{
+ if(v.deadline!==null&&v.timezone===null)ctx.addIssue({code:'custom',message:'Enter the organizer’s time zone for the deadline.'});
+ if(!v.deadline&&(v.timezone||v.verifiedOn))ctx.addIssue({code:'custom',message:'A time zone or verification date requires a submission deadline.'});
+});
+export const feasibilityPlan=z.object({
+ noveltyBasis:z.enum(['public_basic_ml','custom_data_hardware','other']),
+ referenceDate:date.nullable(),reviewDate:date.nullable(),reason:z.string().trim().max(600),
+ estimatedFinish:date.nullable(),conferences:z.array(conference).max(8),
+}).strict().superRefine((p,ctx)=>{
+ if(p.reviewDate&&(!p.referenceDate||p.reviewDate<p.referenceDate))ctx.addIssue({code:'custom',message:'Set a reference date on or before the novelty review date.'});
+ if(p.reviewDate&&(p.noveltyBasis!=='public_basic_ml'||p.reviewDate!==addThreeMonths(p.referenceDate!))&&!p.reason)
+  ctx.addIssue({code:'custom',message:'Add a reason when choosing a custom novelty review date.'});
+ const keys=p.conferences.map(c=>c.name.toLowerCase()+'|'+c.track.toLowerCase());
+ if(new Set(keys).size!==keys.length)ctx.addIssue({code:'custom',message:'Each conference and track pair must be unique.'});
+});
+export const feasibilityPlanUpdate=z.object({revision:z.number().int().nonnegative(),plan:feasibilityPlan}).strict();
+export type FeasibilityPlan=z.infer<typeof feasibilityPlan>;
+export function addThreeMonths(s:string):string{
+ if(!date.safeParse(s).success)return '';
+ const [y,m,d]=s.split('-').map(Number),month=m+2;
+ const last=new Date(Date.UTC(y,month+1,0)).getUTCDate();
+ return new Date(Date.UTC(y,month,Math.min(d,last))).toISOString().slice(0,10);
+}
+export function submissionTiming(finish:string|null,c:FeasibilityPlan['conferences'][number]){
+ if(!c.deadline)return 'Deadline not recorded';
+ if(!c.verifiedOn)return 'Deadline not verified';
+ if(!finish)return 'Finish estimate not set';
+ if(finish>c.deadline)return 'Estimated finish is after the deadline';
+ if(finish===c.deadline)return 'Same day: check the cutoff time and time zone';
+ return 'Estimated finish is before the deadline';
+}
