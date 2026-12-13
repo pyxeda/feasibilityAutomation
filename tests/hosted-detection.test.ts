@@ -78,6 +78,14 @@ describe('Hosted detection',()=>{
   expect(detectionDraft.safeParse({...base,mode:'full',epochs:50,maxImagesPerSplit:0,reviewedGroups:true}).success).toBe(true);
   expect(computePlan(detectionDraft.parse(base)).maxRunSeconds).toBe(900);
  });
+ it('rejects oversized YOLOX pilots before creating a run or writing data',async()=>{
+  const x=fixture({DETECTION_HOSTED_MODELS:'yolox-nano,yolo26n'});
+  const bad=await x.req('/runs',js({...base,model:'yolox-nano',maxImagesPerSplit:1000}));
+  expect(bad.status).toBe(400);expect(await bad.json()).toMatchObject({error:expect.stringContaining('500')});
+  expect(x.kv.size).toBe(0);expect(x.objects.size).toBe(0);
+  expect((await x.req('/runs',js({...base,model:'yolox-nano',maxImagesPerSplit:500}))).status).toBe(201);
+  expect((await x.req('/runs',js({...base,maxImagesPerSplit:1000}))).status).toBe(201);
+ });
  it('blocks cross-owner access and refuses training without approved models',async()=>{
   const x=fixture({DETECTION_HOSTED_MODELS:''}),preflight={...base,mode:'preflight',maxImagesPerSplit:0};
   expect((await x.req('/runs',js(base))).status).toBe(503);const id=await x.create(preflight);

@@ -4,6 +4,8 @@ export const HOSTED_ZIP_LIMIT=2*1024**3;
 export const hostedZipStart=z.object({size:z.number().int().min(4).max(HOSTED_ZIP_LIMIT)}).strict();
 export const hostedZipFinish=z.object({parts:z.array(z.object({partNumber:z.number().int().positive(),etag:z.string().min(1).max(1024)}).strict()).min(1).max(Math.ceil(HOSTED_ZIP_LIMIT/DATASET_PART_BYTES))}).strict();
 export const detectionModels=['yolox-nano','yolov8n','yolo26n','yolo26s'] as const;
+export const pilotImageChoices=[80,200,500,1000] as const;
+export const pilotImageLimit=(model:typeof detectionModels[number])=>model==='yolox-nano'?500:1000;
 export const detectionModes=['preflight','pilot','full'] as const;
 export const detectionDraft=z.object({
  name:z.string().trim().min(1).max(100),
@@ -17,6 +19,7 @@ export const detectionDraft=z.object({
  if(d.mode==='full'&&d.model==='yolox-nano')ctx.addIssue({code:'custom',path:['model'],message:'YOLOX-Nano scratch supports a bounded pilot only.'});
  if(d.mode==='full'&&!d.reviewedGroups)ctx.addIssue({code:'custom',path:['reviewedGroups'],message:'Full training requires reviewed scene groups.'});
  if(d.mode==='pilot'&&(d.epochs!==1||d.maxImagesPerSplit<1))ctx.addIssue({code:'custom',path:['epochs'],message:'A pilot is limited to one epoch and a bounded image sample.'});
+ if(d.mode==='pilot'&&d.maxImagesPerSplit>pilotImageLimit(d.model))ctx.addIssue({code:'custom',path:['maxImagesPerSplit'],message:'YOLOX-Nano scratch supports at most 500 images per split.'});
  if(d.mode==='preflight'&&(d.epochs!==1||d.maxImagesPerSplit!==0))ctx.addIssue({code:'custom',path:['epochs'],message:'Preflight validates the full uploaded manifest without training.'});
  if(d.mode==='full'&&d.maxImagesPerSplit>0)ctx.addIssue({code:'custom',path:['maxImagesPerSplit'],message:'Use a reviewed subset manifest rather than randomly capping a full run.'});
  if(d.classes&&new Set(d.classes).size!==d.classes.length)ctx.addIssue({code:'custom',path:['classes'],message:'Class names must be distinct.'});

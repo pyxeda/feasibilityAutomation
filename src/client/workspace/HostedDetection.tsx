@@ -2,7 +2,8 @@ import {useEffect,useRef,useState} from 'react';
 import {zipSync} from 'fflate';
 import {uploadDataset} from '../dataset-upload';
 import {MAX_FOLDER_BYTES} from '../../shared/multipart-upload';
-import {HOSTED_ZIP_LIMIT,type DetectionDraft,type DetectionStatus} from '../../shared/hosted-detection';
+import {HOSTED_ZIP_LIMIT,type DetectionDraft,type DetectionStatus} from '../../shared/hosted-detection'
+import {pilotImageChoices,pilotImageLimit} from '../../shared/hosted-detection';
 
 type Mode=DetectionDraft['mode'];type Model=DetectionDraft['model'];
 type CloudConfig={enabled:boolean;models:Model[];maximumConcurrentRuns:number};
@@ -51,6 +52,7 @@ export function HostedDetection({files,onReport}:{files:readonly File[];onReport
  },[]);
  const refresh=async()=>{if(cfg?.enabled){const r=await api(root) as {runs:Job[]};if(mounted.current)setJobs(r.runs);}};
  const fullModels=cfg?.models.filter(m=>m!=='yolox-nano')??[];
+ const effectiveScope=Math.min(scope,pilotImageLimit(model));
  const offered=mode==='full'?fullModels:cfg?.models??[];
  const running=jobs.some(j=>active.includes(j.phase));
  useEffect(()=>{
@@ -68,7 +70,7 @@ export function HostedDetection({files,onReport}:{files:readonly File[];onReport
    if(manifestFile&&groupFile)throw new Error('Choose a reviewed manifest or a reviewed groups CSV, not both.');
    const archive=await makeZip(files);
    const ordered=classes.split(',').map(v=>v.trim()).filter(Boolean);
-   const draft:DetectionDraft={name:name.trim()||(files[0]?.name??'Detection').slice(0,100),model,mode,imageSize:size,epochs:mode==='full'?epochs:1,maxImagesPerSplit:mode==='pilot'?scope:0,reviewedGroups:reviewed,removeOverlap,...(ordered.length?{classes:ordered}:{})};
+   const draft:DetectionDraft={name:name.trim()||(files[0]?.name??'Detection').slice(0,100),model,mode,imageSize:size,epochs:mode==='full'?epochs:1,maxImagesPerSplit:mode==='pilot'?effectiveScope:0,reviewedGroups:reviewed,removeOverlap,...(ordered.length?{classes:ordered}:{})};
    const row=await api(root,request(draft));created=String(row.id);setId(created);
    await uploadDataset(api,created,archive,(done,total)=>setBusy(`Uploading ZIP · ${Math.round(done*100/total)}%`),root);
    sealed=true;
@@ -106,9 +108,9 @@ export function HostedDetection({files,onReport}:{files:readonly File[];onReport
      {offered.map(model=><option key={model} value={model}>{labels[model]}</option>)}
     </select></label><label>Cloud image size<select value={size} onChange={e=>setSize(Number(e.currentTarget.value) as typeof size)}>{[320,416,640].map(n=><option key={n} value={n}>{n} px</option>)}</select></label></>}
    </div>
-   {mode==='pilot'&&<p className="notice">Validation only. Test is reserved and remains unscored. CPU budget: up to 15 minutes.{model==='yolox-nano'&&' This is a scratch-initialized YOLOX baseline, not YOLO26n or a pretrained quality estimate.'}</p>}
+   {mode==='pilot'&&<p className="notice">Validation only. Test is reserved and remains unscored. The cap limits training and validation, not ZIP upload or dataset checks. For a faster first pass, use a smaller scene-reviewed ZIP. CPU budget: up to 15 minutes.{model==='yolox-nano'&&' This is a scratch-initialized YOLOX baseline, not YOLO26n or a pretrained quality estimate.'}</p>}
    {!fullModels.length&&<p className="muted">Full training requires a cloud runtime with approved model weights and checkpoint support.</p>}
-   {mode==='pilot'&&<label>Cloud pilot image cap per split<select value={scope} onChange={e=>setScope(Number(e.currentTarget.value))}>{[80,200,500,1000].map(n=><option key={n}>{n}</option>)}</select></label>}
+   {mode==='pilot'&&<label>Cloud pilot image cap per split<select value={effectiveScope} onChange={e=>setScope(Number(e.currentTarget.value))}>{pilotImageChoices.filter(n=>n<=pilotImageLimit(model)).map(n=><option key={n}>{n}</option>)}</select></label>}
    {mode==='full'&&<><p className="notice">A section targets one hour, then stops at a saved epoch. Continue explicitly; test is scored only at the end.</p>
    <label>Cloud full run epochs<select value={epochs} onChange={e=>setEpochs(Number(e.currentTarget.value))}>{[5,10,20,50].map(n=><option key={n}>{n}</option>)}</select></label></>}
    <details open={mode==='full'||undefined}><summary>Label and scene-group options</summary>
