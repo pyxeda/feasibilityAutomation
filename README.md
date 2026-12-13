@@ -4,6 +4,10 @@ Schovia internal app: a shared image-dataset workspace with bounded discovery/do
 
 Production: https://feasibility.schovia.work (Cloudflare Access / Google). Private GitHub project: https://github.com/pyxeda/feasibilityAutomation.
 
+## License
+
+Feasibility Automation project code is licensed under [GNU Affero General Public License v3.0 only](LICENSE) (SPDX: `AGPL-3.0-only`). Third-party software, model weights, and datasets remain subject to their own terms. This does not license private workspace data, credentials, or user uploads.
+
 ## Documentation
 
 - [ProductMRD.md](ProductMRD.md) — product workflow, limits and scope.
