@@ -1,0 +1,10 @@
+# Build context: repository root. Preflight-only, no proprietary weights or third-party trainer.
+FROM --platform=linux/amd64 python:3.11-slim
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 YOLO_OFFLINE=true YOLO_AUTOINSTALL=false
+RUN pip install --no-cache-dir --only-binary=:all: 'Pillow==11.3.0' 'PyYAML==6.0.2' \
+ && useradd --create-home --uid 10001 detector
+COPY training/hosted_detection.py training/hosted_detection_job.py training/hosted_yolox.py training/object_detection.py training/detection_manifest.py /app/training/
+USER detector
+EXPOSE 8080
+CMD ["python", "-m", "training.hosted_detection"]

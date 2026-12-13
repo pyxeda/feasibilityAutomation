@@ -6,6 +6,7 @@ import type {Env} from '../src/worker/types';
 const keys=vi.hoisted(()=>({jwks:{keys:[] as object[]}}));
 vi.mock('jose',async importOriginal=>{const actual=await importOriginal<typeof import('jose')>();return {...actual,createRemoteJWKSet:()=>actual.createLocalJWKSet(keys.jwks as never)};});
 vi.mock('../src/worker/services/trainer',()=>({Trainer:class{}}));
+vi.mock('../src/worker/services/detection-host',()=>({DetectionHost:class{}}));
 import worker from '../src/worker/index';
 import {authenticate} from '../src/worker/adapters/cloudflareAccess';
 let privateKey:CryptoKey;

@@ -1,27 +1,28 @@
+export class TabularInputError extends Error {}
 export const TABULAR_LIMITS={bytes:750_000,rows:2_500,columns:48,features:24,classes:8,minPerClass:15} as const;
 export type TabularCsv={headers:string[];rows:string[][]};
 export function parseTabularCsv(source:string):TabularCsv{
- if(new TextEncoder().encode(source).length>TABULAR_LIMITS.bytes)throw new Error("CSV exceeds 750 KB.");
- const s=source.replace(/^\ufeff/,"");if(!s.trim()||s.includes("\0"))throw new Error("Choose a valid UTF-8 CSV.");
+ if(new TextEncoder().encode(source).length>TABULAR_LIMITS.bytes)throw new TabularInputError("CSV exceeds 750 KB.");
+ const s=source.replace(/^\ufeff/,"");if(!s.trim()||s.includes("\0"))throw new TabularInputError("Choose a valid UTF-8 CSV.");
  const rows:string[][]=[];let row:string[]=[],value="",quoted=false,closed=false;
- const cell=()=>{row.push(value.trim());if(row.length>TABULAR_LIMITS.columns)throw new Error("CSV exceeds 48 columns.");value="";closed=false;};
- const record=()=>{cell();if(row.some(Boolean))rows.push(row);if(rows.length>TABULAR_LIMITS.rows+1)throw new Error("CSV exceeds 2,500 data rows.");row=[];};
+ const cell=()=>{row.push(value.trim());if(row.length>TABULAR_LIMITS.columns)throw new TabularInputError("CSV exceeds 48 columns.");value="";closed=false;};
+ const record=()=>{cell();if(row.some(Boolean))rows.push(row);if(rows.length>TABULAR_LIMITS.rows+1)throw new TabularInputError("CSV exceeds 2,500 data rows.");row=[];};
  for(let i=0;i<s.length;i++){
   const c=s[i];
   if(quoted){
    if(c==='"'){if(s[i+1]==='"'){value+='"';i++;}else{quoted=false;closed=true;}}else value+=c;
   }else if(c===',')cell();
   else if(c==='\n'||c==='\r'){if(c==='\r'&&s[i+1]==='\n')i++;record();}
-  else if(c==='"'){if(value||closed)throw new Error("Malformed CSV quote.");quoted=true;}
-  else if(closed)throw new Error("Malformed CSV after a closing quote.");
+  else if(c==='"'){if(value||closed)throw new TabularInputError("Malformed CSV quote.");quoted=true;}
+  else if(closed)throw new TabularInputError("Malformed CSV after a closing quote.");
   else value+=c;
-  if(value.length>500)throw new Error("CSV fields must be at most 500 characters.");
+  if(value.length>500)throw new TabularInputError("CSV fields must be at most 500 characters.");
  }
- if(quoted)throw new Error("An input field is missing its closing quote.");
+ if(quoted)throw new TabularInputError("An input field is missing its closing quote.");
  if(value||row.length||closed)record();
  const headers=rows.shift();
- if(!headers||headers.length<2||headers.some(h=>!h||h.length>80)||new Set(headers.map(h=>h.toLowerCase())).size!==headers.length)throw new Error("CSV needs distinct nonempty column names (at most 80 characters).");
- if(!rows.length||rows.some(r=>r.length!==headers.length))throw new Error("Every data row must have the same number of fields as the header.");
+ if(!headers||headers.length<2||headers.some(h=>!h||h.length>80)||new Set(headers.map(h=>h.toLowerCase())).size!==headers.length)throw new TabularInputError("CSV needs distinct nonempty column names (at most 80 characters).");
+ if(!rows.length||rows.some(r=>r.length!==headers.length))throw new TabularInputError("Every data row must have the same number of fields as the header.");
  return {headers,rows};
 }
 const missing=(cell:string)=>/^(?:|na|n\/a|null|nan)$/i.test(cell);
@@ -46,7 +47,7 @@ export type TabularResult={
 const average=(xs:number[])=>xs.reduce((a,b)=>a+b,0)/xs.length;
 function fit(train:Sample[],labels:string[],size:number){
  const sums=Array.from({length:size},(_,i)=>train.flatMap(r=>r.values[i]===null?[]:[r.values[i]!]));
- if(sums.some(values=>!values.length))throw new Error("A training fold has an entirely empty feature. Remove sparse features and retry.");
+ if(sums.some(values=>!values.length))throw new TabularInputError("A training fold has an entirely empty feature. Remove sparse features and retry.");
  const mean=sums.map(average),sd=sums.map((values,i)=>Math.sqrt(average(values.map(x=>(x-mean[i])**2)))||1);
  const scale=(row:Sample)=>row.values.map((x,i)=>x===null?0:(x-mean[i])/sd[i]);
  const classes=labels.map(label=>train.filter(r=>r.label===label).map(scale));
@@ -66,25 +67,25 @@ function metrics(rows:Sample[],predict:(row:Sample)=>string,labels:string[]):Tab
 }
 export function evaluateTabular(table:TabularCsv,options:{target:string;features:string[];qualityThreshold?:number;seed?:number}):TabularResult{
  const {target,features}=options,seed=options.seed??42,threshold=options.qualityThreshold??.8;
- if(!Number.isInteger(seed)||seed<1||seed>2_147_483_646)throw new Error("Seed must be a positive 32-bit integer.");
- if(!Number.isFinite(threshold)||threshold<0||threshold>1)throw new Error("Quality threshold must be between 0 and 1.");
+ if(!Number.isInteger(seed)||seed<1||seed>2_147_483_646)throw new TabularInputError("Seed must be a positive 32-bit integer.");
+ if(!Number.isFinite(threshold)||threshold<0||threshold>1)throw new TabularInputError("Quality threshold must be between 0 and 1.");
  const targetIndex=table.headers.indexOf(target),eligible=new Set(numericTabularColumns(table,target));
- if(targetIndex===-1)throw new Error("Choose a target column with class labels.");
- if(!features.length||features.length>TABULAR_LIMITS.features||new Set(features).size!==features.length||features.some(f=>!eligible.has(f)))throw new Error("Select 1–24 eligible numeric features, excluding the target.");
+ if(targetIndex===-1)throw new TabularInputError("Choose a target column with class labels.");
+ if(!features.length||features.length>TABULAR_LIMITS.features||new Set(features).size!==features.length||features.some(f=>!eligible.has(f)))throw new TabularInputError("Select 1–24 eligible numeric features, excluding the target.");
  const cols=features.map(f=>table.headers.indexOf(f)),groups=new Map<string,Sample[]>(),seen=new Map<string,string>();
  let removedDuplicates=0;
  for(let i=0;i<table.rows.length;i++){
   const r=table.rows[i],label=r[targetIndex];
-  if(missing(label)||label.length>60)throw new Error("Class labels must be present and at most 60 characters.");
+  if(missing(label)||label.length>60)throw new TabularInputError("Class labels must be present and at most 60 characters.");
   const values=cols.map(c=>asNumber(r[c]));
-  if(values.every(n=>n===null))throw new Error("A row has no selected feature values. Remove unusable rows or select more features.");
+  if(values.every(n=>n===null))throw new TabularInputError("A row has no selected feature values. Remove unusable rows or select more features.");
   const key=JSON.stringify(values),prior=seen.get(key);
-  if(prior!==undefined){if(prior!==label)throw new Error("Identical feature rows have conflicting labels. Resolve them before evaluating.");removedDuplicates++;continue;}
+  if(prior!==undefined){if(prior!==label)throw new TabularInputError("Identical feature rows have conflicting labels. Resolve them before evaluating.");removedDuplicates++;continue;}
   seen.set(key,label);if(!groups.has(label))groups.set(label,[]);
   groups.get(label)!.push({row:i+1,label,values});
  }
- if(groups.size<2||groups.size>TABULAR_LIMITS.classes||[...groups.values()].some(r=>r.length<TABULAR_LIMITS.minPerClass))throw new Error("Use 2–8 classes with at least 15 unique rows per class.");
- if(cols.every((_,i)=>new Set([...groups.values()].flat().map(r=>r.values[i]).filter(v=>v!==null)).size<2))throw new Error("Selected features have no informative variation.");
+ if(groups.size<2||groups.size>TABULAR_LIMITS.classes||[...groups.values()].some(r=>r.length<TABULAR_LIMITS.minPerClass))throw new TabularInputError("Use 2–8 classes with at least 15 unique rows per class.");
+ if(cols.every((_,i)=>new Set([...groups.values()].flat().map(r=>r.values[i]).filter(v=>v!==null)).size<2))throw new TabularInputError("Selected features have no informative variation.");
  const labels=[...groups.keys()].sort(),held:Sample[]=[],train:Sample[]=[],folds=Array.from({length:5},()=>[] as Sample[]);
  let state=seed;
  const shuffle=(rows:Sample[])=>{const a=[...rows];for(let i=a.length-1;i>0;i--){state=(Math.imul(state,1664525)+1013904223)>>>0;const j=Math.floor((state/4294967296)*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;};

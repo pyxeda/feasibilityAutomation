@@ -1,0 +1,19 @@
+# Hosted object-detection operations
+
+The Feasibility app uses authenticated Workers and one dedicated Durable Object/container slot. Dataset ZIP bytes are uploaded in 8 MiB parts directly to private R2 (up to 2 GiB). The browser previews the annotation format; it does not train. Part counts and byte counts are checked before sealing. A run has strict owner isolation and records its selected detector, training budget, status, and receipt separately from the image-classification pipeline. Users can delete their own inactive drafts and runs. Existing classification queues and container aliases are unchanged. Tabular evaluation is performed in the authenticated Worker; bounded CSV content is not persisted.
+
+The container has Internet access disabled. It receives only sealed inputs and server-generated signed checkpoints streamed through its private loopback service. Private receipts and checkpoints are pulled into R2 before container cleanup. Only the results JSON is exposed to the owner; resume bundles and internal tokens are not downloadable. An internal status cannot be treated as completed until the matching bounded receipt is stored. The single slot is not released until the container is destroyed. Press **Cancel** to stop an active section; press **Run next section** only to continue a verified checkpoint. No run starts from dataset selection or profile advice.
+
+## Capabilities
+
+- **Dataset preflight**: validates labels, class mapping, image decoding, coverage and declared group/exact duplicate overlap without model training. Use reviewed scene IDs for confidence about near-duplicates. Uploaded YOLO ZIPs only; this path does not download arbitrary dataset URLs.
+- **YOLOX-Nano**: separate Apache-2.0 upstream, scratch-initialized, validation-only, one-epoch pipeline pilot. It does not score the test set and is not equivalent to pretrained YOLO26n, YOLO26s or YOLOv8n. Pilot quality on tiny samples is not feasibility evidence.
+- **Ultralytics variants**: only when an approved runtime and rights for the exact models are verified and provisioned. The full path supports roughly hourly sections with pause and manual signed resume. The known synthetic pause/resume proof is an authenticated local service test unless a native Cloudflare receipt is explicitly recorded. Never bundle a private vendor license or checkpoint in the frontend.
+
+Submit a reviewed grouping CSV or manifest, not both. Preflight retains the separate test split; pilot never scores it. A full run uses an independent test only after its training/validation selection. Positive profile advice is not proof that the underlying ZIP can be safely extracted or that a run will generalize.
+
+## Scale, pricing and recovery
+
+Small jobs use standard-1; large uploads and full sections use standard-3. Cloudflare charges allocated memory/disk and active CPU; the first 15 minutes at the standard-1 CPU limit are roughly $0.019 in incremental container compute if included capacity is already exhausted, or roughly $0.22 per active hour at the standard-3 CPU limit. These are rate-card estimates, not invoiced cost; startup/collection, Worker/DO, R2, region/network and provider terms are separate. See https://developers.cloudflare.com/containers/platform/pricing/ for current rates. No desktop process is needed for normal app usage.
+
+If the service rejects a ZIP, check supported split layout, safe class names, labels and overlap. If the cloud instance times out or is lost, retain the last paused receipt, retry from that signed checkpoint if available, and do not report incomplete work as completed. If production detection should be disabled, remove the approved model list or turn off the deployment’s hosted detection flag; already admitted operations should finish or be intentionally cancelled before changing a runtime image.

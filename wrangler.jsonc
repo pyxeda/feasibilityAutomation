@@ -75,6 +75,15 @@
           "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-continuation@sha256:20241823fa2437f976571f58f0d5b01b27293c723c262fa1d97695e13260daf9"
         }
       }
+    },
+    {
+      "class_name": "DetectionHost",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "base": {
+          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-detection-yolox@sha256:d5424d4daa03c63bd18eeac0f6b387a7abcd9a7a20a842da6049f2514bb58ae9"
+        }
+      }
     }
   ],
   "durable_objects": {
@@ -82,11 +91,19 @@
       {
         "name": "TRAINER",
         "class_name": "Trainer"
+      },
+      {
+        "name": "DETECTION_HOST",
+        "class_name": "DetectionHost"
       }
     ]
   },
   "exports": {
     "Trainer": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    },
+    "DetectionHost": {
       "type": "durable-object",
       "storage": "sqlite"
     }
@@ -97,7 +114,9 @@
   },
   "vars": {
     "APP_URL": "https://feasibility.schovia.work",
-    "APP_RELEASE_VERSION": "0.4.5",
+    "APP_RELEASE_VERSION": "0.4.6",
+    "DETECTION_HOSTED_ENABLED": "false",
+    "DETECTION_HOSTED_MODELS": "",
     "WORKSPACE_ID": "schovia-feasibility",
     "ENVIRONMENT": "production",
     "ALLOW_DEV_AUTH": "false",

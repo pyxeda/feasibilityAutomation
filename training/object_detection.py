@@ -234,13 +234,15 @@ def _sample(data, config):
 
 
 def _ensure_config(c):
-    if (c.model not in MODELS or c.mode not in {"preflight", "pilot", "full"}
+    if (c.model not in (*MODELS, "yolox-nano") or c.mode not in {"preflight", "pilot", "full"}
         or type(c.epochs) is not int or not 1 <= c.epochs <= 100
         or c.mode == "pilot" and c.epochs != 1
         or c.image_size not in (320, 416, 640)
         or type(c.seed) is not int or not 0 <= c.seed < 2**31
         or type(c.max_images_per_split) is not int or not 0 <= c.max_images_per_split <= 20_000):
         raise ValueError("Unsupported detection parameters")
+    if c.model == "yolox-nano" and (c.mode == "full" or c.max_images_per_split > 500):
+        raise ValueError("YOLOX Nano Scratch is pilot-only and bounded to 500 images per split")
     if c.mode == "pilot" and not 1 <= c.max_images_per_split <= 1000:
         raise ValueError("A one-epoch pilot needs a limit of 1–1000 images per split")
 
@@ -356,6 +358,11 @@ def run_detection(dataset_dir: Path, manifest_path: Path, output_dir: Path, conf
     if config.mode != "preflight":
         if backend is None:
             raise ValueError("No licensed, operator-configured detection backend is available")
+        # Reserve adequate disk for both separate fit and independently scored holdout data.
+        sizes = sum(r["source"].stat().st_size + len(r["normalized"].encode("utf-8"))
+                    for r in rows if r["split"] != "test" or config.mode == "full")
+        if sizes + 384 * 1024**2 > shutil.disk_usage(out).free:
+            raise ValueError("Detection training and scoring need more staging disk; use a bounded pilot or a larger trainer")
         # Stage holdout after selecting a checkpoint, never before.
         train_yaml = _stage(rows, classes, out / "fit-data", ("train", "val"))
         emit({"event": "training", "model": config.model, "epochs": config.epochs})
@@ -386,7 +393,8 @@ def run_detection(dataset_dir: Path, manifest_path: Path, output_dir: Path, conf
             emit({"event": "evaluating", "split": "test"})
             test = _metrics(backend.evaluate(checkpoint, test_yaml, "test", out / "holdout", config), summary["test"])
         report.update(status="completed", validation=val, holdout=test, backend=backend.provenance)
-        report["caveats"].append("Reported precision/recall use each evaluator split’s best-F1 point; those are descriptive metrics, not a fixed deployment operating point.")
+        report["caveats"].append(backend.provenance.get("precisionRecallDefinition") or
+                                 "Reported precision/recall use each evaluator split’s best-F1 point; those are descriptive metrics, not a fixed deployment operating point.")
     write_json(out / "results.json", report)
     if state_path.exists():
         state_path.unlink()

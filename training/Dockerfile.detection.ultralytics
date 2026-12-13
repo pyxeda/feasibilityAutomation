@@ -1,0 +1,21 @@
+# Build context: approved staging directory, never the Git checkout or a customer dataset.
+# Copy only this Dockerfile, the five trainer source files, and an operator-owned authorized-yolo folder.
+# See HOSTED_DETECTION.md for layout and entitlement checks.
+FROM python:3.11-slim
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 YOLO_OFFLINE=true YOLO_AUTOINSTALL=false \
+    WANDB_MODE=disabled OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 YOLO_MODEL_REGISTRY=/opt/yolo/registry.json
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --create-home --uid 10001 detector
+COPY authorized-yolo/requirements.lock /opt/install/requirements.lock
+RUN --mount=type=bind,source=authorized-yolo/wheels,target=/opt/wheels \
+    pip install --no-index --find-links=/opt/wheels --require-hashes --only-binary=:all: -r /opt/install/requirements.lock
+COPY authorized-yolo/registry.json /opt/yolo/registry.json
+COPY authorized-yolo/weights/ /opt/yolo/weights/
+COPY training/hosted_detection.py training/hosted_detection_job.py training/hosted_yolox.py training/object_detection.py training/detection_manifest.py /app/training/
+RUN chmod -R a=rX /opt/yolo /app
+USER detector
+EXPOSE 8080
+CMD ["python", "-m", "training.hosted_detection"]
