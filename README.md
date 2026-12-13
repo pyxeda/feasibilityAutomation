@@ -2,7 +2,7 @@
 
 Schovia internal app: a shared image-dataset workspace with bounded discovery/downloads, automatic feasibility, assignment, activity and daily automation.
 
-Production: https://feasibility.schovia.work (Cloudflare Access / Google). Private GitHub project: https://github.com/pyxeda/feasibilityAutomation.
+Production: https://feasibility.schovia.work (Cloudflare Access / Google). Public source: https://github.com/pyxeda/feasibilityAutomation.
 
 ## License
 
