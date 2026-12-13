@@ -115,8 +115,8 @@
   "vars": {
     "APP_URL": "https://feasibility.schovia.work",
     "APP_RELEASE_VERSION": "0.4.6",
-    "DETECTION_HOSTED_ENABLED": "false",
-    "DETECTION_HOSTED_MODELS": "",
+    "DETECTION_HOSTED_ENABLED": "true",
+    "DETECTION_HOSTED_MODELS": "yolox-nano",
     "WORKSPACE_ID": "schovia-feasibility",
     "ENVIRONMENT": "production",
     "ALLOW_DEV_AUTH": "false",
