@@ -197,3 +197,10 @@ The grouping is editorial, not an AIClub ranking. It uses [AIClub's interdiscipl
 - Final release `ff1e24f`, Worker `777fdfc1-d71c-4baa-bb2c-275f491e7a25`: 208 Worker/client + 51 catalog + 59 Python tests (318 total), including dataset-linked research activity. Migration 0020 applied; trainer unchanged.
 - Production Fruit Freshness research brief retrieved 53 related publications, explicitly unverified for this dataset. Authenticated Codex brief download verified with dataset/run identity; research-grounded chat response persisted across reload. Screenshot: `/tmp/feasibility-research-live.jpg`.
 - Backfill checkpoint: 12 completed, 45 queued, 1 running, no generation-v2 failures among 58 current Good records (including two archived verification fixtures). Durable Cron processing continues independently of trainer slots; this checkpoint is not a claim that backfill is complete. Bibliography is a bounded metadata search, not exhaustive full-text review.
+
+## 2026-12-13: object detection workspace (0.4.5)
+
+- Adds private in-browser profile recommendation and a separate detector workspace. No database migration, trainer image, queue, Access or serving route change.
+- Browser smoke with the packaged Worker verifies matching dataset profile, classification guard and retained selection handoff, detection kit download, validation-only receipt rendering, refusal to numerically compare mismatched input snapshots, matching-receipt comparison, and narrow-screen layout. The smoke does not upload test data or start training.
+- A bounded, actually executed synthetic YOLO26n CPU run under pinned Ultralytics 8.4.236 saved a checkpoint after epoch one, resumed manually to epoch two, and scored validation and test separately only after training. Used synthetic initialized weights and images, not a research dataset. This verifies the runtime path, not model quality, model variants individually, or target-device performance.
+- YOLO runs on operator-managed compute with approved pinned dependencies and weights. No hosted Cloudflare detection training, PlasticVision-BD benchmark, or hardware measurement was performed for release.

@@ -97,7 +97,7 @@
   },
   "vars": {
     "APP_URL": "https://feasibility.schovia.work",
-    "APP_RELEASE_VERSION": "0.4.4",
+    "APP_RELEASE_VERSION": "0.4.5",
     "WORKSPACE_ID": "schovia-feasibility",
     "ENVIRONMENT": "production",
     "ALLOW_DEV_AUTH": "false",

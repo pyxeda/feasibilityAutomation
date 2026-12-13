@@ -67,3 +67,7 @@ Source/options rollout: apply migration 0021, then deploy Worker/UI; trainer ima
 
 ### Completed Feasibilities release
 Migration `0023_completed_feasibilities.sql` adds two isolated tables and indexes. Apply it before promoting the new application version. Older code does not use those tables; a Worker rollback does not discard library records. The release does not change trainer images, job scheduling, Access, Drive permissions or credentials. Verify anonymous/service access is blocked and smoke-test the add/filter/assign/notification flow with synthetic data locally.
+
+### Object detection
+
+The Object detection UI and downloadable source kit are static app assets. No new Worker binding, database migration, container image, weight cache or service key is needed. Running the selectable Ultralytics models requires an independently provisioned and approved local runtime plus a model registry with exact version and checkpoint SHA-256. A hosted integration requires a separate entitlement and container/cost validation; the existing live classification worker does not run this detection kit.
