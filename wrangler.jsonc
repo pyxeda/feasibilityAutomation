@@ -81,7 +81,7 @@
       "scheduling_policy": "durable_object",
       "images": {
         "base": {
-          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-detection-yolox@sha256:d5424d4daa03c63bd18eeac0f6b387a7abcd9a7a20a842da6049f2514bb58ae9"
+          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-detection-ultra@sha256:9b06541cc28c888d789881e0c6b20cc059de8faa3bc9a3df19c96e990ad50a33"
         }
       }
     }
@@ -114,9 +114,9 @@
   },
   "vars": {
     "APP_URL": "https://feasibility.schovia.work",
-    "APP_RELEASE_VERSION": "0.4.6",
+    "APP_RELEASE_VERSION": "0.4.7",
     "DETECTION_HOSTED_ENABLED": "true",
-    "DETECTION_HOSTED_MODELS": "yolox-nano",
+    "DETECTION_HOSTED_MODELS": "yolox-nano,yolo26n,yolo26s,yolov8n",
     "WORKSPACE_ID": "schovia-feasibility",
     "ENVIRONMENT": "production",
     "ALLOW_DEV_AUTH": "false",
