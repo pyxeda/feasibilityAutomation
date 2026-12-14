@@ -69,7 +69,8 @@ export async function deliverableStatus(env:Env,run:DeliverableRun){
  const results=await verifiedResults(env,run),status=eligibility(run,results);
  if(!status.report)return {...status,snapshotAvailable:false};
  const snapshot=await snapshotFor(env,run);
- return {...status,snapshotAvailable:!!snapshot&&!!(await env.ARTIFACTS.head(snapshot.dataset_key))};
+ const identifier=status.notebook?await env.DB.prepare('SELECT code FROM feasibility_project_ids WHERE run_id=?').bind(run.id).first<{code:string}>():null;
+ return {...status,projectId:identifier?.code??null,snapshotAvailable:!!snapshot&&!!(await env.ARTIFACTS.head(snapshot.dataset_key))};
 }
 export function contentType(name:DeliverableName){return name.endsWith('.pdf')?'application/pdf':name.endsWith('.zip')?'application/zip':'application/x-ipynb+json';}
 export async function prepareCompletedDeliverables(env:Env,run:DeliverableRun,result:unknown){

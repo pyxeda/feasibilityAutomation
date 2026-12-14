@@ -17,7 +17,7 @@ function scenario(email?:Env['STUDY_EMAIL']){
  const prepare=(sql:string)=>{
   let bindings:(string|number|null)[]=[];
   const statement=sqlite.prepare(sql);
-  const runSync=()=>({meta:{changes:Number(statement.run(...bindings).changes)}});
+  const runSync=()=>/^SELECT /i.test(sql)?({meta:{changes:0},results:statement.all(...bindings)}):({meta:{changes:Number(statement.run(...bindings).changes)},results:[]});
   return {bind(...args:typeof bindings){bindings=args;return this;},async first(){return statement.get(...bindings)??null;},async all(){return {results:statement.all(...bindings)};},run:async()=>runSync(),runSync};
  };
  const DB={prepare,async batch(statements:ReturnType<typeof prepare>[]){
@@ -227,5 +227,91 @@ describe('Successful project planning',()=>{
    {conferences:[{...c,url:'javascript:alert(1)'}]}, {conferences:[{...c,verifiedOn:'9999-01-01'}]},
   ])expect((await send(path,'PATCH',{plan:{...plan,...changes},revision:0})).status).toBe(400);
   expect(await (await send(path)).json()).toEqual({plan:null,revision:0});
+ });
+});
+
+describe('Permanent project registry and searchable study records',()=>{
+ it('allocates IDs atomically, permits repeated reservations, and claims a reserved ID only once',async()=>{
+  const {send,sqlite}=scenario();
+  expect((await send('/project-ids','POST',{count:0})).status).toBe(400);
+  expect((await send('/project-ids','POST',{count:1},null)).status).toBe(403);
+  const [a,b]=await Promise.all([send('/project-ids','POST',{count:2}),send('/project-ids','POST',{count:2})]);
+  const first=await a.json() as {codes:string[]},second=await b.json() as {codes:string[]};
+  expect(new Set([...first.codes,...second.codes]).size).toBe(4);
+  const code=first.codes[0];
+  const claim=()=>send('','POST',{...base,projectCode:code,notify:[]});
+  expect((await Promise.all([claim(),claim()])).map(r=>r.status).sort()).toEqual([201,409]);
+  expect((await send('','POST',{...base,projectCode:'PRJ-999999999',notify:[]})).status).toBe(409);
+  const auto=await send('','POST',{...base,projectCode:undefined,notify:[]});
+  expect(auto.status).toBe(201);expect(await auto.json()).toMatchObject({projectCode:expect.stringMatching(/^PRJ-\d+$/)});
+  expect(await (await send('/project-ids')).json()).toMatchObject({items:expect.arrayContaining([{code,created_at:expect.any(String),linked:1}])});
+  expect(()=>sqlite.prepare('DELETE FROM feasibility_project_ids WHERE code=?').run(code)).toThrow();
+  sqlite.prepare('DELETE FROM completed_feasibilities WHERE project_code=?').run(code);
+  expect((await claim()).status).toBe(409);
+ });
+ it('automatically links native reports that meet their own threshold, without publishing to the team library',async()=>{
+  const {send,sqlite}=scenario();
+  const begin=sqlite.prepare("INSERT INTO feasibility_runs(id,owner,name,status,config,created_at,updated_at,input_spec) VALUES (?,'ops@example.test','Synthetic','running','{}','now','now',?)");
+  const finish=sqlite.prepare("UPDATE feasibility_runs SET result=?,status='completed' WHERE id=?");
+  for(const id of ['good','poor','invalid'])begin.run(id,'{"qualityThreshold":0.72}');
+  finish.run('{"holdoutMetrics":{"accuracy":0.72}}','good');
+  finish.run('{"holdoutMetrics":{"accuracy":0.71}}','poor');
+  finish.run('{"holdoutMetrics":{"accuracy":"0.95"}}','invalid');
+  finish.run('{"holdoutMetrics":{"accuracy":0.89}}','good');
+  expect(sqlite.prepare('SELECT code,run_id FROM feasibility_project_ids').all()).toEqual([{code:expect.stringMatching(/^PRJ-/),run_id:'good'}]);
+  expect(await (await send()).json()).toMatchObject({items:[]});
+  const listing=await (await send('/native-reports?q=synthetic+image')).json() as {items:{code:string}[]};
+  expect(listing.items).toHaveLength(1);
+  expect(await (await send('/native-reports','GET',undefined,'mentor@example.test')).json()).toMatchObject({items:[]});
+  expect(await (await send('/native-reports?tieMax=4')).json()).toMatchObject({items:[]});
+  const input={...base,projectCode:listing.items[0].code,reportUrl:undefined,notify:[],outcome:'successful'};
+  expect((await send('','POST',input,'mentor@example.test')).status).toBe(409);
+  const linked=await send('','POST',input);
+  expect(linked.status).toBe(201);
+  expect(await (await send()).json()).toMatchObject({items:[{project_code:input.projectCode,report_url:'/api/feasibility/runs/good/deliverables/feasibility-report.pdf'}]});
+  expect(await (await send('/native-reports')).json()).toMatchObject({items:[]});
+ });
+ it('downloads an uploaded report only to staff and combines search terms, TIE, deadlines and availability',async()=>{
+  const {send}=scenario();
+  const created=await send('','POST',{...base,projectCode:'0006',reportUrl:undefined,uploadedReport:{filename:'report.md',content:'Aquifer telemetry and conductivity.'},
+   resources:[{label:'Field notebook',url:'https://example.test/notebook'}],tieMonths:6,outcome:'successful',notify:[]});
+  expect(created.status).toBe(201);const {id}=await created.json() as {id:string};
+  expect((await send('/'+id+'/report','GET',undefined,null)).status).toBe(403);
+  const file=await send('/'+id+'/report');expect(file.headers.get('Content-Disposition')).toBe('attachment; filename="report.md"');
+  expect(await file.text()).toBe('Aquifer telemetry and conductivity.');
+  expect((await send('/'+id+'/plan','PATCH',{plan,revision:0})).status).toBe(200);
+  expect(await (await send('?q=conductivity%20aquifer&status=available&tieMin=5&tieMax=6&conferenceFrom=2026-03-01&conferenceTo=2026-04-01')).json())
+   .toMatchObject({items:[{project_code:'0006',resource_links:expect.stringContaining('Field notebook')}]});
+  expect(await (await send('?q=aquifer&tieMax=5')).json()).toMatchObject({items:[]});
+  expect(await (await send('?q=aquifer&conferenceFrom=2026-04-02')).json()).toMatchObject({items:[]});
+  expect((await send('?tieMin=7&tieMax=6')).status).toBe(400);
+  expect((await send('?conferenceFrom=2026-04-02&conferenceTo=2026-04-01')).status).toBe(400);
+ });
+ it('saves immutable attributed comments only with a successful record update',async()=>{
+  const {send}=scenario();
+  const {id}=await (await send('','POST',{...base,notify:[],comment:'Initial context'})).json() as {id:string};
+  const path='/'+id;
+  const patch=(comment:string)=>send(path+'/details','PATCH',{revision:0,performedBy:'Analyst',tieMonths:1,comment});
+  expect((await Promise.all([patch('First change'),patch('Stale change')])).map(r=>r.status)).toEqual([200,409]);
+  expect(await (await send(path+'/comments')).json()).toMatchObject({items:[{author:'ops@example.test',body:'First change'},{body:'Initial context'}],hasNext:false});
+  expect(await (await send()).json()).toMatchObject({items:[{comment_count:2}]});
+  expect((await send(path+'/outcome','PATCH',{outcome:'successful',revision:1,comment:'Qualified'})).status).toBe(200);
+  expect((await send(path+'/plan','PATCH',{plan,revision:2,comment:'Deadline captured'})).status).toBe(200);
+  expect((await send(path+'/assignment','PATCH',{studentName:'Synthetic student',revision:3,comment:'Assigned after review'})).status).toBe(200);
+  expect(await (await send()).json()).toMatchObject({items:[{comment_count:5}]});
+ });
+ it('queues the precise approved rich text, substitutes only the generated ID, and excludes unapproved data',async()=>{
+  const deliveries:unknown[]=[];
+  const {send,env,sqlite}=scenario({send:async m=>{deliveries.push(m);return {messageId:'ok'};}});
+  const data={...base,projectCode:undefined,performedBy:'Sam Reviewer',comment:'Ready for second review',notify:[],emailNotify:['research@pyxeda.ai'],emailMode:'details'};
+  const preview=['Project ID: (assigned on save)','Project title: '+base.title,'Domain: '+base.domain,'Feasibility performed by: Sam Reviewer','Summary: '+base.summary,'Comment: Ready for second review','','View the study using your staff sign-in: https://feasibility.schovia.work/#completed','This email does not grant access to the app or linked files.'].join('\n');
+  expect((await send('','POST',data)).status).toBe(400);
+  expect((await send('','POST',{...data,emailPreview:preview,comment:'Changed'})).status).toBe(400);
+  expect((await send('','POST',{...data,comment:'Click https://example.test',emailPreview:preview.replace(data.comment,'Click https://example.test')})).status).toBe(400);
+  const created=await send('','POST',{...data,emailPreview:preview});expect(created.status).toBe(201);
+  const {projectCode}=await created.json() as {projectCode:string};
+  await sendPendingStudyEmails(env,new Date('2099-01-01T00:00:00Z'));
+  expect(deliveries).toEqual([expect.objectContaining({to:'research@pyxeda.ai',text:preview.replace('(assigned on save)',projectCode)})]);
+  expect(sqlite.prepare('SELECT state FROM feasibility_email_outbox').get()).toMatchObject({state:'accepted'});
  });
 });

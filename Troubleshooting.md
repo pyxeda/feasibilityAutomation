@@ -58,3 +58,6 @@ If profile advice identifies boxes, use Object detection and the local runner ra
 
 
 Completed Studies: use Email staff or a group alias, not the in-app field, for mailing lists. “Accepted by mail service” is not proof of distribution by a list. If nothing arrives, check the group’s posting, moderation and spam settings for feasibility@schovia.work. A notice in an uncertain state is not retried automatically to avoid duplicates; check sender delivery logs before any resend. Open the study while signed into an already authorized account.
+
+### Project search and mail
+A study without a recorded TIE or target submission date is omitted when that filter is active. Clear the filters to find it and update its details or conference plan. For a linked private Google Doc, paste a report excerpt under search materials to index terms; the app does not fetch private Google Docs or send excerpts to an external model. A richer email preview becomes stale when inputs change. Reopen the preview to approve the current text, or choose the link-only option. Email service acceptance is not proof of inbox delivery.

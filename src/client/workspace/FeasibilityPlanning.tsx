@@ -25,7 +25,7 @@ export function FeasibilityPlanning({project,close,saved}:{project:CompletedFeas
   const parsed=feasibilityPlan.safeParse(plan);
   if(!parsed.success){setError(parsed.error.issues[0].message);return;}
   setBusy(true);setError('');
-  try{await read(await fetch(url,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision:rev,plan:parsed.data})}));saved();}
+  try{await read(await fetch(url,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision:rev,plan:parsed.data,comment:String(new FormData(e.currentTarget).get('comment')??'')})}));saved();}
   catch(e){setError(e instanceof Error?e.message:'Could not save planning details.');}finally{setBusy(false);}
  }
  const warning=plan.reviewDate&&(plan.estimatedFinish&&plan.estimatedFinish>plan.reviewDate?'Estimated finish is after the novelty review date.':plan.reviewDate<today()?'Novelty review is overdue. Recheck what has been published.':'');
@@ -71,6 +71,7 @@ export function FeasibilityPlanning({project,close,saved}:{project:CompletedFeas
    </fieldset>)}
    <button type="button" className="quiet" disabled={plan.conferences.length>=8} onClick={()=>patch({conferences:[...plan.conferences,{...blankConference}]})}>Add conference</button>
   </fieldset>}
+  <label>Comment on this update<textarea name="comment" maxLength={1200}/></label>
   <div className="toolbar"><button className="primary" disabled={rev===null||busy}>{busy?'Saving…':'Save planning'}</button><button type="button" className="quiet" disabled={busy} onClick={close}>Close planning</button></div>
  </form>;
 }

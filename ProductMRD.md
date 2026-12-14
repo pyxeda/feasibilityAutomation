@@ -60,3 +60,7 @@ A separate Object detection workspace recommends a feasibility profile from a lo
 
 
 Completed Studies records the study performer and optional TIE estimate in months at intake or through Edit details. This does not change the separate dated novelty review or assignment. Staff can optionally notify internal mailing lists by email, without creating workspace accounts for the groups.
+
+### Permanent feasibility project IDs
+The Completed Feasibilities library keeps historical IDs as entered; newly registered reports get a permanent PRJ ID unless a staff member links a reservation or a legacy ID. Staff can reserve IDs in batches of 50. The report, dataset and related resources are listed under the same ID. Threshold-passing native image-classification exports receive an ID without changing their access or publishing them into the shared study library. An external report can be linked as a Google Doc or uploaded as plain text/Markdown; report links retain their original permissions.
+Search combines title, domain, summary, keywords and resources with novelty-window (TIE months) and target submission deadline filters. Keyword extraction uses the provided report text and metadata, not a network fetch. Updates can append attributed comments. The default group email is link-only; the sender can explicitly include details after previewing recipients and content. This never grants access.

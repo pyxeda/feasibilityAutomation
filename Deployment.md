@@ -74,3 +74,6 @@ The Object detection UI and downloadable source kit are static app assets. No ne
 
 
 Completed Studies email uses the STUDY_EMAIL Cloudflare Email Sending binding and feasibility@schovia.work. Apply migration 0026 before deploying. Email is opt-in per new study; the existing scheduled tick drains the D1 outbox. The application permits only Pyxeda, Schovia, and AIClub recipient domains. Email contains a fixed authenticated library link and does not expand app or file access. Group owners must allow the sender.
+
+### Project registry release
+Apply additive migration 0027 before the 0.4.10 Worker. The migration keeps existing IDs, assigns native IDs only to completed analyses with numeric holdout performance meeting their recorded cutoff, and never sends mail or publishes a study. It also adds the report uploads, comment history and optional approved email snapshot. Check no active training/dispatch before rolling; no container image changes are needed. On rollback, leave this additive migration in place so allocated IDs remain reserved. Use a fictional study and isolated D1 for smoke testing; do not use a production mailing group for tests.

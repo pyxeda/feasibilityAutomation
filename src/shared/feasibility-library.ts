@@ -29,35 +29,44 @@ const dataset=https.transform((url,ctx)=>{
  }
  return url.href;
 });
+const date=z.iso.date().refine(s=>s>='1900-01-01'&&s<='9999-12-31','Enter a date from 1900 onward.');
+export const studyComment=z.string().trim().max(1200).default('');
+const reportText=z.string().trim().max(16000).default('');
+const resource=z.object({label:text(100),url:dataset}).strict();
+const resources=z.array(resource).max(12);
+export const completedStudyReserve=z.object({count:z.number().int().min(1).max(50)}).strict();
 const attributionFields={
  performedBy:z.string().trim().max(120).default(''),
  tieMonths:z.number().min(0.1).max(120).nullable().default(null),
 };
 const emailList=z.array(z.email().max(254).transform(s=>s.toLowerCase())).max(12).default([]).transform(items=>[...new Set(items)]);
-export const completedFeasibilityAttribution=z.object({revision:z.number().int().nonnegative(),...attributionFields}).strict();
+export const completedFeasibilityAttribution=z.object({revision:z.number().int().nonnegative(),...attributionFields,comment:studyComment,reportText,resources:resources.optional()}).strict();
 export const completedFeasibilityInput=z.object({
- projectCode:z.string().trim().min(3).max(64).regex(/^[a-z0-9][a-z0-9_-]*$/i,'Use letters, numbers, hyphens or underscores.').transform(s=>s.toUpperCase()),
- title:text(160),modality:z.enum(modalities),domain:text(80),reportUrl:report,datasetUrl:dataset,
+ projectCode:z.string().trim().min(3).max(64).regex(/^[a-z0-9][a-z0-9_-]*$/i,'Use letters, numbers, hyphens or underscores.').transform(s=>s.toUpperCase()).optional(),
+ title:text(160),modality:z.enum(modalities),domain:text(80),reportUrl:report.optional(),datasetUrl:dataset,
+ uploadedReport:z.object({filename:text(100).regex(/^[\w .()-]+\.(txt|md)$/i,'Choose a .txt or .md file with a simple name.'),content:z.string().min(1).max(16000).refine(s=>!!s.trim(),'The report must contain text.')}).strict().optional(),
  outcome:outcomeSchema.default('not_assessed'),summary:z.string().trim().max(1600).default(''),
- ...attributionFields,notify:emailList,emailNotify:emailList,
-}).strict();
+ ...attributionFields,notify:emailList,emailNotify:emailList,comment:studyComment,reportText,resources:resources.default([]),
+ emailMode:z.enum(['link','details']).default('link'),emailPreview:z.string().max(6000).optional(),
+}).strict().refine(v=>!(v.reportUrl&&v.uploadedReport),'Enter a Google Doc link or upload a report, not both.');
 export const completedFeasibilityFilter=z.object({
  q:z.string().trim().max(120).default(''),modality:z.enum(modalities).optional(),
  domain:z.string().trim().max(80).default(''),status:z.enum(['available','assigned']).optional(),
- outcome:outcomeSchema.optional(),page:z.coerce.number().int().min(1).max(10000).default(1),
-});
+ outcome:outcomeSchema.optional(),tieMin:z.coerce.number().min(0.1).max(120).optional(),tieMax:z.coerce.number().min(0.1).max(120).optional(),
+ conferenceFrom:date.optional(),conferenceTo:date.optional(),page:z.coerce.number().int().min(1).max(10000).default(1),
+}).refine(f=>f.tieMin===undefined||f.tieMax===undefined||f.tieMin<=f.tieMax,'Minimum TIE must not exceed maximum TIE.')
+.refine(f=>!f.conferenceFrom||!f.conferenceTo||f.conferenceFrom<=f.conferenceTo,'Start date must not be after the end date.');
 export const completedFeasibilityAssignment=z.object({
- studentName:text(120).nullable(),revision:z.number().int().nonnegative(),
+ studentName:text(120).nullable(),revision:z.number().int().nonnegative(),comment:studyComment,
 }).strict();
-export const completedFeasibilityOutcome=z.object({outcome:outcomeSchema,revision:z.number().int().nonnegative()}).strict();
+export const completedFeasibilityOutcome=z.object({outcome:outcomeSchema,revision:z.number().int().nonnegative(),comment:studyComment}).strict();
 export type CompletedFeasibility={
  id:string;project_code:string;title:string;modality:string;domain:string;report_url:string;dataset_url:string;
  summary:string;created_at:string;updated_at:string;student_name:string|null;outcome:FeasibilityOutcome;revision:number;performed_by:string;tie_months:number|null;
- email_total:number;email_accepted:number;email_issue:number;plan?:FeasibilityPlan|null;
+ keywords?:string;resource_links?:string;comment_count?:number;email_total:number;email_accepted:number;email_issue:number;plan?:FeasibilityPlan|null;
 };
 export type FeasibilityNotice={project_id:string;project_code:string;title:string;created_at:string;read_at:string|null};
 
-const date=z.iso.date().refine(s=>s>='1900-01-01'&&s<='9999-12-31','Enter a date from 1900 onward.');
 const timezone=text(80).refine(s=>{
  if(s==='AoE')return true;
  if(!/^(?:UTC|[A-Za-z_+-]+\/[A-Za-z_+\-/0-9]+)$/.test(s))return false;
@@ -81,7 +90,7 @@ export const feasibilityPlan=z.object({
  const keys=p.conferences.map(c=>c.name.toLowerCase()+'|'+c.track.toLowerCase());
  if(new Set(keys).size!==keys.length)ctx.addIssue({code:'custom',message:'Each conference and track pair must be unique.'});
 });
-export const feasibilityPlanUpdate=z.object({revision:z.number().int().nonnegative(),plan:feasibilityPlan}).strict();
+export const feasibilityPlanUpdate=z.object({revision:z.number().int().nonnegative(),plan:feasibilityPlan,comment:studyComment}).strict();
 export type FeasibilityPlan=z.infer<typeof feasibilityPlan>;
 export function addThreeMonths(s:string):string{
  if(!date.safeParse(s).success)return '';
@@ -96,4 +105,22 @@ export function submissionTiming(finish:string|null,c:FeasibilityPlan['conferenc
  if(finish>c.deadline)return 'Estimated finish is after the deadline';
  if(finish===c.deadline)return 'Same day: check the cutoff time and time zone';
  return 'Estimated finish is before the deadline';
+}
+
+export type StudyComment={id:string;author:string;body:string;created_at:string};
+export function studyKeywords(...fields:string[]){
+ const stop=new Set('about above after again also among been before being both could does done each from have into more most only other over report same should some study such than that their them then there these they this those through under used using very were what when where which while will with would feasibility project results dataset data model https http www com'.split(' '));
+ const count=new Map<string,number>();
+ for(const part of fields)for(const token of part.normalize('NFKC').replace(/https?:\/\/\S+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|AIza[\w-]{20,}|sk-[\w-]{12,}|gh[pousr]_[\w-]{12,}/gi,' ').toLowerCase().match(/[\p{L}][\p{L}\p{N}-]{2,39}/gu)??[]){
+  if(!stop.has(token))count.set(token,(count.get(token)??0)+1);
+ }
+ return [...count].sort((a,b)=>b[1]-a[1]).slice(0,24).map(([word])=>word).join(' ');
+}
+export const studyDetailsSubject='New completed study in Feasibility';
+export const studyLibraryUrl='https://feasibility.schovia.work/#completed';
+export function studyEmailText(v:{projectCode?:string;title:string;domain:string;summary:string;performedBy:string;comment:string}){
+ return ['Project ID: '+(v.projectCode||'(assigned on save)'), 'Project title: '+v.title, 'Domain: '+v.domain,
+  'Feasibility performed by: '+(v.performedBy||'Not provided'), 'Summary: '+(v.summary||'Not provided'),
+  'Comment: '+(v.comment||'None'), '', 'View the study using your staff sign-in: '+studyLibraryUrl,
+  'This email does not grant access to the app or linked files.'].join('\n');
 }

@@ -11,6 +11,7 @@ export function RunDeliverables({id}:{id:string}){
  const cutoff=(100*data.qualityThreshold).toFixed(1).replace(/\.0$/,'');
  return <section className="panel" aria-label="Feasibility deliverables">
   <h3>Feasibility report and notebook</h3>
+  {data.projectId&&<p>Project ID: <strong>{data.projectId}</strong></p>}
   <p>{data.notebook?score+'% holdout accuracy met this run’s '+cutoff+'% threshold. The notebook is available automatically.':score+'% holdout accuracy did not meet this run’s '+cutoff+'% threshold. The PDF is available, but no notebook was generated.'}</p>
   <div className="workspace-actions">
    <a className="secondary" href={'/api'+root+'/feasibility-report.pdf'}>Download feasibility report (PDF)</a>
