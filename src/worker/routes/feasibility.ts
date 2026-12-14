@@ -1,3 +1,4 @@
+import {runComparison} from '../services/run-comparison';
 import {contentType,deliverableNames,deliverableStatus,getDeliverable,type DeliverableName,type DeliverableRun} from '../services/run-deliverables';
 import {WorkspaceService} from '../services/workspace';
 import {Hono,type MiddlewareHandler} from 'hono';
@@ -33,6 +34,12 @@ feasibility.get('/runs/:id/progress',async c=>{
 feasibility.get('/runs/:id/events',async c=>{const after=Number(c.req.query('after')??-1);if(!Number.isSafeInteger(after)||after < -1)return c.json({error:'Event cursor must be an integer at least -1'},400);return c.json((await c.env.DB.prepare('SELECT sequence,payload FROM feasibility_events WHERE run_id=? AND sequence>? ORDER BY sequence LIMIT 500').bind(c.req.param('id'),after).all()).results);});
 feasibility.get('/runs/:id/artifacts/:name',async c=>{const name=c.req.param('name');if(!['model.pt','manifest.json','results.json','log.jsonl','dataset.zip','fetch.json'].includes(name))return c.json({error:'Not found'},404);const obj=await c.env.ARTIFACTS.get(`runs/${c.req.param('id')}/${name}`);return obj?new Response(obj.body,{headers:{'content-type':name==='model.pt'?'application/octet-stream':name==='dataset.zip'?'application/zip':'application/json','content-disposition':`attachment; filename="${name}"`,'cache-control':'no-store'}}):c.json({error:'Artifact not available'},404);});
 
+feasibility.get('/runs/:id/comparison',async c=>{
+ if(c.get('identity').kind==='service')return c.json({error:'User sign-in required'},403);
+ const run=await findRun(c.env,c.req.param('id'),c.get('identity').email);
+ if(!run||run.job_kind==='fetch')return c.json({error:'Run not found'},404);
+ return c.json(await runComparison(c.env,run as {id:string;result?:unknown;status:string}));
+});
 feasibility.get('/runs/:id/deliverables',async c=>{
  if(c.get('identity').kind==='service')return c.json({error:'User sign-in required'},403);
  const run=await findRun(c.env,c.req.param('id'),c.get('identity').email);

@@ -61,3 +61,6 @@ Completed Studies: use Email staff or a group alias, not the in-app field, for m
 
 ### Project search and mail
 A study without a recorded TIE or target submission date is omitted when that filter is active. Clear the filters to find it and update its details or conference plan. For a linked private Google Doc, paste a report excerpt under search materials to index terms; the app does not fetch private Google Docs or send excerpts to an external model. A richer email preview becomes stale when inputs change. Reopen the preview to approve the current text, or choose the link-only option. Email service acceptance is not proof of inbox delivery.
+
+### Comparing image-classification scores
+Completed analysis runs show the method actually used, including the frozen ResNet-18/ridge screen or full ResNet-152 fine-tune. Open the comparison panel and paste another run's ID to check whether saved holdout images and labels match. A matching fingerprint is not proof of identical training data or independent sites; use an explicit grouped split when a dataset has related images. Missing or invalid manifests are shown as unverified.
