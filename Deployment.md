@@ -71,3 +71,6 @@ Migration `0023_completed_feasibilities.sql` adds two isolated tables and indexe
 ### Object detection
 
 The Object detection UI and downloadable source kit are static app assets. No new Worker binding, database migration, container image, weight cache or service key is needed. Running the selectable Ultralytics models requires an independently provisioned and approved local runtime plus a model registry with exact version and checkpoint SHA-256. A hosted integration requires a separate entitlement and container/cost validation; the existing live classification worker does not run this detection kit.
+
+
+Completed Studies email uses the STUDY_EMAIL Cloudflare Email Sending binding and feasibility@schovia.work. Apply migration 0026 before deploying. Email is opt-in per new study; the existing scheduled tick drains the D1 outbox. The application permits only Pyxeda, Schovia, and AIClub recipient domains. Email contains a fixed authenticated library link and does not expand app or file access. Group owners must allow the sender.

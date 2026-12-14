@@ -114,7 +114,8 @@
   },
   "vars": {
     "APP_URL": "https://feasibility.schovia.work",
-    "APP_RELEASE_VERSION": "0.4.8",
+    "APP_RELEASE_VERSION": "0.4.9",
+    "STUDY_EMAIL_FROM": "feasibility@schovia.work",
     "DETECTION_HOSTED_ENABLED": "true",
     "DETECTION_HOSTED_MODELS": "yolox-nano,yolo26n,yolo26s,yolov8n",
     "WORKSPACE_ID": "schovia-feasibility",
@@ -126,6 +127,7 @@
     "CF_ACCESS_API_AUD": "1de9e0b5f31fc3902e41f8efc5b6648f14bb34e7e0e635995207ba31cb8f46b2",
     "CF_ACCESS_SERVICE_IDS": "d252b6f8ae430778254cdea92606ad84.access"
   },
+  "send_email": [{"name":"STUDY_EMAIL","allowed_sender_addresses":["feasibility@schovia.work"]}],
   "triggers": {
     "crons": [
       "* * * * *"

@@ -1,8 +1,9 @@
 import {Hono} from 'hono';
 import type {AppBindings} from '../types';
+import {canEmailStudyNotice} from '../services/study-email';
 import {decodePlan,updateOutcome,updatePlan} from '../repositories/feasibility-library';
-import {completedFeasibilityInput,completedFeasibilityFilter,completedFeasibilityAssignment,completedFeasibilityOutcome,feasibilityPlanUpdate,type CompletedFeasibility,type FeasibilityNotice} from '../../shared/feasibility-library';
-const columns='id,project_code,title,modality,domain,report_url,dataset_url,summary,created_at,updated_at,student_name,outcome,revision';
+import {completedFeasibilityInput,completedFeasibilityAttribution,completedFeasibilityFilter,completedFeasibilityAssignment,completedFeasibilityOutcome,feasibilityPlanUpdate,type CompletedFeasibility,type FeasibilityNotice} from '../../shared/feasibility-library';
+const columns='id,project_code,title,modality,domain,report_url,dataset_url,summary,created_at,updated_at,student_name,outcome,revision,performed_by,tie_months';
 const pageSize=25;
 export const feasibilityLibrary=new Hono<AppBindings>();
 feasibilityLibrary.use('*',async(c,next)=>{
@@ -24,8 +25,10 @@ feasibilityLibrary.get('/',async c=>{
  if(f.outcome){filters.push('outcome=?');args.push(f.outcome);}
  const where=filters.length?' WHERE '+filters.join(' AND '):'';
  const db=c.env.DB;
- const result=await db.prepare('SELECT '+columns+' FROM completed_feasibilities'+where+' ORDER BY created_at DESC,id LIMIT ? OFFSET ?')
-  .bind(...args,pageSize+1,(f.page-1)*pageSize).all<CompletedFeasibility>();
+ const actor=c.get('identity').email.toLowerCase();
+ const count=(extra:string)=>"(SELECT count(*) FROM feasibility_email_outbox e WHERE e.project_id=completed_feasibilities.id AND completed_feasibilities.owner=?"+extra+")";
+ const result=await db.prepare('SELECT '+columns+','+count('')+' AS email_total,'+count(" AND e.state='accepted'")+' AS email_accepted,'+count(" AND e.state IN ('failed','uncertain')")+' AS email_issue FROM completed_feasibilities'+where+' ORDER BY created_at DESC,id LIMIT ? OFFSET ?')
+  .bind(actor,actor,actor,...args,pageSize+1,(f.page-1)*pageSize).all<CompletedFeasibility>();
  return c.json({items:result.results.slice(0,pageSize),hasNext:result.results.length>pageSize});
 });
 feasibilityLibrary.post('/',async c=>{
@@ -39,12 +42,17 @@ feasibilityLibrary.post('/',async c=>{
   const missing=notify.filter(email=>!people.results.some(p=>p.email===email));
   if(missing.length)return c.json({error:'Each recipient must have signed into this workspace. Check the addresses, or save without notifying them.'},400);
  }
- const statements=[db.prepare('INSERT INTO completed_feasibilities (id,project_code,title,modality,domain,report_url,dataset_url,summary,outcome,owner,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project_code) DO NOTHING')
-  .bind(id,input.projectCode,input.title,input.modality,input.domain,input.reportUrl,input.datasetUrl,input.summary,input.outcome,actor,now,now)];
+ if(input.emailNotify.length&&(!c.env.STUDY_EMAIL||!c.env.STUDY_EMAIL_FROM))
+  return c.json({error:'Email is not configured. You can still save without email recipients.'},503);
+ if(input.emailNotify.some(email=>!canEmailStudyNotice(email)))
+  return c.json({error:'Use a Pyxeda, Schovia, or AIClub staff address or group alias for email.'},400);
+ const statements=[db.prepare('INSERT INTO completed_feasibilities (id,project_code,title,modality,domain,report_url,dataset_url,summary,outcome,owner,created_at,updated_at,performed_by,tie_months) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project_code) DO NOTHING')
+  .bind(id,input.projectCode,input.title,input.modality,input.domain,input.reportUrl,input.datasetUrl,input.summary,input.outcome,actor,now,now,input.performedBy,input.tieMonths)];
  for(const email of notify)statements.push(db.prepare('INSERT INTO feasibility_library_notices (project_id,recipient,created_at) SELECT id,?,? FROM completed_feasibilities WHERE id=?').bind(email,now,id));
+ for(const email of input.emailNotify)statements.push(db.prepare('INSERT INTO feasibility_email_outbox (project_id,recipient,next_attempt_at,touched_at) SELECT id,?,?,? FROM completed_feasibilities WHERE id=?').bind(email,now,now,id));
  const result=await db.batch(statements);
  if(!result[0].meta.changes)return c.json({error:'That project ID is already in the library.'},409);
- return c.json({id,projectCode:input.projectCode,notified:notify.length},201);
+ return c.json({id,projectCode:input.projectCode,notified:notify.length,emailQueued:input.emailNotify.length},201);
 });
 feasibilityLibrary.get('/notices',async c=>{
  const actor=c.get('identity').email.toLowerCase();
@@ -55,6 +63,16 @@ feasibilityLibrary.post('/notices/:id/read',async c=>{
  const done=await c.env.DB.prepare('UPDATE feasibility_library_notices SET read_at=COALESCE(read_at,?) WHERE project_id=? AND recipient=?')
   .bind(new Date().toISOString(),c.req.param('id'),c.get('identity').email.toLowerCase()).run();
  return done.meta.changes?c.json({ok:true}):c.json({error:'Notification not found.'},404);
+});
+feasibilityLibrary.patch('/:id/details', async c=>{
+ const parsed=completedFeasibilityAttribution.safeParse(await c.req.json().catch(()=>null));
+ if(!parsed.success)return c.json({error:'Enter a name up to 120 characters and a TIE from 0.1 to 120 months, or leave them blank.'},400);
+ const {revision,performedBy,tieMonths}=parsed.data, db=c.env.DB,id=c.req.param('id');
+ const result=await db.prepare('UPDATE completed_feasibilities SET performed_by=?,tie_months=?,updated_at=?,revision=revision+1 WHERE id=? AND revision=?')
+  .bind(performedBy,tieMonths,new Date().toISOString(),id,revision).run();
+ if(result.meta.changes)return c.json({ok:true,revision:revision+1});
+ const exists=await db.prepare('SELECT id FROM completed_feasibilities WHERE id=?').bind(id).first();
+ return exists?c.json({error:'This study changed. Refresh the list before trying again.'},409):c.json({error:'Project not found.'},404);
 });
 feasibilityLibrary.get('/:id/plan',async c=>{
  const row=await c.env.DB.prepare('SELECT revision,outcome,planning_json FROM completed_feasibilities WHERE id=?')

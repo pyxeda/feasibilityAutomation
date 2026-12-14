@@ -1,3 +1,4 @@
+import {sendPendingStudyEmails} from './services/study-email';
 import {Hono} from 'hono';
 import {ZodError} from 'zod';
 import {requireAuth} from './middleware/auth';
@@ -49,7 +50,7 @@ export default {
   catch(error){console.error(JSON.stringify({event:'dispatch_reconcile_failed',message:error instanceof Error?error.message:'Unknown'}));for(const message of batch.messages)message.ack();}
  },
  async scheduled(event:ScheduledController,env:Env){
-  const results=await Promise.allSettled([new WorkspaceService(env).scheduled(new Date(event.scheduledTime)),new ResearchService(env).process()]);
+  const results=await Promise.allSettled([new WorkspaceService(env).scheduled(new Date(event.scheduledTime)),new ResearchService(env).process(),sendPendingStudyEmails(env)]);
   for(const result of results)if(result.status==='rejected')console.error(JSON.stringify({event:'scheduled_task_failed',type:result.reason?.name??'unknown'}));
  }
 };

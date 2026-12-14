@@ -55,3 +55,6 @@ Zenodo/UCI empty results: only public image-classification ZIP candidates qualif
 ### Bounding boxes are not class folders
 
 If profile advice identifies boxes, use Object detection and the local runner rather than the image classifier. Review mixed or undersampled evidence, configure names in annotation-ID order, and use reviewed group IDs plus an independent test split. Keep the original release manifest for comparison. A paused receipt needs its exact local output folder and original pinned inputs before continuing; an interrupted training process without a verified checkpoint is not a completed run. For model registry, small pilot and edge-measurement guidance, see `training/DETECTION.md`.
+
+
+Completed Studies: use Email staff or a group alias, not the in-app field, for mailing lists. “Accepted by mail service” is not proof of distribution by a list. If nothing arrives, check the group’s posting, moderation and spam settings for feasibility@schovia.work. A notice in an uncertain state is not retried automatically to avoid duplicates; check sender delivery logs before any resend. Open the study while signed into an already authorized account.

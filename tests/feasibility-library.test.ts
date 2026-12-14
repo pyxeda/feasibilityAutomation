@@ -3,13 +3,14 @@ import {readFileSync,readdirSync} from 'node:fs';
 import {Hono} from 'hono';
 import {describe,expect,it} from 'vitest';
 import {addThreeMonths,submissionTiming} from '../src/shared/feasibility-library';
+import {sendPendingStudyEmails} from '../src/worker/services/study-email';
 import {feasibilityLibrary} from '../src/worker/routes/feasibility-library';
 import type {Env,AppBindings} from '../src/worker/types';
 const base={projectCode:'ESP32-2026-01',title:'Low-power edge study',modality:'Hardware / edge',domain:'Embedded ML',
  reportUrl:'https://docs.google.com/document/d/1FakeDocExample0000/edit?usp=sharing',
  datasetUrl:'https://drive.google.com/drive/folders/example-dataset',summary:'Completed study with a reproducible dataset.',
  notify:['Mentor@example.test','mentor@example.test','ops@example.test']};
-function scenario(){
+function scenario(email?:Env['STUDY_EMAIL']){
  const sqlite=new DatabaseSync(':memory:');
  for(const file of readdirSync('migrations').filter(x=>x.endsWith('.sql')).sort())sqlite.exec(readFileSync('migrations/'+file,'utf8'));
  sqlite.exec("INSERT INTO app_users(email,display_name,last_seen) VALUES ('mentor@example.test','Mentor','2026-12-10'),('ops@example.test','Ops','2026-12-10')");
@@ -26,9 +27,10 @@ function scenario(){
  app.use('*',async(c,next)=>{const email=c.req.header('X-Test-Actor');if(email)c.set('identity',{email,subject:email,displayName:email,kind:email.startsWith('service:')?'service':'user'});await next();});
  app.onError((_e,c)=>c.json({error:'Invalid request'},400));
  app.route('/api/completed-feasibilities',feasibilityLibrary);
- return {sqlite,send:(path='',method='GET',value?:unknown,email:string|null='ops@example.test')=>app.request('/api/completed-feasibilities'+path,{
+ const env={DB,STUDY_EMAIL:email,STUDY_EMAIL_FROM:'feasibility@schovia.work'} as unknown as Env;
+ return {sqlite,env,send:(path='',method='GET',value?:unknown,email:string|null='ops@example.test')=>app.request('/api/completed-feasibilities'+path,{
   method,headers:{'Content-Type':'application/json',...(email?{'X-Test-Actor':email}:{})},body:value===undefined?undefined:JSON.stringify(value),
- },{DB} as unknown as Env)};
+ },env)};
 }
 describe('Completed Feasibilities',()=>{
  it('requires a staff identity and refuses service credentials',async()=>{
@@ -82,6 +84,56 @@ describe('Completed Feasibilities',()=>{
   expect(await (await send('?q=edge&outcome=unsuccessful')).json()).toMatchObject({items:[{id:p.id,outcome:'unsuccessful',report_url:expect.any(String)}]});
   expect((await send('/'+p.id+'/assignment','PATCH',{studentName:'Student One',revision:0})).status).toBe(409);
   expect(await (await send('/notices')).json()).toEqual({items:[]});
+ });
+ it('records the performer and TIE at entry and updates without changing other fields',async()=>{
+  const {send}=scenario();
+  expect((await send('','POST',{...base,tieMonths:0})).status).toBe(400);
+  const {id}=await (await send('','POST',{...base,performedBy:' Research Lead ',tieMonths:6})).json() as {id:string};
+  const path='/'+id+'/details';
+  expect(await (await send()).json()).toMatchObject({items:[{performed_by:'Research Lead',tie_months:6,revision:0}]});
+  expect((await send(path,'PATCH',{revision:0,performedBy:'Another Researcher',tieMonths:2.5},null)).status).toBe(403);
+  const patch=()=>send(path,'PATCH',{revision:0,performedBy:'Another Researcher',tieMonths:2.5});
+  expect((await Promise.all([patch(),patch()])).map(r=>r.status).sort()).toEqual([200,409]);
+  expect(await (await send()).json()).toMatchObject({items:[{performed_by:'Another Researcher',tie_months:2.5,revision:1,student_name:null,outcome:'not_assessed'}]});
+ });
+ it('queues one private email for a same-organization group without an account and does not duplicate sends',async()=>{
+  const deliveries:unknown[]=[];
+  const {send,env,sqlite}=scenario({send:async m=>{deliveries.push(m);return {messageId:'accepted'};}});
+  const data={...base,emailNotify:['Research-Team@pyxeda.ai','research-team@pyxeda.ai']};
+  expect((await send('','POST',{...base,emailNotify:['test@pyxeda.ai.evil.test']})).status).toBe(400);
+  expect((await send('','POST',data,'service:internal')).status).toBe(403);
+  const res=await send('','POST',data);expect(res.status).toBe(201);
+  expect(await res.json()).toMatchObject({notified:1,emailQueued:1});
+  expect((await send('','POST',data)).status).toBe(409);
+  expect(deliveries).toHaveLength(0);
+  expect(sqlite.prepare("SELECT count(*) n FROM app_users WHERE email='research-team@pyxeda.ai'").get()).toMatchObject({n:0});
+  const now=new Date('2099-01-01T00:00:00Z');
+  await Promise.all([sendPendingStudyEmails(env,now),sendPendingStudyEmails(env,now)]);
+  expect(deliveries).toHaveLength(1);
+  expect(deliveries[0]).toMatchObject({to:'research-team@pyxeda.ai',from:'feasibility@schovia.work',text:expect.stringContaining('https://feasibility.schovia.work/#completed')});
+  for(const forbidden of [base.title,base.reportUrl,base.datasetUrl,base.projectCode])expect(JSON.stringify(deliveries)).not.toContain(forbidden);
+  expect(await (await send()).json()).toMatchObject({items:[{email_total:1,email_accepted:1,email_issue:0}]});
+  expect(await (await send('','GET',undefined,'mentor@example.test')).json()).toMatchObject({items:[{email_total:0,email_accepted:0,email_issue:0}]});
+ });
+ it('keeps email optional, retries explicit rate limiting, and never auto-retries an unclear send',async()=>{
+  const unavailable=scenario();
+  expect((await unavailable.send('','POST',{...base,emailNotify:['team@pyxeda.ai']})).status).toBe(503);
+  expect((await unavailable.send('','POST',base)).status).toBe(201);
+  const calls:string[]=[];
+  const {send,env,sqlite}=scenario({send:async ({to})=>{
+   calls.push(to);
+   if(to==='limit@pyxeda.ai'&&calls.filter(t=>t===to).length===1)throw Object.assign(new Error(),{code:'E_RATE_LIMIT_EXCEEDED'});
+   if(to==='uncertain@pyxeda.ai')throw new Error('timeout');
+   return {messageId:'accepted'};
+  }});
+  expect((await send('','POST',{...base,emailNotify:['limit@pyxeda.ai','uncertain@pyxeda.ai','orphan@pyxeda.ai']})).status).toBe(201);
+  sqlite.exec("UPDATE feasibility_email_outbox SET state='sending' WHERE recipient='orphan@pyxeda.ai'");
+  await sendPendingStudyEmails(env,new Date('2099-01-01T00:00:00Z'));
+  await sendPendingStudyEmails(env,new Date('2099-01-01T00:01:00Z'));
+  expect(calls).toEqual(['limit@pyxeda.ai','uncertain@pyxeda.ai']);
+  await sendPendingStudyEmails(env,new Date('2099-01-01T00:02:00Z'));
+  expect(calls).toEqual(['limit@pyxeda.ai','uncertain@pyxeda.ai','limit@pyxeda.ai']);
+  expect(await (await send()).json()).toMatchObject({items:[{email_total:3,email_accepted:1,email_issue:2}]});
  });
  it('validates outcomes, keeps existing assignments, and makes edits revision-safe',async()=>{
   const {send}=scenario();

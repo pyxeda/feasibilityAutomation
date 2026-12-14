@@ -29,11 +29,17 @@ const dataset=https.transform((url,ctx)=>{
  }
  return url.href;
 });
+const attributionFields={
+ performedBy:z.string().trim().max(120).default(''),
+ tieMonths:z.number().min(0.1).max(120).nullable().default(null),
+};
+const emailList=z.array(z.email().max(254).transform(s=>s.toLowerCase())).max(12).default([]).transform(items=>[...new Set(items)]);
+export const completedFeasibilityAttribution=z.object({revision:z.number().int().nonnegative(),...attributionFields}).strict();
 export const completedFeasibilityInput=z.object({
  projectCode:z.string().trim().min(3).max(64).regex(/^[a-z0-9][a-z0-9_-]*$/i,'Use letters, numbers, hyphens or underscores.').transform(s=>s.toUpperCase()),
  title:text(160),modality:z.enum(modalities),domain:text(80),reportUrl:report,datasetUrl:dataset,
  outcome:outcomeSchema.default('not_assessed'),summary:z.string().trim().max(1600).default(''),
- notify:z.array(z.email().max(254).transform(s=>s.toLowerCase())).max(12).default([]).transform(items=>[...new Set(items)]),
+ ...attributionFields,notify:emailList,emailNotify:emailList,
 }).strict();
 export const completedFeasibilityFilter=z.object({
  q:z.string().trim().max(120).default(''),modality:z.enum(modalities).optional(),
@@ -46,7 +52,8 @@ export const completedFeasibilityAssignment=z.object({
 export const completedFeasibilityOutcome=z.object({outcome:outcomeSchema,revision:z.number().int().nonnegative()}).strict();
 export type CompletedFeasibility={
  id:string;project_code:string;title:string;modality:string;domain:string;report_url:string;dataset_url:string;
- summary:string;created_at:string;updated_at:string;student_name:string|null;outcome:FeasibilityOutcome;revision:number;plan?:FeasibilityPlan|null;
+ summary:string;created_at:string;updated_at:string;student_name:string|null;outcome:FeasibilityOutcome;revision:number;performed_by:string;tie_months:number|null;
+ email_total:number;email_accepted:number;email_issue:number;plan?:FeasibilityPlan|null;
 };
 export type FeasibilityNotice={project_id:string;project_code:string;title:string;created_at:string;read_at:string|null};
 

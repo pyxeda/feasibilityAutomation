@@ -57,3 +57,6 @@ Sources: Zenodo and UCI are selectable provider searches alongside Kaggle and Hu
 ### Object detection feasibility
 
 A separate Object detection workspace recommends a feasibility profile from a local ZIP, CSV or folder by inspecting sampled labels and dataset layout; inspection does not upload data or start a job. The classification form routes positively identified detection, segmentation and tabular inputs out of classification. Ambiguous detection evidence stays advisory. The box-detection kit supports YOLOv8n, YOLO26n and YOLO26s on an operator-managed machine, reproducible preflight, bounded validation-only pilot, and checkpointed full evaluation with an independent test. COCO box layouts can be recognized but must be converted to YOLO text labels for this runner. Local detection receipts show split counts and detection metrics; they do not become completed library records automatically. No hardware metrics are inferred. Existing cloud classification, remote import and CSV workflows remain separate.
+
+
+Completed Studies records the study performer and optional TIE estimate in months at intake or through Edit details. This does not change the separate dated novelty review or assignment. Staff can optionally notify internal mailing lists by email, without creating workspace accounts for the groups.
