@@ -1,9 +1,8 @@
 import {Hono} from 'hono';
 import type {AppBindings} from '../types';
 import {canEmailStudyNotice} from '../services/study-email';
-import {changeWithComment,decodePlan,updateOutcome,updatePlan} from '../repositories/feasibility-library';
-import {completedFeasibilityInput,completedFeasibilityAttribution,completedFeasibilityFilter,completedFeasibilityAssignment,completedFeasibilityOutcome,feasibilityPlanUpdate,completedStudyReserve,studyKeywords,studyEmailText,type StudyComment,type CompletedFeasibility,type FeasibilityNotice} from '../../shared/feasibility-library';
-const columns='id,project_code,title,modality,domain,report_url,dataset_url,summary,created_at,updated_at,student_name,outcome,revision,performed_by,tie_months,keywords,resource_links';
+import {listCompletedStudies,changeWithComment,decodePlan,updateOutcome,updatePlan} from '../repositories/feasibility-library';
+import {completedFeasibilityInput,completedFeasibilityAttribution,completedFeasibilityFilter,completedFeasibilityAssignment,completedFeasibilityOutcome,feasibilityPlanUpdate,completedStudyReserve,studyKeywords,studyEmailText,type StudyComment,type FeasibilityNotice} from '../../shared/feasibility-library';
 const pageSize=25;
 export const feasibilityLibrary=new Hono<AppBindings>();
 feasibilityLibrary.use('*',async(c,next)=>{
@@ -14,32 +13,7 @@ feasibilityLibrary.use('*',async(c,next)=>{
 feasibilityLibrary.get('/',async c=>{
  const parsed=completedFeasibilityFilter.safeParse(c.req.query());
  if(!parsed.success)return c.json({error:parsed.error.issues[0]?.message??'Check the filters.'},400);
- const f=parsed.data;
- const args:(string|number)[]=[];
- const filters:string[]=[];
- for(const term of f.q.normalize('NFKC').split(/\s+/).filter(Boolean)){
-  filters.push("instr(lower(project_code || ' ' || title || ' ' || domain || ' ' || summary || ' ' || keywords || ' ' || resource_links),lower(?))>0");
-  args.push(term);
- }
- if(f.tieMin!==undefined){filters.push('tie_months>=?');args.push(f.tieMin);}
- if(f.tieMax!==undefined){filters.push('tie_months<=?');args.push(f.tieMax);}
- if(f.conferenceFrom||f.conferenceTo){
-  let clause="EXISTS (SELECT 1 FROM json_each(planning_json,'$.conferences') conf WHERE json_extract(conf.value,'$.deadline') IS NOT NULL";
-  if(f.conferenceFrom){clause+=" AND json_extract(conf.value,'$.deadline')>=?";args.push(f.conferenceFrom);}
-  if(f.conferenceTo){clause+=" AND json_extract(conf.value,'$.deadline')<=?";args.push(f.conferenceTo);}
-  filters.push(clause+')');
- }
- if(f.modality){filters.push('modality=?');args.push(f.modality);}
- if(f.domain){filters.push('instr(lower(domain),lower(?))>0');args.push(f.domain);}
- if(f.status)filters.push(f.status==='assigned'?'student_name IS NOT NULL':"student_name IS NULL AND outcome!='unsuccessful'");
- if(f.outcome){filters.push('outcome=?');args.push(f.outcome);}
- const where=filters.length?' WHERE '+filters.join(' AND '):'';
- const db=c.env.DB;
- const actor=c.get('identity').email.toLowerCase();
- const count=(extra:string)=>"(SELECT count(*) FROM feasibility_email_outbox e WHERE e.project_id=completed_feasibilities.id AND completed_feasibilities.owner=?"+extra+")";
- const result=await db.prepare('SELECT '+columns+','+count('')+' AS email_total,'+count(" AND e.state='accepted'")+' AS email_accepted,'+count(" AND e.state IN ('failed','uncertain')")+' AS email_issue,(SELECT count(*) FROM feasibility_study_comments cm WHERE cm.project_id=completed_feasibilities.id) AS comment_count FROM completed_feasibilities'+where+' ORDER BY created_at DESC,id LIMIT ? OFFSET ?')
-  .bind(actor,actor,actor,...args,pageSize+1,(f.page-1)*pageSize).all<CompletedFeasibility>();
- return c.json({items:result.results.slice(0,pageSize),hasNext:result.results.length>pageSize});
+ return c.json(await listCompletedStudies(c.env.DB,c.get('identity').email.toLowerCase(),parsed.data,pageSize));
 });
 feasibilityLibrary.post('/',async c=>{
  const parsed=completedFeasibilityInput.safeParse(await c.req.json());
@@ -69,9 +43,11 @@ feasibilityLibrary.post('/',async c=>{
  const codeExpr=input.projectCode?'?':'(SELECT code FROM feasibility_project_ids WHERE allocation=?)';
  const supplied=input.projectCode??id;
  const reserved=input.projectCode?.startsWith('PRJ-')===true;
- const keywords=studyKeywords(input.title,input.domain,input.modality,input.summary,input.reportText,input.uploadedReport?.content??'');
- statements.push(db.prepare('INSERT INTO completed_feasibilities (id,project_code,title,modality,domain,report_url,dataset_url,summary,outcome,owner,created_at,updated_at,performed_by,tie_months,keywords,resource_links) SELECT ?,'+codeExpr+',?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM feasibility_project_ids WHERE code=? AND (study_id IS NOT NULL OR (run_id IS NOT NULL AND reserved_by<>?))) AND (?=0 OR EXISTS (SELECT 1 FROM feasibility_project_ids WHERE code=? AND study_id IS NULL)) ON CONFLICT(project_code) DO NOTHING')
-  .bind(id,supplied,input.title,input.modality,input.domain,reportUrl,input.datasetUrl,input.summary,input.outcome,actor,now,now,input.performedBy,input.tieMonths,keywords,JSON.stringify(input.resources),input.projectCode??'',actor,Number(reserved),input.projectCode??''));
+ const selected=input.modalities??[input.modality!];
+ const primary=selected.length>1?'Multimodal':selected[0];
+ const keywords=studyKeywords(input.title,input.domain,selected.join(' '),input.summary,input.reportText,input.uploadedReport?.content??'');
+ statements.push(db.prepare('INSERT INTO completed_feasibilities (id,project_code,title,modality,domain,report_url,dataset_url,summary,outcome,owner,created_at,updated_at,performed_by,tie_months,keywords,resource_links,modalities_json,complexity) SELECT ?,'+codeExpr+',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM feasibility_project_ids WHERE code=? AND (study_id IS NOT NULL OR (run_id IS NOT NULL AND reserved_by<>?))) AND (?=0 OR EXISTS (SELECT 1 FROM feasibility_project_ids WHERE code=? AND study_id IS NULL)) ON CONFLICT(project_code) DO NOTHING')
+  .bind(id,supplied,input.title,primary,input.domain,reportUrl,input.datasetUrl,input.summary,input.outcome,actor,now,now,input.performedBy,input.tieMonths,keywords,JSON.stringify(input.resources),JSON.stringify(selected),input.complexity??null,input.projectCode??'',actor,Number(reserved),input.projectCode??''));
  if(input.uploadedReport)statements.push(db.prepare('INSERT INTO feasibility_uploaded_reports (project_id,filename,content) SELECT id,?,? FROM completed_feasibilities WHERE id=?').bind(input.uploadedReport.filename,input.uploadedReport.content,id));
  if(input.comment)statements.push(db.prepare('INSERT INTO feasibility_study_comments (id,project_id,author,body,created_at) SELECT ?,id,?,?,? FROM completed_feasibilities WHERE id=?').bind(crypto.randomUUID(),actor,input.comment,now,id));
  for(const email of notify)statements.push(db.prepare('INSERT INTO feasibility_library_notices (project_id,recipient,created_at) SELECT id,?,? FROM completed_feasibilities WHERE id=?').bind(email,now,id));
@@ -87,7 +63,7 @@ feasibilityLibrary.get('/native-reports',async c=>{
  if(!parsed.success)return c.json({error:'Check the filters.'},400);
  const f=parsed.data;
  // Keep unlisted reports separate: do not imply a private run is assignable.
- if(f.status||f.tieMin!==undefined||f.tieMax!==undefined||f.conferenceFrom||f.conferenceTo||
+ if(f.complexity||f.status||f.tieMin!==undefined||f.tieMax!==undefined||f.conferenceFrom||f.conferenceTo||
  f.domain||(f.outcome!==undefined&&f.outcome!=='successful')||(f.modality&&f.modality!=='Image'))return c.json({items:[],hasNext:false});
  const terms=f.q.normalize('NFKC').split(/\s+/).filter(Boolean);
  const actor=c.get('identity').email.toLowerCase();
@@ -138,13 +114,13 @@ feasibilityLibrary.post('/notices/:id/read',async c=>{
 });
 feasibilityLibrary.patch('/:id/details', async c=>{
  const parsed=completedFeasibilityAttribution.safeParse(await c.req.json().catch(()=>null));
- if(!parsed.success)return c.json({error:'Enter a name up to 120 characters and a TIE from 0.1 to 120 months, or leave them blank.'},400);
- const {revision,performedBy,tieMonths,comment,reportText,resources}=parsed.data, db=c.env.DB,id=c.req.param('id'),now=new Date().toISOString();
- const row=await db.prepare('SELECT title,summary,domain,modality FROM completed_feasibilities WHERE id=?').bind(id).first<{title:string;summary:string;domain:string;modality:string}>();
+ if(!parsed.success)return c.json({error:'Check the selected modalities, complexity, name, and TIE estimate.'},400);
+ const {revision,performedBy,tieMonths,comment,reportText,resources,modalities,complexity}=parsed.data, db=c.env.DB,id=c.req.param('id'),now=new Date().toISOString();
+ const row=await db.prepare('SELECT title,summary,domain,modality,modalities_json FROM completed_feasibilities WHERE id=?').bind(id).first<{title:string;summary:string;domain:string;modality:string;modalities_json:string|null}>();
  if(!row)return c.json({error:'Project not found.'},404);
- const keywords=reportText?studyKeywords(row.title,row.domain,row.modality,row.summary,reportText):null;
- const statements=[db.prepare('UPDATE completed_feasibilities SET performed_by=?,tie_months=?,keywords=COALESCE(?,keywords),resource_links=COALESCE(?,resource_links),updated_at=?,revision=revision+1 WHERE id=? AND revision=?')
-  .bind(performedBy,tieMonths,keywords,resources?JSON.stringify(resources):null,now,id,revision)];
+ const keywords=reportText?studyKeywords(row.title,row.domain,modalities?.join(' ')??row.modalities_json??row.modality,row.summary,reportText):null;
+ const statements=[db.prepare('UPDATE completed_feasibilities SET performed_by=?,tie_months=?,keywords=COALESCE(?,keywords),resource_links=COALESCE(?,resource_links),modality=COALESCE(?,modality),modalities_json=COALESCE(?,modalities_json),complexity=CASE WHEN ? THEN ? ELSE complexity END,updated_at=?,revision=revision+1 WHERE id=? AND revision=?')
+  .bind(performedBy,tieMonths,keywords,resources?JSON.stringify(resources):null,modalities?(modalities.length>1?'Multimodal':modalities[0]):null,modalities?JSON.stringify(modalities):null,Number(complexity!==undefined),complexity??null,now,id,revision)];
  if(comment)statements.push(db.prepare('INSERT INTO feasibility_study_comments (id,project_id,author,body,created_at) SELECT ?,?,?,?,? WHERE changes()>0')
  .bind(crypto.randomUUID(),id,c.get('identity').email.toLowerCase(),comment,now));
  const [result]=await db.batch(statements);

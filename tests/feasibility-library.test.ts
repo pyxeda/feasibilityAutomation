@@ -96,6 +96,40 @@ describe('Completed Feasibilities',()=>{
   expect((await Promise.all([patch(),patch()])).map(r=>r.status).sort()).toEqual([200,409]);
   expect(await (await send()).json()).toMatchObject({items:[{performed_by:'Another Researcher',tie_months:2.5,revision:1,student_name:null,outcome:'not_assessed'}]});
  });
+ it('preserves pre-migration modalities and lets staff update mixed modalities and clear complexity',async()=>{
+  const {send,sqlite}=scenario();
+  const {id}=await (await send('','POST',base)).json() as {id:string};
+  sqlite.prepare('UPDATE completed_feasibilities SET modalities_json=NULL WHERE id=?').run(id);
+  expect(await (await send('?modality=Hardware%20%2F%20edge')).json()).toMatchObject({items:[{id,modalities:['Hardware / edge'],complexity:null}]});
+  for(const bad of [{modalities:[]},{modalities:['Invalid']},{complexity:'Extreme'}]){
+   expect((await send('/'+id+'/details','PATCH',{revision:0,...bad})).status).toBe(400);
+  }
+  const details={revision:0,modalities:['Audio','Image','Audio'],complexity:'High'};
+  expect((await send('/'+id+'/details','PATCH',details)).status).toBe(200);
+  expect((await send('/'+id+'/details','PATCH',details)).status).toBe(409);
+  for(const modality of ['Audio','Image','Multimodal']){
+   expect(await (await send('?complexity=High&modality='+modality)).json()).toMatchObject({
+    items:[{id,modalities:['Audio','Image'],complexity:'High'}],totals:{successful:0,unsuccessful:0,not_assessed:1},
+   });
+  }
+  expect(await (await send('?modality=Text')).json()).toMatchObject({items:[]});
+  expect((await send('/'+id+'/details','PATCH',{revision:1,complexity:null})).status).toBe(200);
+  expect(await (await send()).json()).toMatchObject({items:[{id,modalities:['Audio','Image'],complexity:null}]});
+ });
+ it('counts each listed project once across pages, honoring active filters',async()=>{
+  const {send}=scenario();
+  for(let i=0;i<29;i++){
+   const result=await send('','POST',{...base,modality:undefined,modalities:['Image','Text'],notify:[],projectCode:'MIX-'+i,
+    outcome:i<25?'successful':i<28?'unsuccessful':'not_assessed',complexity:i<28?'Medium':'Low'});
+   expect(result.status).toBe(201);
+  }
+  const first=await (await send('?modality=Image&page=1')).json() as {items:unknown[];totals:unknown;hasNext:boolean};
+  expect(first.items).toHaveLength(25);expect(first.hasNext).toBe(true);
+  expect(first.totals).toEqual({successful:25,unsuccessful:3,not_assessed:1});
+  expect(await (await send('?modality=Image&page=2')).json()).toMatchObject({totals:first.totals,hasNext:false});
+  expect(await (await send('?complexity=Medium&outcome=unsuccessful')).json()).toMatchObject({totals:{successful:0,unsuccessful:3,not_assessed:0}});
+  expect(await (await send('?modality=Audio')).json()).toMatchObject({items:[],totals:{successful:0,unsuccessful:0,not_assessed:0}});
+ });
  it('queues one private email for a same-organization group without an account and does not duplicate sends',async()=>{
   const deliveries:unknown[]=[];
   const {send,env,sqlite}=scenario({send:async m=>{deliveries.push(m);return {messageId:'accepted'};}});

@@ -1,6 +1,6 @@
 import {FeasibilityPlanning} from './FeasibilityPlanning';
 import {useEffect,useState,type FormEvent} from 'react';
-import {modalities,outcomes,type FeasibilityOutcome,type CompletedFeasibility,type FeasibilityNotice,type StudyComment,studyEmailText} from '../../shared/feasibility-library';
+import {modalities,complexities,outcomes,type OutcomeTotals,type FeasibilityOutcome,type CompletedFeasibility,type FeasibilityNotice,type StudyComment,studyEmailText} from '../../shared/feasibility-library';
 const outcomeOptions=Object.entries(outcomes).map(([value,label])=><option key={value} value={value}>{label}</option>);
 const root='/api/completed-feasibilities';
 async function request<T>(suffix='',init?:RequestInit):Promise<T>{
@@ -17,6 +17,16 @@ function StudyDetailsFields({study}:{study?:CompletedFeasibility}){
    <label>Feasibility performed by<input name="performedBy" defaultValue={study?.performed_by??''} maxLength={120} placeholder="Name of the person who did the study"/></label>
    <label>TIE estimate (months)<input name="tieMonths" type="number" defaultValue={study?.tie_months??''} min="0.1" max="120" step="any" placeholder="e.g., 6"/></label>
  </div>;
+}
+
+function ClassificationFields({study}:{study?:CompletedFeasibility}){
+ const selected=study?.modalities??(study?[study.modality]:[]);
+ return <>
+  <fieldset><legend>Modalities</legend><p className="muted">Choose all that apply. Use Multimodal only if the individual modalities are unknown.</p>
+   <div className="toolbar">{modalities.map(m=><label key={m}><input type="checkbox" name="modalities" value={m} defaultChecked={selected.includes(m)} style={{width:'auto'}}/> {m}</label>)}</div>
+  </fieldset>
+  <label>Project complexity<select name="complexity" defaultValue={study?.complexity??''}><option value="">Not set</option>{complexities.map(c=><option key={c}>{c}</option>)}</select></label>
+ </>;
 }
 
 type Resource={label:string;url:string};
@@ -49,7 +59,8 @@ function StudyComments({id}:{id:string}){
 export function CompletedFeasibilities(){
  const [nativeReports,setNativeReports]=useState<{code:string;name:string;id:string;can_link:number}[]>([]),[nativeNext,setNativeNext]=useState(false),[nativeError,setNativeError]=useState('');
  const [items,setItems]=useState<CompletedFeasibility[]>([]),[notices,setNotices]=useState<FeasibilityNotice[]>([]);
- const [q,setQ]=useState(''),[domain,setDomain]=useState(''),[modality,setModality]=useState(''),[status,setStatus]=useState(''),[outcomeFilter,setOutcomeFilter]=useState(''),[page,setPage]=useState(1),[hasNext,setHasNext]=useState(false);
+ const [q,setQ]=useState(''),[domain,setDomain]=useState(''),[modality,setModality]=useState(''),[complexity,setComplexity]=useState(''),[status,setStatus]=useState(''),[outcomeFilter,setOutcomeFilter]=useState(''),[page,setPage]=useState(1),[hasNext,setHasNext]=useState(false);
+ const [totals,setTotals]=useState<OutcomeTotals|null>(null);
  const [revision,setRevision]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState(''),[inboxError,setInboxError]=useState(''),[feedback,setFeedback]=useState('');
  const [creating,setCreating]=useState(false),[code,setCode]=useState(''),[busy,setBusy]=useState(false);
  const [tieMin,setTieMin]=useState(''),[tieMax,setTieMax]=useState(''),[conferenceFrom,setConferenceFrom]=useState(''),[conferenceTo,setConferenceTo]=useState('');
@@ -71,14 +82,14 @@ export function CompletedFeasibilities(){
  const [selected,setSelected]=useState<CompletedFeasibility|null>(null);
  useEffect(()=>{
   const controller=new AbortController();setLoading(true);setError('');
-  const sp=new URLSearchParams({q,domain,page:String(page)});if(modality)sp.set('modality',modality);if(status)sp.set('status',status);if(outcomeFilter)sp.set('outcome',outcomeFilter);for(const [key,val] of Object.entries({tieMin,tieMax,conferenceFrom,conferenceTo}))if(val)sp.set(key,val);
+  const sp=new URLSearchParams({q,domain,page:String(page)});if(modality)sp.set('modality',modality);if(complexity)sp.set('complexity',complexity);if(status)sp.set('status',status);if(outcomeFilter)sp.set('outcome',outcomeFilter);for(const [key,val] of Object.entries({tieMin,tieMax,conferenceFrom,conferenceTo}))if(val)sp.set(key,val);
   const timer=setTimeout(()=>{void request<{items:typeof nativeReports;hasNext:boolean}>('/native-reports?'+sp,{signal:controller.signal}).then(data=>{if(!controller.signal.aborted){setNativeReports(data.items);setNativeNext(data.hasNext);setNativeError('');}}).catch(()=>{if(!controller.signal.aborted){setNativeReports([]);setNativeNext(false);setNativeError('Could not load native reports.');}});
-  void request<{items:CompletedFeasibility[];hasNext:boolean}>('?'+sp,{signal:controller.signal})
-   .then(data=>{if(!controller.signal.aborted){setItems(data.items);setHasNext(data.hasNext);}})
-   .catch(e=>{if(!controller.signal.aborted){setItems([]);setHasNext(false);setError(message(e));}})
+  void request<{items:CompletedFeasibility[];hasNext:boolean;totals:OutcomeTotals}>('?'+sp,{signal:controller.signal})
+   .then(data=>{if(!controller.signal.aborted){setItems(data.items);setHasNext(data.hasNext);setTotals(data.totals);}})
+   .catch(e=>{if(!controller.signal.aborted){setItems([]);setHasNext(false);setTotals(null);setError(message(e));}})
    .finally(()=>{if(!controller.signal.aborted)setLoading(false);});},170);
   return()=>{clearTimeout(timer);controller.abort();};
- },[q,domain,modality,status,outcomeFilter,page,revision,tieMin,tieMax,conferenceFrom,conferenceTo]);
+ },[q,domain,modality,complexity,status,outcomeFilter,page,revision,tieMin,tieMax,conferenceFrom,conferenceTo]);
  useEffect(()=>{
   const controller=new AbortController();
   const refresh=()=>void request<{items:FeasibilityNotice[]}>('/notices',{signal:controller.signal})
@@ -86,7 +97,7 @@ export function CompletedFeasibilities(){
    .catch(()=>{if(!controller.signal.aborted)setInboxError('Could not load notifications.');});
   refresh();const timer=setInterval(refresh,30000);return()=>{controller.abort();clearInterval(timer);};
  },[revision]);
- const resetFilters=()=>{setQ('');setDomain('');setModality('');setStatus('');setOutcomeFilter('');setTieMin('');setTieMax('');setConferenceFrom('');setConferenceTo('');setPage(1);};
+ const resetFilters=()=>{setQ('');setDomain('');setModality('');setComplexity('');setStatus('');setOutcomeFilter('');setTieMin('');setTieMax('');setConferenceFrom('');setConferenceTo('');setPage(1);};
  const unread=notices.filter(n=>n.read_at===null).length;
  async function add(event:FormEvent<HTMLFormElement>){
   event.preventDefault();const values=new FormData(event.currentTarget);const val=(key:string)=>String(values.get(key)??'');
@@ -102,7 +113,7 @@ export function CompletedFeasibilities(){
    const email=recipients(val('emailNotify')),draft=rich&&email.length?studyEmailText(previewInput(values)):undefined;
    if(draft&&(!preview||preview.text!==draft||preview.to!==email.join(', '))){setError('Review the email preview before saving with details.');return;}
    const result=await request<{id:string;projectCode:string;notified:number;emailQueued:number}>('',json('POST',{
-    projectCode:val('code').trim()||undefined,title:val('title'),modality:val('modality'),domain:val('domain'),reportUrl:val('report').trim()||undefined,uploadedReport,
+    projectCode:val('code').trim()||undefined,title:val('title'),modalities:values.getAll('modalities'),complexity:val('complexity')||null,domain:val('domain'),reportUrl:val('report').trim()||undefined,uploadedReport,
     datasetUrl:val('dataset'),outcome:val('outcome'),summary:val('summary'),performedBy:val('performedBy'),tieMonths:tie(values.get('tieMonths')),
     notify:recipients(val('notify')),emailNotify:email,emailMode:rich?'details':'link',emailPreview:draft,
     comment:val('comment'),reportText:val('reportText'),resources:parseResources(values.get('resources')),
@@ -118,7 +129,7 @@ export function CompletedFeasibilities(){
   const form=new FormData(event.currentTarget);
   setBusy(true);setError('');setFeedback('');
   try{
-   await request('/'+details.id+'/details',json('PATCH',{revision:details.revision,performedBy:String(form.get('performedBy')??''),tieMonths:tie(form.get('tieMonths')),comment:value(form,'comment'),reportText:value(form,'reportText'),resources:parseResources(form.get('resources'))}));
+   await request('/'+details.id+'/details',json('PATCH',{revision:details.revision,modalities:form.getAll('modalities'),complexity:value(form,'complexity')||null,performedBy:String(form.get('performedBy')??''),tieMonths:tie(form.get('tieMonths')),comment:value(form,'comment'),reportText:value(form,'reportText'),resources:parseResources(form.get('resources'))}));
    setFeedback(details.project_code+' details saved.');setDetails(null);setRevision(x=>x+1);
   }catch(e){setError(message(e));}finally{setBusy(false);}
  }
@@ -167,8 +178,8 @@ export function CompletedFeasibilities(){
     <label>Project ID<input name="code" value={code} onChange={e=>setCode(e.target.value)} placeholder="Assigned on save (or enter a reserved or existing ID)" maxLength={64}/></label>
     <label>Project title<input name="title" required maxLength={160}/></label>
     <label>Domain<input name="domain" required maxLength={80} placeholder="e.g., Edge AI"/></label>
-    <label>Modality<select name="modality" defaultValue="" required><option value="" disabled>Choose a modality</option>{modalities.map(m=><option key={m}>{m}</option>)}</select></label>
    </div>
+   <ClassificationFields/>
    <label>Outcome<select name="outcome" aria-label="Outcome" defaultValue="not_assessed">{outcomeOptions}</select></label>
    <StudyDetailsFields/>
    <p className="muted">If you enter your own native report’s Project ID, you can leave both report fields blank to use the original report.</p>
@@ -196,6 +207,7 @@ export function CompletedFeasibilities(){
   <section className="panel" aria-label="Filter completed studies"><div className="toolbar">
    <label>Search projects<input type="search" maxLength={120} value={q} onChange={e=>{setQ(e.target.value);setPage(1);}} placeholder="Keywords, title, or project ID"/></label>
    <label>Modality<select value={modality} onChange={e=>{setModality(e.target.value);setPage(1);}}><option value="">All modalities</option>{modalities.map(m=><option key={m}>{m}</option>)}</select></label>
+   <label>Complexity<select value={complexity} onChange={e=>{setComplexity(e.target.value);setPage(1);}}><option value="">All complexity levels</option>{complexities.map(c=><option key={c}>{c}</option>)}</select></label>
    <label>Domain<input value={domain} maxLength={80} onChange={e=>{setDomain(e.target.value);setPage(1);}} placeholder="All domains"/></label>
    <label>Status<select aria-label="Assignment status" value={status} onChange={e=>{setStatus(e.target.value);setPage(1);}}><option value="">All statuses</option><option value="available">Ready to assign</option><option value="assigned">Assigned</option></select></label>
    <label>Outcome<select aria-label="Filter by outcome" value={outcomeFilter} onChange={e=>{setOutcomeFilter(e.target.value);setPage(1);}}><option value="">All outcomes</option>{outcomeOptions}</select></label>
@@ -207,6 +219,7 @@ export function CompletedFeasibilities(){
   </div></section>
   {details&&<form className="panel" onSubmit={saveDetails} aria-label="Edit study details" key={details.id}>
    <h2>Edit study details</h2><p>{details.title} · {details.project_code}</p>
+   <ClassificationFields study={details}/>
    <StudyDetailsFields study={details}/>
    <label>Comment on this update<textarea name="comment" maxLength={1200}/></label><SearchMaterials study={details}/><StudyComments id={details.id}/>
    <p className="muted">TIE is the estimated window for novelty. The dated novelty review and conference planning stay under Plan TIE &amp; conferences.</p>
@@ -228,11 +241,13 @@ export function CompletedFeasibilities(){
    <div className="toolbar"><button className="primary" disabled={busy}>{selected.student_name?'Release assignment':'Confirm assignment'}</button><button type="button" className="quiet" disabled={busy} onClick={()=>setSelected(null)}>Cancel</button></div>
   </form>}
   {planning&&<FeasibilityPlanning key={planning.id} project={planning} close={()=>setPlanning(null)} saved={()=>{setPlanning(null);setFeedback(planning.project_code+' planning saved.');setRevision(x=>x+1);}}/>}
+  {!loading&&totals&&<section className="panel" aria-label="Completed project totals"><strong>Listed projects matching filters</strong>
+   <p className="muted">{totals.successful} Successful · {totals.unsuccessful} Unsuccessful · {totals.not_assessed} Not assessed</p></section>}
   {loading?<p role="status">Loading studies…</p>:!items.length?<p className="panel muted">No completed studies match these filters.</p>:<div className="table-wrap"><table><thead>
    <tr><th>Project</th><th>Domain &amp; modality</th><th>Materials</th><th>Outcome</th><th>Assignment</th><th>Actions</th></tr></thead><tbody>
    {items.map(r=><tr key={r.id}><td><strong>{r.title}</strong><p className="muted">{r.project_code}</p>{r.summary&&<p>{r.summary}</p>}{(r.comment_count??0)>0&&<p className="muted">{r.comment_count} update comment(s)</p>}{r.keywords&&<details><summary>Search keywords</summary><p>{r.keywords.split(' ').join(' · ')}</p></details>}{r.performed_by&&<p>Feasibility by {r.performed_by}</p>}{r.tie_months!==null&&r.tie_months!==undefined&&<p>TIE: {r.tie_months} {r.tie_months===1?'month':'months'}</p>}
     {r.email_total>0&&<div><p className="muted">Email: {r.email_accepted}/{r.email_total} accepted by mail service{r.email_issue>0?' · '+r.email_issue+' need checking':''}.</p>
-     {r.email_accepted+r.email_issue<r.email_total&&<button className="quiet" type="button" onClick={()=>setRevision(x=>x+1)}>Refresh email status</button>}</div>}</td><td>{r.domain}<p className="muted">{r.modality}</p></td>
+     {r.email_accepted+r.email_issue<r.email_total&&<button className="quiet" type="button" onClick={()=>setRevision(x=>x+1)}>Refresh email status</button>}</div>}</td><td>{r.domain}<p className="muted">{(r.modalities??[r.modality]).join(' · ')}</p>{r.complexity&&<p className="muted">Complexity: {r.complexity}</p>}</td>
     <td><a href={r.report_url} target="_blank" rel="noopener noreferrer">Report</a>{' · '}<a href={r.dataset_url} target="_blank" rel="noopener noreferrer">Dataset</a>{linked(r.resource_links).length>0&&<ul>{linked(r.resource_links).map((l,i)=><li key={i}><a href={l.url} target="_blank" rel="noopener noreferrer">{l.label}</a></li>)}</ul>}</td>
     <td>{outcomes[r.outcome]}</td><td>{r.student_name?'Assigned to '+r.student_name:r.outcome==='unsuccessful'?'Reference only':'Available'}</td>
     <td>{(r.student_name||r.outcome!=='unsuccessful')&&<button className="quiet" type="button" disabled={busy} aria-label={(r.student_name?'Release ':'Assign ')+r.title} onClick={()=>{setSelected(r);setPlanning(null);setEditingOutcome(null);setCreating(false);setDetails(null);setError('');}}>{r.student_name?'Release':'Assign'}</button>}
