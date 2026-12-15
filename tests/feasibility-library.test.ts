@@ -349,3 +349,72 @@ describe('Permanent project registry and searchable study records',()=>{
   expect(sqlite.prepare('SELECT state FROM feasibility_email_outbox').get()).toMatchObject({state:'accepted'});
  });
 });
+
+describe('TIE and publication',()=>{
+ it('stores new submission timestamps, leaves legacy dates unknown, and caps new estimates',async()=>{
+  const {send,sqlite}=scenario();
+  expect((await send('','POST',{...base,tieMonths:13})).status).toBe(400);
+  expect((await send('','POST',{...base,tieBasis:'public_ml'})).status).toBe(400);
+  const row=await (await send('','POST',{...base,tieBasis:'public_ml',tieEvidence:'ML was run on a single public dataset.'})).json() as {id:string};
+  const path='/'+row.id+'/publication';
+  expect(await (await send(path)).json()).toMatchObject({submittedAt:expect.any(String),submissionDate:new Date().toISOString().slice(0,10),calculatedExpiry:expect.any(String)});
+  sqlite.prepare('DELETE FROM feasibility_publication WHERE project_id=?').run(row.id);
+  sqlite.prepare('UPDATE completed_feasibilities SET submitted_at=NULL,tie_months=18 WHERE id=?').run(row.id);
+  expect(await (await send(path)).json()).toMatchObject({submittedAt:null,submissionDate:null,calculatedExpiry:null});
+  expect((await send('/'+row.id+'/details','PATCH',{revision:0,tieMonths:18})).status).toBe(200);
+  expect((await send('/'+row.id+'/details','PATCH',{revision:1,tieMonths:19})).status).toBe(400);
+ });
+ it('uses calendar month caps, protects timestamps and audits set/reset once per revision',async()=>{
+  const {send,sqlite}=scenario();
+  const {id}=await (await send('','POST',base)).json() as {id:string};
+  sqlite.prepare("UPDATE completed_feasibilities SET submitted_at='2025-11-30T23:50:00Z' WHERE id=?").run(id);
+  const path='/'+id+'/publication';
+  const v={revision:0,submissionDate:'2025-10-01',basis:'public_ml',evidence:'The study trains ML with one public dataset.',overrideExpiry:null,overrideReason:'',staff:null};
+  expect((await send(path,'PATCH',{...v,overrideExpiry:'2026-12-01',overrideReason:'Additional evidence.'})).status).toBe(400);
+  expect((await send(path,'PATCH',{...v,overrideExpiry:'2026-05-30'})).status).toBe(400);
+  const payload={...v,overrideExpiry:'2026-05-30',overrideReason:'A hardware experiment is needed before publication.'};
+  expect((await Promise.all([send(path,'PATCH',payload),send(path,'PATCH',payload)])).map(r=>r.status).sort()).toEqual([200,409]);
+  expect(await (await send(path)).json()).toMatchObject({submissionDate:'2025-11-30',calculatedExpiry:'2026-02-28',effectiveExpiry:'2026-05-30',history:[{actor:expect.stringContaining('ops@example.test'),old_override:null,new_override:'2026-05-30',calculated_expiry:'2026-02-28'}]});
+  expect((await send(path,'PATCH',{...v,revision:1})).status).toBe(400);
+  expect((await send(path,'PATCH',{...v,revision:1,overrideReason:'The original estimate is appropriate.'})).status).toBe(200);
+  expect(await (await send(path)).json()).toMatchObject({effectiveExpiry:'2026-02-28',history:[{new_override:null},{new_override:'2026-05-30'}]});
+ });
+ it('filters effective expiry and staff venue; filters and history remain staff scoped',async()=>{
+  const {send,sqlite}=scenario();
+  const {id}=await (await send('','POST',base)).json() as {id:string};
+  const path='/'+id+'/publication';
+  const today=new Date().toISOString().slice(0,10), yesterday=new Date(Date.now()-86400000).toISOString().slice(0,10);
+  sqlite.prepare('UPDATE completed_feasibilities SET submitted_at=? WHERE id=?').run(yesterday+'T12:00:00Z',id);
+  const v={revision:0,submissionDate:null,basis:'public_ml',evidence:'One public dataset and ML.',overrideExpiry:today,overrideReason:'New findings shorten research window.',staff:{venue:{name:'Example ML Conference',track:'Research track'},fit:'promising',pitch:'Test a robust method.',rationale:'Review once complete.'}};
+  expect((await send(path,'PATCH',v)).status).toBe(200);
+  expect(await (await send('?expiringSoon=true&targetVenue=ML%20conference')).json()).toMatchObject({items:[{id,effective_expiry:today,staff_venue:'Example ML Conference'}]});
+  expect(await (await send('?targetVenue=Other')).json()).toMatchObject({items:[]});
+  expect((await send(path,'GET',undefined,null)).status).toBe(403);
+  expect((await send(path,'PATCH',v,'service:internal')).status).toBe(403);
+ });
+ it('does not accept fabricated model quotes or venues; persists model and staff separately',async()=>{
+  const {send,env}=scenario();
+  const {id}=await (await send('','POST',{...base,summary:'We train a classifier on one public dataset of plants.'})).json() as {id:string};
+  const path='/'+id+'/publication';
+  const staff={venue:{name:'Staff venue',track:'Staff track'},fit:'needs_review',pitch:'Staff pitch',rationale:'Await results.'};
+  expect((await send(path,'PATCH',{revision:0,submissionDate:null,basis:null,evidence:'',overrideExpiry:null,overrideReason:'',staff})).status).toBe(200);
+  (env as any).AI={run:async()=>({response:JSON.stringify({basis:'custom_data',quote:'Fabricated data is not supplied here.',fit:'promising',pitch:'Model pitch.',rationale:'Conditional on data.',venue:'Invented conference'})})};
+  expect((await send(path+'/analyze','POST',{revision:1,excerpt:'',venueIndex:0})).status).toBe(400);
+  expect((await send(path+'/analyze','POST',{revision:1,excerpt:'',venueIndex:null})).status).toBe(200);
+  expect(await (await send(path)).json()).toMatchObject({basis:null,staff,model:{fit:'needs_review',basis:null,venue:null,pitch:'Model pitch.'}});
+  (env as any).AI={run:async()=>({response:JSON.stringify({basis:'public_ml',quote:'We train a classifier on one public dataset of plants.',fit:'needs_review',pitch:'Model pitch 2.',rationale:'Venue unknown.'})})};
+  expect((await send(path+'/analyze','POST',{revision:2,excerpt:'',venueIndex:null})).status).toBe(200);
+  expect(await (await send(path)).json()).toMatchObject({basis:'public_ml',staff,calculatedExpiry:expect.any(String)});
+  (env as any).AI={run:async()=>({response:'not JSON'})};
+  expect((await send(path+'/analyze','POST',{revision:3,excerpt:'',venueIndex:null})).status).toBe(503);
+  expect(await (await send(path)).json()).toMatchObject({revision:3,basis:'public_ml',staff});
+ });
+ it('implements all five rule windows and the leap-day clamp',async()=>{
+  const {expiryDate}=await import('../src/shared/study-publication');
+  expect(expiryDate('2023-11-30','public_ml')).toBe('2024-02-29');
+  expect(expiryDate('2024-08-31','public_ml_hw')).toBe('2025-02-28');
+  expect(expiryDate('2024-08-31','merged_ml')).toBe('2025-02-28');
+  expect(expiryDate('2024-01-31','merged_ml_hw')).toBe('2024-10-31');
+  expect(expiryDate('2024-02-29','custom_data')).toBe('2025-02-28');
+ });
+});

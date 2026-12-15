@@ -1,3 +1,4 @@
+import {daysAfter} from '../../shared/study-publication';
 import {feasibilityPlan,type FeasibilityPlan,type FeasibilityOutcome} from '../../shared/feasibility-library';
 
 export async function changeWithComment(db:D1Database,statement:D1PreparedStatement,id:string,now:string,note?:{body:string;author:string}){
@@ -30,7 +31,7 @@ export async function updatePlan(db:D1Database,id:string,plan:FeasibilityPlan,re
 type StudyFilters=import('zod').output<typeof import('../../shared/feasibility-library').completedFeasibilityFilter>;
 type CompletedFeasibility=import('../../shared/feasibility-library').CompletedFeasibility;
 type OutcomeTotals=import('../../shared/feasibility-library').OutcomeTotals;
-const columns='id,project_code,title,modality,domain,report_url,dataset_url,summary,created_at,updated_at,student_name,outcome,revision,performed_by,tie_months,keywords,resource_links,modalities_json,complexity';
+const columns='id,project_code,title,modality,domain,report_url,dataset_url,summary,created_at,updated_at,student_name,outcome,revision,performed_by,tie_months,keywords,resource_links,modalities_json,complexity,submitted_at';
 export async function listCompletedStudies(db:D1Database,actor:string,f:StudyFilters,pageSize:number){
  const args:(string|number)[]=[];
  const filters:string[]=[];
@@ -40,6 +41,13 @@ export async function listCompletedStudies(db:D1Database,actor:string,f:StudyFil
  }
  if(f.tieMin!==undefined){filters.push('tie_months>=?');args.push(f.tieMin);}
  if(f.tieMax!==undefined){filters.push('tie_months<=?');args.push(f.tieMax);}
+ const expiry='(SELECT p.effective_expiry FROM feasibility_publication p WHERE p.project_id=completed_feasibilities.id)';
+ const modelVenue='(SELECT p.model_venue FROM feasibility_publication p WHERE p.project_id=completed_feasibilities.id)';
+ const staffVenue='(SELECT p.staff_venue FROM feasibility_publication p WHERE p.project_id=completed_feasibilities.id)';
+ if(f.targetVenue){filters.push("(instr(lower(coalesce("+modelVenue+",'')),lower(?))>0 OR instr(lower(coalesce("+staffVenue+",'')),lower(?))>0)");args.push(f.targetVenue,f.targetVenue);}
+ if(f.expiringSoon){const today=new Date().toISOString().slice(0,10);filters.push(expiry+' BETWEEN ? AND ?');args.push(today,daysAfter(today,30));}
+ if(f.expiryFrom){filters.push(expiry+'>=?');args.push(f.expiryFrom);}
+ if(f.expiryTo){filters.push(expiry+'<=?');args.push(f.expiryTo);}
  if(f.conferenceFrom||f.conferenceTo){
   let clause="EXISTS (SELECT 1 FROM json_each(planning_json,'$.conferences') conf WHERE json_extract(conf.value,'$.deadline') IS NOT NULL";
   if(f.conferenceFrom){clause+=" AND json_extract(conf.value,'$.deadline')>=?";args.push(f.conferenceFrom);}
@@ -53,7 +61,7 @@ export async function listCompletedStudies(db:D1Database,actor:string,f:StudyFil
  if(f.outcome){filters.push('outcome=?');args.push(f.outcome);}
  const where=filters.length?' WHERE '+filters.join(' AND '):'';
  const count=(extra:string)=>"(SELECT count(*) FROM feasibility_email_outbox e WHERE e.project_id=completed_feasibilities.id AND completed_feasibilities.owner=?"+extra+")";
- const page=db.prepare('SELECT '+columns+','+count('')+' AS email_total,'+count(" AND e.state='accepted'")+' AS email_accepted,'+count(" AND e.state IN ('failed','uncertain')")+' AS email_issue,(SELECT count(*) FROM feasibility_study_comments cm WHERE cm.project_id=completed_feasibilities.id) AS comment_count FROM completed_feasibilities'+where+' ORDER BY created_at DESC,id LIMIT ? OFFSET ?')
+ const page=db.prepare('SELECT '+columns+','+expiry+' AS effective_expiry,'+modelVenue+' AS model_venue,'+staffVenue+' AS staff_venue,'+count('')+' AS email_total,'+count(" AND e.state='accepted'")+' AS email_accepted,'+count(" AND e.state IN ('failed','uncertain')")+' AS email_issue,(SELECT count(*) FROM feasibility_study_comments cm WHERE cm.project_id=completed_feasibilities.id) AS comment_count FROM completed_feasibilities'+where+' ORDER BY '+(f.expiringSoon?'effective_expiry ASC,':'')+'created_at DESC,id LIMIT ? OFFSET ?')
   .bind(actor,actor,actor,...args,pageSize+1,(f.page-1)*pageSize);
  const grouped=db.prepare('SELECT outcome,count(*) AS total FROM completed_feasibilities'+where+' GROUP BY outcome');
  const [result,counts]=await db.batch([page,args.length?grouped.bind(...args):grouped]);

@@ -34,8 +34,8 @@ export function FeasibilityPlanning({project,close,saved}:{project:CompletedFeas
   {error&&<p className="notice error" role="alert">{error}</p>}
   {rev===null&&!error&&<p role="status">Loading planning details…</p>}
   {rev!==null&&<fieldset disabled={busy}>
-   <legend>Time to expiry (TIE)</legend>
-   <p className="muted">A date to reassess novelty, not a guarantee of originality. The finish estimate assumes one to two sessions a week.</p>
+   <legend>Legacy novelty review and estimated finish</legend>
+   <p className="muted">Legacy values are preserved. Use TIE &amp; publication for the calculated expiry and audited overrides. The finish estimate assumes one to two sessions a week.</p>
    <div className="toolbar">
     <label>Project basis<select value={plan.noveltyBasis} onChange={e=>{
      const basis=e.target.value as FeasibilityPlan['noveltyBasis'];
