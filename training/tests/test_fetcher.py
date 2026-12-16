@@ -91,12 +91,12 @@ class FetchTests(unittest.TestCase):
             root=Path(d);work=root/'work';work.mkdir();archive=root/'source.zip'
             with zipfile.ZipFile(archive,'w') as z:
                 for category,base in [('cats',10),('dogs',100)]:
-                    for i in range(10):z.writestr(f'{"train" if i<8 else "test"}/{category}/{i}.png',image_bytes((base+i,0,0)))
+                    for i in range(12):z.writestr(f'{"train" if i<10 else "test"}/{category}/{i}.png',image_bytes((base+i,0,0)))
             def download(self,url,path,max_file=None):Path(path).write_bytes(archive.read_bytes());self.total+=archive.stat().st_size
             payload=request();payload['source']={'provider':'kaggle','repository':'owner/data'}
             with patch.object(Downloader,'json',return_value={'licenseName':'CC0','currentVersionNumber':1}),patch.object(Downloader,'download',download):
                 result=fetch_dataset(payload,work,lambda *a,**kw:None)
-            self.assertEqual(result['kind'],'fetch');self.assertEqual(result['imageCount'],20);self.assertEqual(result['provenance']['license'],'CC0');self.assertEqual(result['provenance']['originalSplits'],['test','train'])
+            self.assertEqual(result['kind'],'fetch');self.assertEqual(result['imageCount'],20);self.assertEqual(result['provenance']['license'],'CC0');self.assertEqual(result['provenance']['originalSplits'],[]);self.assertEqual(result['provenance']['sourcePartition']['training'],'train');self.assertEqual(result['provenance']['sourcePartition']['excludedTest'],'test');self.assertEqual(result['provenance']['sourcePartition']['excludedTestImages'],4)
     def test_converted_parquet_rejects_unverifiable_custom_revision(self):
         payload=request();payload['source']['revision']='custom'
         with tempfile.TemporaryDirectory() as d,patch.object(Downloader,'json',return_value={'siblings':[],'sha':'a'*40}) as metadata,patch.object(Downloader,'download') as download:

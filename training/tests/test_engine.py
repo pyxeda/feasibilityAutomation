@@ -7,13 +7,13 @@ from PIL import Image
 class EngineTests(unittest.TestCase):
     def dataset(self,root,n=10):
         for c,color in [('cats',20),('dogs',130)]:
-            for i in range(n):
-                path=root/'wrapper'/('train' if i<8 else 'test')/c/f'{i}.png';path.parent.mkdir(parents=True,exist_ok=True)
+            for i in range(n+2):
+                path=root/'wrapper'/('train' if i<n else 'test')/c/f'{i}.png';path.parent.mkdir(parents=True,exist_ok=True)
                 Image.new('RGB',(16,16),(color+i,i,10)).save(path)
     def test_inspect_balance_split(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);self.dataset(root)
-            rows,info=inspect_dataset(root);self.assertEqual(info['originalCounts'],{'cats':10,'dogs':10});self.assertTrue(info['warnings'])
+            rows,info=inspect_dataset(root);self.assertEqual(info['originalCounts'],{'cats':10,'dogs':10});self.assertTrue(info['warnings']);self.assertEqual(info['sourcePartition']['excludedTestImages'],4)
             train,hold,report=partition(rows,42);self.assertEqual((len(train),len(hold)),(18,2))
             self.assertFalse({r['sha256'] for r in train}&{r['sha256'] for r in hold})
             self.assertEqual(partition(rows,42),(train,hold,report))
@@ -56,7 +56,7 @@ class EngineTests(unittest.TestCase):
             self.assertTrue((root/'out/model.pt').exists());self.assertTrue((root/'out/manifest.json').exists())
             self.assertEqual(result['balance']['holdoutCount'],2)
             self.assertEqual(result['categories'],['canines','felines'])
-            self.assertTrue(any('original-fold-1' in e.get('message','') for e in events))
+            self.assertTrue(any('Source test' in e.get('message','') for e in events))
     def test_resnet152_forward_backward(self):
         import torch
         from torchvision.models import resnet152
