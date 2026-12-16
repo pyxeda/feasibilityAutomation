@@ -123,3 +123,13 @@ it("flags evidence of Roboflow source filename overlap without claiming a comple
   expect(r.warnings.join(" ")).toContain("1 Roboflow-style source filename group appears in multiple splits");
   expect(r.warnings.join(" ")).toContain("does not establish scene separation");
 });
+
+it("uses matched classes rather than named dataset wrappers and excludes the provider test",async()=>{
+ const pairs=Object.fromEntries(["RESIZED_DATASET","RESIZED_TESTING_DATA"].flatMap(root=>Array.from({length:10},(_,i)=>[`provider/${root}/class${i}/image.jpg`,"data"])));
+ const r=await inspectDatasetProfile(archive(pairs));
+ expect(r.format).toBe("class-folders");
+ expect(r.evidence.join(" ")).toContain("10 matching class folders");
+ expect(r.warnings.join(" ")).toContain("10 source test images are excluded");
+ delete pairs["provider/RESIZED_TESTING_DATA/class9/image.jpg"];
+ expect((await inspectDatasetProfile(archive(pairs))).format).toBe("unknown");
+});
