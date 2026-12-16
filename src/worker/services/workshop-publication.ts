@@ -35,7 +35,8 @@ export class WorkshopPublicationService {
  constructor(readonly env:Env){this.repo=new WorkshopPublicationRepository(env);}
  async process(){
   if(this.env.ENVIRONMENT!=='production'||this.env.WORKSHOP_REVIEW_ENABLED!=='true')return;
-  if(this.env.WORKSHOP_AUTO_ENQUEUE==='true')await this.repo.enqueue('scheduled');
+  const from=this.env.WORKSHOP_AUTO_ENQUEUE_FROM;
+  if(this.env.WORKSHOP_AUTO_ENQUEUE==='true'&&from&&Number.isFinite(Date.parse(from)))await this.repo.enqueue('scheduled:'+new Date().toISOString().slice(0,10),12,from,20);
   const job=await this.repo.claim();if(!job)return;
   try{await this.evaluate(job);}
   catch{

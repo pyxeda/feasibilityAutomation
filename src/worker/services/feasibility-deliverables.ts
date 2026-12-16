@@ -1,7 +1,9 @@
 import {runConfig} from '../../shared/contracts';
 import sources from '../generated/local-runner.json';
 
+import {publicationStandard} from '../../shared/workshop-publication';
 export type FeasibilityDeliverableInput={
+ publication?:unknown;
  datasetName:string;runId:string;createdAt:string;measuredAccuracy:number|null;qualityThreshold:number;
  results?:unknown;config?:unknown;sourceUrl?:string|null;snapshotId?:string|null;datasetSha256?:string|null;dataLimits?:{maxFiles:number;maxExtractedBytes?:number};
 };
@@ -53,7 +55,14 @@ function report(input:FeasibilityDeliverableInput){
  const rates=Array.isArray(result.trials)?result.trials.slice(0,20).map(object):[];
  const selected=finite(result.selectedLearningRate)??finite(result.selectedRegularizationAlpha);
  const trial=rates.find(t=>selected!==null&&(t.learningRate===selected||t.regularizationAlpha===selected));
- const src=publicOrigin(input.sourceUrl);
+ const src=publicOrigin(input.sourceUrl),publication=object(input.publication),caseData=object(publication.result);
+ const pitch=publication.status==='promising'?plain(caseData.pitch,620):'';
+ const papers=Array.isArray(caseData.papers)?caseData.papers.slice(0,4).map(object):[];
+ const references=papers.flatMap(p=>{
+  const caption=plain(p.title,115);if(!caption)return [];
+  let link='';try{const u=new URL(String(p.url));if(u.protocol==='https:'&&!u.username&&!u.password)link=u.origin+u.pathname;}catch{}
+  return ['- '+caption+(link?' | '+plain(link,160):'')];
+ });
  return [
   'IMAGE CLASSIFICATION | EXPERIMENT RECORD',
   'Dataset: '+(plain(input.datasetName)||'Unnamed dataset'),
@@ -62,7 +71,13 @@ function report(input:FeasibilityDeliverableInput){
   'Snapshot: '+(plain(input.snapshotId,100)||'Not recorded'),
   ...(src?['Source site: '+src]:[]),
   '',
-  'DECISION',
+  'PUBLICATION CASE',
+  plain(caseData.rationale,1100)||'A workshop publication case has not been verified for this run.',
+  'Student pitch: '+(pitch||'No validated pitch yet.'),
+  'Target standard: '+publicationStandard+'. Confirm a specific venue and current deadline separately.',
+  ...(references.length?['Supporting literature:',...references]:[]),
+  '',
+  'TECHNICAL DECISION',
   status+'. Notebook eligibility uses the measured holdout and threshold recorded for this run; it is not a scientific approval.',
   'Holdout accuracy: '+pct(checked)+' | Quality threshold: '+pct(threshold),
   '',

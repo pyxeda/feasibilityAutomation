@@ -35,6 +35,15 @@ const dashboardState=`CASE
 const category=(expr:string)=>`COALESCE(
  (SELECT TRIM(w.name) FROM workspace_settings w WHERE w.kind='interest'
   AND LOWER(TRIM(w.name))=LOWER(TRIM(${expr})) ORDER BY w.id LIMIT 1),
+ (SELECT TRIM(w.name) FROM workspace_settings w WHERE w.kind='interest' AND LOWER(TRIM(w.name))=
+  CASE LOWER(TRIM(${expr}))
+   WHEN 'astronomy' THEN 'astronomy & space science'
+   WHEN 'cybersecurity' THEN 'cybersecurity & image forensics'
+   WHEN 'energy' THEN 'clean energy & sustainable materials'
+   WHEN 'environment' THEN 'climate, environment & biodiversity'
+   WHEN 'environmental' THEN 'climate, environment & biodiversity'
+   WHEN 'health' THEN 'healthcare & medical imaging'
+   ELSE NULL END ORDER BY w.id LIMIT 1),
  NULLIF(TRIM(${expr}),''),'Uncategorized')`;
 const dashboardInventory=`WITH inventory AS (
  SELECT ${datasetSizeFields},p.id,p.name,${category('p.subject_area')} subject_area,p.stage,p.feasibility,p.assigned_to,

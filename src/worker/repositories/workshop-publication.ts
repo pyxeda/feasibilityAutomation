@@ -5,11 +5,11 @@ const eligible=`p.current_run_id=r.id AND p.stage='completed' AND p.feasibility=
  AND p.archived_at IS NULL AND NULLIF(TRIM(p.assigned_to),'') IS NULL AND LOWER(COALESCE(p.name,'')) NOT LIKE '%release smoke%' AND LOWER(TRIM(COALESCE(p.subject_area,''))) NOT IN ('release verification','agriculture','animals')`;
 export class WorkshopPublicationRepository {
  constructor(readonly env:Env){}
- async enqueue(actor:string,limit=12){
+ async enqueue(actor:string,limit=12,after:string|null=null,dailyCap=20){
   const result=await this.env.DB.prepare(`INSERT OR IGNORE INTO workshop_publication_reviews(project_id,run_id,status,requested_by,updated_at)
    SELECT p.id,r.id,'queued',?,? FROM dataset_projects p JOIN feasibility_runs r ON r.id=p.current_run_id
-   WHERE ${eligible} AND NOT EXISTS(SELECT 1 FROM workshop_publication_reviews w WHERE w.project_id=p.id AND w.run_id=r.id)
-   ORDER BY r.created_at,p.id LIMIT ?`).bind(actor,new Date().toISOString(),limit).run();
+   WHERE ${eligible} AND (? IS NULL OR r.finished_at>=?) AND NOT EXISTS(SELECT 1 FROM workshop_publication_reviews w WHERE w.project_id=p.id AND w.run_id=r.id)
+   ORDER BY r.created_at,p.id LIMIT min(?,max(0,?- (SELECT count(*) FROM workshop_publication_reviews WHERE requested_by=?)))`).bind(actor,new Date().toISOString(),after,after,limit,dailyCap,actor).run();
   return result.meta.changes;
  }
  async claim():Promise<ReviewJob|null>{
@@ -28,6 +28,10 @@ export class WorkshopPublicationRepository {
    WHERE project_id=? AND run_id=? AND lease_token=? AND status='running'
    AND EXISTS(SELECT 1 FROM dataset_projects p WHERE p.id=workshop_publication_reviews.project_id AND p.current_run_id=workshop_publication_reviews.run_id)`)
    .bind(status,JSON.stringify(result),at,status==='queued'?new Date(Date.now()+job.attempts*60000).toISOString():null,job.project_id,job.run_id,job.lease_token).run();
+ }
+ async forRun(projectId:string,runId:string){
+  const row=await this.env.DB.prepare('SELECT status,result_json FROM workshop_publication_reviews WHERE project_id=? AND run_id=?').bind(projectId,runId).first<{status:string;result_json:string|null}>();
+  return row?{status:row.status,result:parseJSON(row.result_json,null)}:null;
  }
  async get(projectId:string){
   const row=await this.env.DB.prepare(`SELECT p.id,w.status,w.result_json,w.updated_at FROM dataset_projects p

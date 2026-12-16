@@ -114,9 +114,10 @@
   },
   "vars": {
     "APP_URL": "https://feasibility.schovia.work",
-    "APP_RELEASE_VERSION": "0.4.14",
+    "APP_RELEASE_VERSION": "0.4.15",
     "WORKSHOP_REVIEW_ENABLED": "true",
-    "WORKSHOP_AUTO_ENQUEUE": "false",
+    "WORKSHOP_AUTO_ENQUEUE": "true",
+    "WORKSHOP_AUTO_ENQUEUE_FROM": "2026-12-16T04:02:27.000Z",
     "STUDY_EMAIL_FROM": "feasibility@schovia.work",
     "DETECTION_HOSTED_ENABLED": "true",
     "DETECTION_HOSTED_MODELS": "yolox-nano,yolo26n,yolo26s,yolov8n",

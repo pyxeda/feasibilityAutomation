@@ -1,6 +1,7 @@
 
 import type {Env} from '../types';
 import {buildFeasibilityNotebook,buildFeasibilityPdf,type FeasibilityDeliverableInput} from './feasibility-deliverables';
+import {WorkshopPublicationRepository} from '../repositories/workshop-publication';
 import {localKit} from './local-kit';
 
 const version='v1';
@@ -93,6 +94,10 @@ export async function getDeliverable(env:Env,run:DeliverableRun,name:Deliverable
   if(!obj)return null;
   return localKit({id:run.project_id??run.id,name:run.name}, {...snapshot,bytes:snapshot.bytes??obj.size},env.APP_RELEASE_VERSION,
    JSON.stringify(record(run.config)),status.qualityThreshold??.8,pinnedDataLimits(run)) as Uint8Array<ArrayBuffer>;
+ }
+ if(name==='feasibility-report.pdf'&&run.project_id){
+  const publication=await new WorkshopPublicationRepository(env).forRun(run.project_id,run.id);
+  return buildFeasibilityPdf({...normalized(run,results,status,snapshot),publication}) as Uint8Array<ArrayBuffer>;
  }
  const cached=await env.ARTIFACTS.get(filekey(run.id,name));
  if(cached)return cached.body;
