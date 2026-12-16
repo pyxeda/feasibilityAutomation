@@ -14,15 +14,15 @@ const json=(method:string,data?:unknown):RequestInit=>({method,...(data===undefi
 const message=(e:unknown)=>e instanceof Error?e.message:'Please retry.';
 const recipients=(value:string)=>value.split(/[\s,;]+/).filter(Boolean);
 const tie=(value:FormDataEntryValue|null)=>value===null||value===''?null:Number(value);
-function StudyDetailsFields({study}:{study?:CompletedFeasibility}){
+function StudyDetailsFields({study,performedBy}:{study?:CompletedFeasibility;performedBy?:string}){
  return <div className="toolbar">
-   <label>Feasibility performed by<input name="performedBy" defaultValue={study?.performed_by??''} maxLength={120} placeholder="Name of the person who did the study"/></label>
+   <label>Feasibility performed by<input name="performedBy" defaultValue={study?.performed_by??performedBy??''} maxLength={120} placeholder="Name of the person who did the study"/></label>
    <label>Legacy TIE estimate (months)<input name="tieMonths" type="number" defaultValue={study?.tie_months??''} min="0.1" max={Math.max(12,study?.tie_months??0)} step="any" placeholder="e.g., 6"/></label>
  </div>;
 }
 
-function ClassificationFields({study}:{study?:CompletedFeasibility}){
- const selected=study?.modalities??(study?[study.modality]:[]);
+function ClassificationFields({study,suggested}:{study?:CompletedFeasibility;suggested?:string[]}){
+ const selected=study?.modalities??(study?[study.modality]:suggested??[]);
  return <>
   <fieldset><legend>Modalities</legend><p className="muted">Choose all that apply. Use Multimodal only if the individual modalities are unknown.</p>
    <div className="toolbar">{modalities.map(m=><label key={m}><input type="checkbox" name="modalities" value={m} defaultChecked={selected.includes(m)} style={{width:'auto'}}/> {m}</label>)}</div>
@@ -64,6 +64,16 @@ export function CompletedFeasibilities(){
  const [q,setQ]=useState(''),[domain,setDomain]=useState(''),[modality,setModality]=useState(''),[complexity,setComplexity]=useState(''),[status,setStatus]=useState(''),[outcomeFilter,setOutcomeFilter]=useState(''),[page,setPage]=useState(1),[hasNext,setHasNext]=useState(false);
  const [totals,setTotals]=useState<OutcomeTotals|null>(null);
  const [revision,setRevision]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState(''),[inboxError,setInboxError]=useState(''),[feedback,setFeedback]=useState('');
+ const [manual,setManual]=useState(false),[intake,setIntake]=useState<{title:string;domain:string;domains:string[];modalities:string[];summary:string;performedBy:string;review:string[];reportUrl:string;datasetUrl:string}|null>(null),[paste,setPaste]=useState(false);
+ const extract=async(event:FormEvent<HTMLFormElement>)=>{
+  event.preventDefault();const v=new FormData(event.currentTarget);
+  const reportUrl=value(v,'report'),datasetUrl=value(v,'dataset');
+  setError('');setBusy(true);
+  try{
+   const draft=await request<NonNullable<typeof intake>>('/report-intake',json('POST',{reportUrl,datasetUrl,excerpt:value(v,'excerpt')||undefined}));
+   setIntake({...draft,reportUrl,datasetUrl});
+  }catch(e){setError(message(e));setPaste(true);}finally{setBusy(false);}
+ };
  const [creating,setCreating]=useState(false),[code,setCode]=useState(''),[busy,setBusy]=useState(false);
  const [tieMin,setTieMin]=useState(''),[tieMax,setTieMax]=useState(''),[conferenceFrom,setConferenceFrom]=useState(''),[conferenceTo,setConferenceTo]=useState('');
  const [showReserve,setShowReserve]=useState(false),[reserved,setReserved]=useState<string[]>([]),[reserveError,setReserveError]=useState(''),[reserving,setReserving]=useState(false);
@@ -123,7 +133,7 @@ export function CompletedFeasibilities(){
     notify:recipients(val('notify')),emailNotify:email,emailMode:rich?'details':'link',emailPreview:draft,
     comment:val('comment'),reportText:val('reportText'),resources:parseResources(values.get('resources')),
    }));
-   setCreating(false);setCode('');setRich(false);setPreview(null);resetFilters();setQ(result.projectCode);
+   setCreating(false);setIntake(null);setManual(false);setPaste(false);setCode('');setRich(false);setPreview(null);resetFilters();setQ(result.projectCode);
    setFeedback([result.projectCode+' added.',result.notified?result.notified+' in-app notification(s) created.':'',
     result.emailQueued?result.emailQueued+' email notification(s) queued. Check email status on the study.':''].filter(Boolean).join(' '));
    setRevision(x=>x+1);
@@ -168,35 +178,46 @@ export function CompletedFeasibilities(){
  }
  return <>
   <header className="page-header"><div><h1>Completed Feasibilities</h1><p>Find finished studies and assign available projects to students.</p></div>
-   <button className="primary" disabled={busy} onClick={()=>{setCreating(!creating);setPlanning(null);setPublication(null);setSelected(null);setEditingOutcome(null);setDetails(null);setError('');}}>{creating?'Close form':'Add completed study'}</button>
+   <button className="primary" disabled={busy} onClick={()=>{setCreating(!creating);setIntake(null);setManual(false);setPaste(false);setPlanning(null);setPublication(null);setSelected(null);setEditingOutcome(null);setDetails(null);setError('');}}>{creating?'Close form':'Add completed study'}</button>
    <button className="quiet" type="button" onClick={()=>void openReservations()}>{showReserve?'Close ID reservations':'Reserve project IDs'}</button></header>
   {showReserve&&<section className="panel" aria-label="Project ID reservations"><h2>Reserve project IDs</h2><p className="muted">Reserve up to 50 at a time. An ID can be attached to one study and is never reused.</p>
    <form onSubmit={reserve}><label>How many IDs?<input name="count" type="number" min="1" max="50" defaultValue="1" required/></label><button className="primary" disabled={reserving}>{reserving?'Reserving…':'Reserve IDs'}</button></form>
    {reserveError&&<p role="alert">{reserveError}</p>}
-   {reserved.length>0&&<p role="status">Reserved IDs: {reserved.map(c=><button className="quiet" type="button" key={c} onClick={()=>{setCode(c);setCreating(true);setDetails(null);setPlanning(null);setPublication(null);setEditingOutcome(null);setSelected(null);setPreview(null);setShowReserve(false);}}>{c}</button>)}</p>}</section>}
+   {reserved.length>0&&<p role="status">Reserved IDs: {reserved.map(c=><button className="quiet" type="button" key={c} onClick={()=>{setCode(c);setManual(true);setIntake(null);setCreating(true);setDetails(null);setPlanning(null);setPublication(null);setEditingOutcome(null);setSelected(null);setPreview(null);setShowReserve(false);}}>{c}</button>)}</p>}</section>}
 
   {feedback&&<p className="notice" role="status">{feedback}</p>}
   {error&&<p className="notice error" role="alert">{error} <button type="button" className="quiet" disabled={busy} onClick={()=>{setError('');setSelected(null);setEditingOutcome(null);setDetails(null);setRevision(x=>x+1);}}>Refresh list</button></p>}
-  {creating&&<form className="panel" onSubmit={add} onChange={()=>setPreview(null)} aria-label="Add completed study">
-   <h2>Add a completed study</h2><p className="muted">Save links to the completed feasibility report and dataset, including studies that did not pan out. This does not start training or change file sharing.</p>
+   {creating&&!manual&&!intake&&<form className="panel" onSubmit={extract} aria-label="Import feasibility report">
+    <h2>Import a feasibility report</h2>
+    <p className="muted">Add two links to prepare a draft. Review the suggested fields before saving. No training, notifications, or sharing changes occur.</p>
+    <label>Report URL (Google Doc)<input name="report" type="url" required maxLength={1500}/></label>
+    <label>Dataset URL<input name="dataset" type="url" required maxLength={1500}/></label>
+    <button type="button" className="quiet" onClick={()=>setPaste(!paste)}>{paste?'Hide report excerpt':'Paste text from a private or exported report'}</button>
+    {paste&&<label>Report excerpt<textarea name="excerpt" maxLength={16000}/></label>}
+    <button className="primary" disabled={busy}>{busy?'Reading…':'Read report'}</button>
+    <button className="quiet" type="button" disabled={busy} onClick={()=>{setError('');setManual(true);}}>Use manual entry</button>
+   </form>}
+  {creating&&(manual||intake)&&<form className="panel" onSubmit={add} onChange={()=>setPreview(null)} aria-label="Add completed study">
+   <h2>{intake?'Review imported study':'Add a completed study'}</h2>
+   {intake&&<div role="status"><ul>{intake.review.map(note=><li key={note}>{note}</li>)}</ul><button type="button" className="quiet" onClick={()=>setIntake(null)}>Start over</button></div>}<p className="muted">Save links to the completed feasibility report and dataset, including studies that did not pan out. This does not start training or change file sharing.</p>
    <div className="toolbar">
     <label>Project ID<input name="code" value={code} onChange={e=>setCode(e.target.value)} placeholder="Assigned on save (or enter a reserved or existing ID)" maxLength={64}/></label>
-    <label>Project title<input name="title" required maxLength={160}/></label>
-    <label>Domain<input name="domain" required maxLength={80} placeholder="e.g., Edge AI"/></label>
+    <label>Project title<input name="title" defaultValue={intake?.title??''} required maxLength={160}/></label>
+    <label>Domain{intake?<select name="domain" required defaultValue={intake.domain}><option value="">Choose a catalog domain</option>{intake.domains.map(d=><option key={d}>{d}</option>)}</select>:<input name="domain" required maxLength={80} placeholder="e.g., Edge AI"/>}</label>
    </div>
-   <ClassificationFields/>
+   <ClassificationFields suggested={intake?.modalities}/>
    <label>Outcome<select name="outcome" aria-label="Outcome" defaultValue="not_assessed">{outcomeOptions}</select></label>
-   <StudyDetailsFields/>
+   <StudyDetailsFields performedBy={intake?.performedBy}/>
    <div className="toolbar">
     <label>Project basis for TIE<select name="tieBasis"><option value="">Needs review</option>{Object.entries(basisLabels).map(([k,l])=><option key={k} value={k}>{l}</option>)}</select></label>
     <label>TIE basis evidence<input name="tieEvidence" maxLength={600} placeholder="For example: two public datasets merged into one training set"/></label>
    </div>
    <p className="muted">If the basis is known, expiry is computed when the study is submitted. Otherwise, review the evidence after saving.</p>
    <p className="muted">If you enter your own native report’s Project ID, you can leave both report fields blank to use the original report.</p>
-   <label>Feasibility report (Google Doc link)<input name="report" type="url" maxLength={1500}/></label>
+   <label>Feasibility report (Google Doc link)<input name="report" type="url" defaultValue={intake?.reportUrl??''} required={!!intake} maxLength={1500}/></label>
    <label>Or upload a report (.txt or .md, up to 16,000 characters)<input name="reportFile" type="file" accept=".txt,.md,text/plain,text/markdown"/></label>
-   <label>Dataset link<input name="dataset" type="url" required maxLength={1500}/></label>
-   <label>Summary (optional)<textarea name="summary" maxLength={1600}/></label>
+   <label>Dataset link<input name="dataset" type="url" required defaultValue={intake?.datasetUrl??''} maxLength={1500}/></label>
+   <label>Summary (optional)<textarea name="summary" defaultValue={intake?.summary??''} maxLength={1600}/></label>
    <label>Comment (optional)<textarea name="comment" maxLength={1200}/></label>
    <SearchMaterials/>
    <fieldset><legend>Notifications (optional)</legend>
@@ -277,7 +298,7 @@ export function CompletedFeasibilities(){
   {nativeError&&<p role="status">{nativeError}</p>}
   {!loading&&nativeReports.length>0&&<section className="panel" aria-label="Native feasibility reports"><h2>Successful runs not yet listed</h2><p className="muted">These reports keep their existing access. The owner can add a study to the library using its existing ID.</p>
    <ul>{nativeReports.map(r=><li key={r.id}><strong>{r.code}</strong>{' · '}{r.name}{' · '}<a href={'/api/feasibility/runs/'+encodeURIComponent(r.id)+'/deliverables/feasibility-report.pdf'}>PDF report</a>
-    {r.can_link===1&&<button className="quiet" type="button" onClick={()=>{setCode(r.code);setCreating(true);setDetails(null);setPlanning(null);setPublication(null);setEditingOutcome(null);setSelected(null);setPreview(null);window.scrollTo(0,0);}}>Add to library</button>}</li>)}</ul></section>}
+    {r.can_link===1&&<button className="quiet" type="button" onClick={()=>{setCode(r.code);setManual(true);setIntake(null);setCreating(true);setDetails(null);setPlanning(null);setPublication(null);setEditingOutcome(null);setSelected(null);setPreview(null);window.scrollTo(0,0);}}>Add to library</button>}</li>)}</ul></section>}
   {(page>1||hasNext||nativeNext)&&<nav className="toolbar" aria-label="Completed studies pages"><button type="button" disabled={page===1||loading} onClick={()=>setPage(x=>x-1)}>Previous</button><span>Page {page}</span><button type="button" disabled={(!hasNext&&!nativeNext)||loading} onClick={()=>setPage(x=>x+1)}>Next</button></nav>}
  </>;
 }

@@ -35,6 +35,8 @@ const dataset=https.transform((url,ctx)=>{
  }
  return url.href;
 });
+export const reportIntakeInput=z.object({reportUrl:report,datasetUrl:dataset,excerpt:z.string().trim().max(16000).optional()}).strict();
+
 const date=z.iso.date().refine(s=>s>='1900-01-01'&&s<='9999-12-31','Enter a date from 1900 onward.');
 export const studyComment=z.string().trim().max(1200).default('');
 const reportText=z.string().trim().max(16000).default('');

@@ -1,3 +1,5 @@
+import {fetchReportText,reportDraft} from '../services/report-intake';
+import {reportIntakeInput} from '../../shared/feasibility-library';
 import {expiryDate} from '../../shared/study-publication';
 import {studyPublication} from './study-publication';
 import {Hono} from 'hono';
@@ -17,6 +19,16 @@ feasibilityLibrary.get('/',async c=>{
  const parsed=completedFeasibilityFilter.safeParse(c.req.query());
  if(!parsed.success)return c.json({error:parsed.error.issues[0]?.message??'Check the filters.'},400);
  return c.json(await listCompletedStudies(c.env.DB,c.get('identity').email.toLowerCase(),parsed.data,pageSize));
+});
+feasibilityLibrary.post('/report-intake',async c=>{
+ const parsed=reportIntakeInput.safeParse(await c.req.json().catch(()=>null));
+ if(!parsed.success)return c.json({error:parsed.error.issues[0]?.message??'Check the links.'},400);
+ let content:string;
+ try{content=parsed.data.excerpt||await fetchReportText(parsed.data.reportUrl);}
+ catch(e){return c.json({error:e instanceof Error?e.message:'Report could not be read.'},422);}
+ if(!content)return c.json({error:'No readable report text. Paste an excerpt to continue.'},422);
+ const {results}=await c.env.DB.prepare("SELECT DISTINCT name FROM workspace_settings WHERE kind='interest' ORDER BY name LIMIT 100").all<{name:string}>();
+ return c.json(reportDraft(content,results.map(row=>row.name)));
 });
 feasibilityLibrary.post('/',async c=>{
  const parsed=completedFeasibilityInput.safeParse(await c.req.json());
