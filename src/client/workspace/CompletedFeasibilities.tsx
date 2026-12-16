@@ -61,7 +61,7 @@ function StudyComments({id}:{id:string}){
 export function CompletedFeasibilities(){
  const [nativeReports,setNativeReports]=useState<{code:string;name:string;id:string;can_link:number}[]>([]),[nativeNext,setNativeNext]=useState(false),[nativeError,setNativeError]=useState('');
  const [items,setItems]=useState<CompletedFeasibility[]>([]),[notices,setNotices]=useState<FeasibilityNotice[]>([]);
- const [q,setQ]=useState(''),[domain,setDomain]=useState(''),[modality,setModality]=useState(''),[complexity,setComplexity]=useState(''),[status,setStatus]=useState(''),[outcomeFilter,setOutcomeFilter]=useState(''),[page,setPage]=useState(1),[hasNext,setHasNext]=useState(false);
+ const [q,setQ]=useState(()=>new URLSearchParams(location.hash.split('?')[1]).get('study')??''),[domain,setDomain]=useState(''),[modality,setModality]=useState(''),[complexity,setComplexity]=useState(''),[status,setStatus]=useState(''),[outcomeFilter,setOutcomeFilter]=useState(''),[page,setPage]=useState(1),[hasNext,setHasNext]=useState(false);
  const [totals,setTotals]=useState<OutcomeTotals|null>(null);
  const [revision,setRevision]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState(''),[inboxError,setInboxError]=useState(''),[feedback,setFeedback]=useState('');
  const [manual,setManual]=useState(false),[intake,setIntake]=useState<{title:string;domain:string;domains:string[];modalities:string[];summary:string;performedBy:string;review:string[];reportUrl:string;datasetUrl:string}|null>(null),[paste,setPaste]=useState(false);

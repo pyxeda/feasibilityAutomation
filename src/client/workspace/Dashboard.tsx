@@ -30,10 +30,11 @@ function DatasetList({selection,onClose,onChanged}:{selection:Selection;onClose:
 export function DashboardDatasetTable({datasets,state,onClose,onSaved}:{datasets:any[];state?:DashboardState;onClose:()=>void;onSaved:()=>void}){
  const [recovering,setRecovering]=useState<any>(null);
  const failed=state==='failed',running=state==='in_progress';
+ const studyLink=(dataset:any)=>'#completed?study='+encodeURIComponent(dataset.project_code);
  const columns=failed?['Dataset','Type','Stored sample','Category','Primary metric','Failure reason','Recovery']:running?['Dataset','Type','Stored sample','Category','Primary metric','Status','ETA remaining','Last step completed']:['Dataset','Type','Stored sample','Category','Primary metric','Status','Student',''];
- return <>{recovering&&<FailureRecoveryEditor key={recovering.current_run_id} dataset={recovering} onCancel={()=>setRecovering(null)} onSaved={()=>{setRecovering(null);onSaved();}}/>}<div className="table-wrap"><table><thead><tr>{columns.map((label,i)=><th key={i}>{label}</th>)}</tr></thead><tbody>{datasets.map(p=><tr key={p.id}>
- <td><a onClick={onClose} href={'#datasets/'+encodeURIComponent(p.id)}>{p.name}</a></td><td>{datasetType(p)}</td><td><DatasetSize dataset={p}/></td><td>{p.subject_area}</td><td><PrimaryMetric dataset={p} onClick={onClose}/></td>
- {failed?<><td className="failure-reason">{p.error||'Failure details unavailable'}</td><td>{recoveryAction(p)?<button className="secondary" onClick={()=>setRecovering(p)}>{recoveryAction(p)}</button>:<a onClick={onClose} href={'#datasets/'+encodeURIComponent(p.id)+'?tab=settings'}>Inspect dataset</a>}</td></>:<><td>{title(p.stage)}{p.quality_override&&<small>Manual override</small>}</td>{running?<><td title={p.progress?.eta?.basis}>{etaLabel(p.progress?.eta)}</td><td>{lastCompletedStep(p.progress?.lastCompletedEvent)}</td></>:<><td>{p.assigned_to??'—'}</td><td><QualityOverride dataset={p} onSaved={onSaved}/></td></>}</>}
+ return <>{recovering&&<FailureRecoveryEditor key={recovering.current_run_id} dataset={recovering} onCancel={()=>setRecovering(null)} onSaved={()=>{setRecovering(null);onSaved();}}/>}<div className="table-wrap"><table><thead><tr>{columns.map((label,i)=><th key={i}>{label}</th>)}</tr></thead><tbody>{datasets.map(p=><tr key={(p.source??'automator')+':'+p.id}>
+ <td><a onClick={onClose} href={p.source==='staff'?studyLink(p):'#datasets/'+encodeURIComponent(p.id)}>{p.name}</a>{p.source==='staff'?<small>Staff study · {p.project_code}</small>:p.library_study_id&&<small><a onClick={onClose} href={studyLink(p)}>Open linked study</a></small>}</td><td>{p.source==='staff'?'—':datasetType(p)}</td><td>{p.source==='staff'?'—':<DatasetSize dataset={p}/>}</td><td>{p.subject_area}</td><td>{p.source==='staff'?'—':<PrimaryMetric dataset={p} onClick={onClose}/>}</td>
+ {failed?<><td className="failure-reason">{p.error||'Failure details unavailable'}</td><td>{recoveryAction(p)?<button className="secondary" onClick={()=>setRecovering(p)}>{recoveryAction(p)}</button>:<a onClick={onClose} href={'#datasets/'+encodeURIComponent(p.id)+'?tab=settings'}>Inspect dataset</a>}</td></>:<><td>{p.source==='staff'?title(p.feasibility):title(p.stage)}{p.quality_override&&<small>Manual override</small>}</td>{running?<><td title={p.progress?.eta?.basis}>{etaLabel(p.progress?.eta)}</td><td>{lastCompletedStep(p.progress?.lastCompletedEvent)}</td></>:<><td>{p.assigned_to??'—'}</td><td>{p.source==='staff'?<a onClick={onClose} href={studyLink(p)}>{p.assigned_to?'Manage assignment':'Review study'}</a>:<QualityOverride dataset={p} onSaved={onSaved}/>}</td></>}</>}
  </tr>)}{!datasets.length&&<tr><td colSpan={columns.length}>No datasets</td></tr>}</tbody></table></div></>;
 }
 
@@ -51,7 +52,7 @@ export function DashboardMatrix({dashboard,onSelect}:{dashboard:DashboardData;on
 export function Dashboard(){
  const [revision,setRevision]=useState(0);
  const {data,error}=useData('/dashboard',revision),[selection,setSelection]=useState<Selection|null>(null);
- return <><Header title="Dashboard"/><Notice error={error}/>
+ return <><Header title="Dashboard"/><p className="muted">Browse Automator datasets and staff studies together. Poor is a completed negative assessment; Failed is an execution problem. Assignment stays with the original record.</p><Notice error={error}/>
   {!data&&!error?<p role="status">Loading…</p>:data&&<DashboardMatrix dashboard={data} onSelect={setSelection}/>}
   {selection&&<DatasetList selection={selection} onClose={()=>setSelection(null)} onChanged={()=>setRevision(n=>n+1)}/>}
  </>;

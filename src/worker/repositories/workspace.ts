@@ -21,7 +21,6 @@ const datasetSizeFields=`(SELECT s.bytes FROM dataset_snapshots s WHERE s.projec
 const dashboardExcludedSubjects="'release verification','agriculture','animals'";
 const dashboardVisible=`LOWER(COALESCE(p.name,'')) NOT LIKE '%release smoke%' AND LOWER(TRIM(COALESCE(p.subject_area,''))) NOT IN (${dashboardExcludedSubjects})`;
 // Used by both matrix and drill-downs: every visible record belongs to exactly one state.
-const dashboardSubject="COALESCE(NULLIF(TRIM(p.subject_area),''),'Uncategorized')";
 const dashboardState=`CASE
  WHEN p.archived_at IS NOT NULL THEN 'archived'
  WHEN p.stage IN ('fetch_queued','fetching','analysis_queued','analyzing') THEN 'in_progress'
@@ -30,6 +29,29 @@ const dashboardState=`CASE
   CASE WHEN NULLIF(TRIM(p.assigned_to),'') IS NULL THEN 'unassigned_good' ELSE 'assigned_good' END
  WHEN p.stage='completed' AND p.feasibility='poor' THEN 'poor'
  ELSE 'unprocessed' END`;
+// Use configured interest spelling as the canonical label. Do not infer a category from a title.
+const category=(expr:string)=>`COALESCE(
+ (SELECT TRIM(w.name) FROM workspace_settings w WHERE w.kind='interest'
+  AND LOWER(TRIM(w.name))=LOWER(TRIM(${expr})) ORDER BY w.id LIMIT 1),
+ NULLIF(TRIM(${expr}),''),'Uncategorized')`;
+const dashboardInventory=`WITH inventory AS (
+ SELECT ${datasetSizeFields},p.id,p.name,${category('p.subject_area')} subject_area,p.stage,p.feasibility,p.assigned_to,
+ COALESCE(p.error,r.error) AS error,p.archived_at,p.current_run_id,p.dataset_key,p.quality_override,
+ r.job_kind AS current_run_kind,r.status AS current_run_status,r.input_spec,r.config,${measuredAccuracy} AS accuracy,
+ ${dashboardState} dashboard_state,'automator' AS source,reg.code AS project_code,reg.study_id AS library_study_id
+ FROM dataset_projects p LEFT JOIN feasibility_runs r ON r.id=p.current_run_id
+ LEFT JOIN feasibility_project_ids reg ON reg.run_id=r.id WHERE ${dashboardVisible}
+ UNION ALL
+ SELECT NULL,NULL,c.id,c.title,${category('c.domain')},'completed',c.outcome,c.student_name,
+ NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
+ CASE c.outcome WHEN 'successful' THEN CASE WHEN c.student_name IS NOT NULL THEN 'assigned_good' ELSE 'unassigned_good' END
+ WHEN 'unsuccessful' THEN 'poor' ELSE 'unprocessed' END,
+ 'staff',c.project_code,c.id
+ FROM completed_feasibilities c
+ WHERE LOWER(c.title) NOT LIKE '%release smoke%' AND LOWER(TRIM(c.domain)) NOT IN (${dashboardExcludedSubjects})
+ AND NOT EXISTS (SELECT 1 FROM feasibility_project_ids linked JOIN dataset_projects p ON p.current_run_id=linked.run_id
+ WHERE linked.study_id=c.id AND ${dashboardVisible})
+)`;
 const emptyCounts=():DashboardCounts=>({unassigned_good:0,in_progress:0,unprocessed:0,failed:0,poor:0,assigned_good:0,archived:0,total:0});
 export class WorkspaceRepository {
  constructor(readonly env:Env){}
@@ -46,20 +68,20 @@ export class WorkspaceRepository {
  async saveSetting(id:string,kind:string,config:Row,actor:string){const existing=await this.first('SELECT kind FROM workspace_settings WHERE id=?',id);if(existing&&existing.kind!==kind)throw new AppError(409,'conflict','This identifier is already used by another setting');const now=timestamp();await this.env.DB.batch([this.statement('INSERT INTO workspace_settings(id,kind,name,config,created_at,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,config=excluded.config,updated_at=excluded.updated_at WHERE kind=excluded.kind',id,kind,config.name,JSON.stringify(config),now,now),this.statement('INSERT INTO workspace_activity(entity_id,actor,action,status,details,created_at) VALUES(?,?,?,\'completed\',?,?)',id,actor,kind+'_saved',JSON.stringify(config),now)]);return {id,...config};}
  dataset(id:string){return this.first(`SELECT p.*,${datasetSizeFields},${measuredAccuracy} AS accuracy,r.status AS current_run_status,r.job_kind AS current_run_kind,COALESCE(json_extract(r.input_spec,'$.qualityThreshold'),p.quality_threshold) AS measured_threshold FROM dataset_projects p LEFT JOIN feasibility_runs r ON r.id=p.current_run_id WHERE p.id=?`,id);}
  async dashboard():Promise<DashboardData>{
-  const groups=await this.all(`SELECT ${dashboardSubject} subject,${dashboardState} state,COUNT(*) count FROM dataset_projects p WHERE ${dashboardVisible} GROUP BY subject,state`);
-  const interests=await this.all(`SELECT DISTINCT name FROM workspace_settings WHERE kind='interest' AND LOWER(TRIM(name)) NOT IN (${dashboardExcludedSubjects})`);
+  const groups=await this.all(` ${dashboardInventory} SELECT subject_area subject,dashboard_state state,COUNT(*) count FROM inventory GROUP BY subject,state`);
+  const interests=await this.all(`SELECT DISTINCT ${category('outer_interest.name')} name FROM workspace_settings outer_interest WHERE kind='interest' AND LOWER(TRIM(outer_interest.name)) NOT IN (${dashboardExcludedSubjects})`);
   const rows=new Map<string,DashboardCounts>();for(const interest of interests)rows.set(interest.name,emptyCounts());
   const totals=emptyCounts();
   for(const group of groups){const state=dashboardStates.find(s=>s===group.state)!;const row=rows.get(group.subject)??emptyCounts();row[state]+=group.count;row.total+=group.count;rows.set(group.subject,row);totals[state]+=group.count;totals.total+=group.count;}
   return {rows:Array.from(rows,([subject,counts])=>({subject,...counts})).sort((a,b)=>a.subject.localeCompare(b.subject)),totals};
  }
  async dashboardDatasets(q:z.infer<typeof dashboardQuery>){
-  const conditions:string[]=[dashboardVisible],args:unknown[]=[];
-  if(q.subject){conditions.push(`${dashboardSubject}=?`);args.push(q.subject);}
-  if(q.state){conditions.push(`(${dashboardState})=?`);args.push(q.state);}
+  const conditions:string[]=[],args:unknown[]=[];
+  if(q.subject){conditions.push('subject_area=?');args.push(q.subject);}
+  if(q.state){conditions.push('dashboard_state=?');args.push(q.state);}
   const where=conditions.length?' WHERE '+conditions.join(' AND '):'';
-  const count=await this.first('SELECT COUNT(*) total FROM dataset_projects p'+where,...args);
-  const datasets=await this.all(`SELECT ${datasetSizeFields},p.id,p.name,${dashboardSubject} subject_area,p.stage,p.feasibility,p.assigned_to,COALESCE(p.error,r.error) AS error,p.archived_at,p.current_run_id,p.dataset_key,p.quality_override,r.job_kind AS current_run_kind,r.status AS current_run_status,r.input_spec,r.config,${measuredAccuracy} AS accuracy,${dashboardState} dashboard_state FROM dataset_projects p LEFT JOIN feasibility_runs r ON r.id=p.current_run_id${where} ORDER BY p.name COLLATE NOCASE,p.id LIMIT ? OFFSET ?`,...args,q.pageSize,(q.page-1)*q.pageSize);
+  const count=await this.first(dashboardInventory+' SELECT COUNT(*) total FROM inventory'+where,...args);
+  const datasets=await this.all(dashboardInventory+' SELECT * FROM inventory'+where+' ORDER BY name COLLATE NOCASE,source,id LIMIT ? OFFSET ?',...args,q.pageSize,(q.page-1)*q.pageSize);
   const progress=await this.progressForRuns(datasets.filter(p=>p.dashboard_state==='in_progress'&&p.current_run_id).map(p=>p.current_run_id));
   return {datasets:datasets.map(p=>({...p,progress:progress.jobs.find((r:Row)=>r.id===p.current_run_id)??null})),total:count?.total??0,page:q.page,pageSize:q.pageSize};
  }

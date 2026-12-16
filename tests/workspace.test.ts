@@ -42,6 +42,25 @@ describe('shared dataset workflow',()=>{
    }
   }
  });
+ it('unifies staff and automatic inventory, preserving source and deduplicating linked native studies',async()=>{
+  const f=fixture();await f.interest();const p=await f.project('native');await f.service.queue(p.id,'analysis','alice@example.com','linked-run');
+  const add=(id:string,code:string,domain:string,outcome:string,student:string|null)=>f.service.repo.run(
+   'INSERT INTO completed_feasibilities(id,project_code,title,modality,domain,report_url,dataset_url,summary,owner,created_at,updated_at,outcome,student_name,assigned_by,assigned_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+   id,code,id,'Image',domain,'https://example.com/r','https://example.com/d','Summary','alice@example.com','2026-12-15','2026-12-15',outcome,student,student?'alice@example.com':null,student?'2026-12-15':null);
+  await add('staff-ready','WORKSHOP-1','  plants  ','successful',null);
+  await add('staff-assigned','WORKSHOP-2','Plants','successful','Jane');
+  await add('staff-poor','WORKSHOP-3','PLANTS','unsuccessful',null);
+  await add('staff-unknown','WORKSHOP-4','Plants','not_assessed',null);
+  await add('staff-linked','WORKSHOP-5','Plants','successful',null);
+  f.sqlite.exec("UPDATE feasibility_project_ids SET run_id='linked-run' WHERE code='WORKSHOP-5'");
+  const matrix=await (await f.request('/dashboard')).json() as any;
+  expect(matrix.rows.find((row:any)=>row.subject==='Plants')).toMatchObject({total:5,unassigned_good:1,assigned_good:1,poor:1,unprocessed:1,in_progress:1});
+  const ready=await (await f.request('/dashboard/datasets?subject=Plants&state=unassigned_good')).json() as any;
+  expect(ready.datasets).toEqual([expect.objectContaining({id:'staff-ready',project_code:'WORKSHOP-1',subject_area:'Plants',source:'staff',accuracy:null})]);
+  const all=await (await f.request('/dashboard/datasets?subject=Plants')).json() as any;
+  expect(all.total).toBe(5);
+  expect(all.datasets).toContainEqual(expect.objectContaining({id:p.id,project_code:'WORKSHOP-5',library_study_id:'staff-linked',source:'automator'}));
+ });
  it('excludes smoke projects and retired categories consistently from dashboard counts and pages only',async()=>{
   const f=fixture();
   for(const [id,name] of [['legacy-agriculture','Agriculture'],['legacy-animals',' Animals '],['release','RELEASE VERIFICATION']])await f.service.save('interest',id,{name,terms:['images'],sourceIds:['huggingface']},'alice');
