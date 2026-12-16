@@ -1,3 +1,5 @@
+import {workshopPublication} from './routes/workshop-publication';
+import {WorkshopPublicationService} from './services/workshop-publication';
 import {sendPendingStudyEmails} from './services/study-email';
 import {Hono} from 'hono';
 import {ZodError} from 'zod';
@@ -36,6 +38,7 @@ app.route('/api/detection',detection);
 app.route('/api/tabular',tabularRoutes);
 app.route('/api/completed-feasibilities',feasibilityLibrary);
 app.route('/api/projects',projects);
+app.route('/api/workshop-publication',workshopPublication);
 app.route('/api',workspace);
 app.route('/api',createCatalogRoutes());
 // API misses must never be answered by the SPA HTML fallback.
@@ -50,7 +53,7 @@ export default {
   catch(error){console.error(JSON.stringify({event:'dispatch_reconcile_failed',message:error instanceof Error?error.message:'Unknown'}));for(const message of batch.messages)message.ack();}
  },
  async scheduled(event:ScheduledController,env:Env){
-  const results=await Promise.allSettled([new WorkspaceService(env).scheduled(new Date(event.scheduledTime)),new ResearchService(env).process(),sendPendingStudyEmails(env)]);
+  const results=await Promise.allSettled([new WorkspaceService(env).scheduled(new Date(event.scheduledTime)),new ResearchService(env).process(),sendPendingStudyEmails(env),new WorkshopPublicationService(env).process()]);
   for(const result of results)if(result.status==='rejected')console.error(JSON.stringify({event:'scheduled_task_failed',type:result.reason?.name??'unknown'}));
  }
 };

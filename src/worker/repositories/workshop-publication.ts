@@ -1,0 +1,42 @@
+import type {Env} from '../types';
+import {parseJSON} from '../../shared/workspace';
+export type ReviewJob={project_id:string;run_id:string;attempts:number;lease_token:string};
+const eligible=`p.current_run_id=r.id AND p.stage='completed' AND p.feasibility='good' AND r.job_kind='analysis' AND r.status='completed'
+ AND p.archived_at IS NULL AND NULLIF(TRIM(p.assigned_to),'') IS NULL AND LOWER(COALESCE(p.name,'')) NOT LIKE '%release smoke%' AND LOWER(TRIM(COALESCE(p.subject_area,''))) NOT IN ('release verification','agriculture','animals')`;
+export class WorkshopPublicationRepository {
+ constructor(readonly env:Env){}
+ async enqueue(actor:string,limit=12){
+  const result=await this.env.DB.prepare(`INSERT OR IGNORE INTO workshop_publication_reviews(project_id,run_id,status,requested_by,updated_at)
+   SELECT p.id,r.id,'queued',?,? FROM dataset_projects p JOIN feasibility_runs r ON r.id=p.current_run_id
+   WHERE ${eligible} AND NOT EXISTS(SELECT 1 FROM workshop_publication_reviews w WHERE w.project_id=p.id AND w.run_id=r.id)
+   ORDER BY r.created_at,p.id LIMIT ?`).bind(actor,new Date().toISOString(),limit).run();
+  return result.meta.changes;
+ }
+ async claim():Promise<ReviewJob|null>{
+  const now=new Date().toISOString(),token=crypto.randomUUID(),until=new Date(Date.now()+4*60000).toISOString();
+  await this.env.DB.prepare(`UPDATE workshop_publication_reviews SET status='needs_review',lease_token=NULL,lease_until=NULL,
+   updated_at=?,result_json=json_object('rationale','Research service timed out repeatedly. No conclusion was drawn.') WHERE status='running' AND lease_until<? AND attempts>=3`).bind(now,now).run();
+  return this.env.DB.prepare(`UPDATE workshop_publication_reviews SET status='running',attempts=attempts+1,lease_token=?,lease_until=?,updated_at=? WHERE (project_id,run_id)=(
+    SELECT w.project_id,w.run_id FROM workshop_publication_reviews w JOIN dataset_projects p ON p.id=w.project_id JOIN feasibility_runs r ON r.id=w.run_id WHERE ${eligible}
+    AND ((w.status='queued' AND (w.next_attempt IS NULL OR w.next_attempt<=?)) OR (w.status='running' AND w.lease_until<?)) AND w.attempts<3
+    AND NOT EXISTS(SELECT 1 FROM workshop_publication_reviews active WHERE active.status='running' AND active.lease_until>=?)
+    ORDER BY w.updated_at,w.project_id LIMIT 1) RETURNING project_id,run_id,attempts,lease_token`).bind(token,until,now,now,now,now).first<ReviewJob>();
+ }
+ async finish(job:ReviewJob,status:'promising'|'poor'|'needs_review'|'queued',result:unknown){
+  const at=new Date().toISOString();
+  await this.env.DB.prepare(`UPDATE workshop_publication_reviews SET status=?,result_json=?,updated_at=?,lease_token=NULL,lease_until=NULL,next_attempt=?
+   WHERE project_id=? AND run_id=? AND lease_token=? AND status='running'
+   AND EXISTS(SELECT 1 FROM dataset_projects p WHERE p.id=project_id AND p.current_run_id=run_id)`)
+   .bind(status,JSON.stringify(result),at,status==='queued'?new Date(Date.now()+job.attempts*60000).toISOString():null,job.project_id,job.run_id,job.lease_token).run();
+ }
+ async get(projectId:string){
+  const row=await this.env.DB.prepare(`SELECT p.id,w.status,w.result_json,w.updated_at FROM dataset_projects p
+   LEFT JOIN workshop_publication_reviews w ON w.project_id=p.id AND w.run_id=p.current_run_id WHERE p.id=?`).bind(projectId).first<{id:string;status:string|null;result_json:string|null;updated_at:string|null}>();
+  return row?{status:row.status,result:parseJSON(row.result_json,null),updatedAt:row.updated_at}:null;
+ }
+ async counts(){
+  const r=await this.env.DB.prepare(`SELECT coalesce(w.status,'not_reviewed') status,count(*) count FROM dataset_projects p JOIN feasibility_runs r ON r.id=p.current_run_id
+   LEFT JOIN workshop_publication_reviews w ON w.project_id=p.id AND w.run_id=r.id WHERE ${eligible} GROUP BY 1`).all<{status:string;count:number}>();
+  return r.results;
+ }
+}
