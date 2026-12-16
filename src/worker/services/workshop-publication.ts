@@ -34,8 +34,8 @@ export class WorkshopPublicationService {
  readonly repo:WorkshopPublicationRepository;
  constructor(readonly env:Env){this.repo=new WorkshopPublicationRepository(env);}
  async process(){
-  if(this.env.ENVIRONMENT!=='production')return;
-  await this.repo.enqueue('scheduled');
+  if(this.env.ENVIRONMENT!=='production'||this.env.WORKSHOP_REVIEW_ENABLED!=='true')return;
+  if(this.env.WORKSHOP_AUTO_ENQUEUE==='true')await this.repo.enqueue('scheduled');
   const job=await this.repo.claim();if(!job)return;
   try{await this.evaluate(job);}
   catch{

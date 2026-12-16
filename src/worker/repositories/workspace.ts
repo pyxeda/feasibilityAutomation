@@ -58,6 +58,8 @@ const dashboardInventory=`WITH inventory AS (
 const emptyCounts=():DashboardCounts=>({unassigned_good:0,needs_publication_review:0,in_progress:0,unprocessed:0,failed:0,poor:0,assigned_good:0,archived:0,total:0});
 export class WorkspaceRepository {
  constructor(readonly env:Env){}
+ get workshopReviewEnabled(){return this.env.ENVIRONMENT!=='production'||this.env.WORKSHOP_REVIEW_ENABLED==='true';}
+ get dashboardInventory(){return this.workshopReviewEnabled?dashboardInventory:dashboardInventory.replace("ELSE 'needs_publication_review' END","ELSE 'unassigned_good' END");}
  statement(sql:string,...args:unknown[]){return this.env.DB.prepare(sql).bind(...args);}
  async all(sql:string,...args:unknown[]):Promise<Row[]>{return (await this.statement(sql,...args).all<Row>()).results;}
  first(sql:string,...args:unknown[]){return this.statement(sql,...args).first<Row>();}
@@ -71,7 +73,7 @@ export class WorkspaceRepository {
  async saveSetting(id:string,kind:string,config:Row,actor:string){const existing=await this.first('SELECT kind FROM workspace_settings WHERE id=?',id);if(existing&&existing.kind!==kind)throw new AppError(409,'conflict','This identifier is already used by another setting');const now=timestamp();await this.env.DB.batch([this.statement('INSERT INTO workspace_settings(id,kind,name,config,created_at,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,config=excluded.config,updated_at=excluded.updated_at WHERE kind=excluded.kind',id,kind,config.name,JSON.stringify(config),now,now),this.statement('INSERT INTO workspace_activity(entity_id,actor,action,status,details,created_at) VALUES(?,?,?,\'completed\',?,?)',id,actor,kind+'_saved',JSON.stringify(config),now)]);return {id,...config};}
  dataset(id:string){return this.first(`SELECT p.*,${datasetSizeFields},${measuredAccuracy} AS accuracy,r.status AS current_run_status,r.job_kind AS current_run_kind,COALESCE(json_extract(r.input_spec,'$.qualityThreshold'),p.quality_threshold) AS measured_threshold FROM dataset_projects p LEFT JOIN feasibility_runs r ON r.id=p.current_run_id WHERE p.id=?`,id);}
  async dashboard():Promise<DashboardData>{
-  const groups=await this.all(` ${dashboardInventory} SELECT subject_area subject,dashboard_state state,COUNT(*) count FROM inventory GROUP BY subject,state`);
+  const groups=await this.all(` ${this.dashboardInventory} SELECT subject_area subject,dashboard_state state,COUNT(*) count FROM inventory GROUP BY subject,state`);
   const interests=await this.all(`SELECT DISTINCT ${category('outer_interest.name')} name FROM workspace_settings outer_interest WHERE kind='interest' AND LOWER(TRIM(outer_interest.name)) NOT IN (${dashboardExcludedSubjects})`);
   const rows=new Map<string,DashboardCounts>();for(const interest of interests)rows.set(interest.name,emptyCounts());
   const totals=emptyCounts();
@@ -83,8 +85,8 @@ export class WorkspaceRepository {
   if(q.subject){conditions.push('subject_area=?');args.push(q.subject);}
   if(q.state){conditions.push('dashboard_state=?');args.push(q.state);}
   const where=conditions.length?' WHERE '+conditions.join(' AND '):'';
-  const count=await this.first(dashboardInventory+' SELECT COUNT(*) total FROM inventory'+where,...args);
-  const datasets=await this.all(dashboardInventory+' SELECT * FROM inventory'+where+' ORDER BY name COLLATE NOCASE,source,id LIMIT ? OFFSET ?',...args,q.pageSize,(q.page-1)*q.pageSize);
+  const count=await this.first(this.dashboardInventory+' SELECT COUNT(*) total FROM inventory'+where,...args);
+  const datasets=await this.all(this.dashboardInventory+' SELECT * FROM inventory'+where+' ORDER BY name COLLATE NOCASE,source,id LIMIT ? OFFSET ?',...args,q.pageSize,(q.page-1)*q.pageSize);
   const progress=await this.progressForRuns(datasets.filter(p=>p.dashboard_state==='in_progress'&&p.current_run_id).map(p=>p.current_run_id));
   return {datasets:datasets.map(p=>({...p,progress:progress.jobs.find((r:Row)=>r.id===p.current_run_id)??null})),total:count?.total??0,page:q.page,pageSize:q.pageSize};
  }
@@ -242,11 +244,12 @@ export class WorkspaceRepository {
  pendingExecutions(){return this.all("SELECT * FROM automation_executions WHERE status='pending' ORDER BY created_at LIMIT 10");}
  completeExecution(id:string){return this.run("UPDATE automation_executions SET status='dispatched' WHERE id=?",id);}
  async usable(interestId:string,subject:string){
- const r=await this.first(dashboardInventory+` SELECT COUNT(*) AS n FROM inventory WHERE dashboard_state='unassigned_good' AND (LOWER(TRIM(subject_area))=LOWER(TRIM(?)) OR (source='automator' AND EXISTS (SELECT 1 FROM dataset_projects p WHERE p.id=inventory.id AND p.interest_id=?)))`,subject,interestId);
+ const r=await this.first(this.dashboardInventory+` SELECT COUNT(*) AS n FROM inventory WHERE dashboard_state='unassigned_good' AND (LOWER(TRIM(subject_area))=LOWER(TRIM(?)) OR (source='automator' AND EXISTS (SELECT 1 FROM dataset_projects p WHERE p.id=inventory.id AND p.interest_id=?)))`,subject,interestId);
  return r?.n??0;
  }
  async pendingPublicationCount(subject:string){
- const r=await this.first(dashboardInventory+` SELECT COUNT(*) AS n FROM inventory WHERE LOWER(TRIM(subject_area))=LOWER(TRIM(?)) AND dashboard_state='needs_publication_review' AND (publication_review_status IS NULL OR publication_review_status IN ('queued','running'))`,subject);
+ if(!this.workshopReviewEnabled)return 0;
+ const r=await this.first(this.dashboardInventory+` SELECT COUNT(*) AS n FROM inventory WHERE LOWER(TRIM(subject_area))=LOWER(TRIM(?)) AND dashboard_state='needs_publication_review' AND (publication_review_status IS NULL OR publication_review_status IN ('queued','running'))`,subject);
  return r?.n??0;
  }
  async backlog(subject:string){const datasets=await this.all("SELECT p.* FROM dataset_projects p WHERE subject_area=? AND archived_at IS NULL AND (stage IN ('fetch_queued','fetching') OR (dataset_key IS NOT NULL AND stage IN ('fetched','analysis_queued','analyzing') AND NOT EXISTS(SELECT 1 FROM feasibility_runs r WHERE r.project_id=p.id AND r.job_kind='analysis' AND r.status IN ('completed','failed')))) ORDER BY fetched_at,created_at,id",subject);

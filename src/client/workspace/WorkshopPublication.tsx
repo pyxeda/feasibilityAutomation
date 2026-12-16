@@ -4,7 +4,7 @@ export function WorkshopPublication({id}:{id:string}){
  const {data,error}=useData('/workshop-publication/'+encodeURIComponent(id));
  const r=data?.result,label=data?.status&&workshopStatusLabels[data.status as keyof typeof workshopStatusLabels];
  return <section className="panel" aria-label="Publication case"><h2>Publication case</h2>
- <p><strong>{label??(error?'Review unavailable':'Not reviewed yet')}</strong> · {publicationStandard}</p>
+ <p><strong>{label??(error?'Review unavailable':data?.enabled===false?'Automated review paused':'Not reviewed yet')}</strong> · {publicationStandard}</p>
  {r?.rationale&&<p>{r.rationale}</p>}
  {r?.pitch&&<p><strong>{data.status==='promising'?'Student pitch':'Candidate pitch · not validated'}</strong><br/>{r.pitch}</p>}
  {r?.experiment&&<p><strong>{r.validation==='tested'?'Experiment evidence':'Next experiment'}</strong><br/>{r.experiment}</p>}

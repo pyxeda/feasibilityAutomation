@@ -203,7 +203,7 @@ export function CompletedFeasibilities(){
    <div className="toolbar">
     <label>Project ID<input name="code" value={code} onChange={e=>setCode(e.target.value)} placeholder="Assigned on save (or enter a reserved or existing ID)" maxLength={64}/></label>
     <label>Project title<input name="title" defaultValue={intake?.title??''} required maxLength={160}/></label>
-    <label>Domain{intake?<select name="domain" required defaultValue={intake.domain}><option value="">Choose a catalog domain</option>{intake.domains.map(d=><option key={d}>{d}</option>)}</select>:<input name="domain" required maxLength={80} placeholder="e.g., Edge AI"/>}</label>
+    <label>Domain{intake?<select name="domain" aria-label="Domain" required defaultValue={intake.domain}><option value="">Choose a catalog domain</option>{intake.domains.map(d=><option key={d}>{d}</option>)}</select>:<input name="domain" required maxLength={80} placeholder="e.g., Edge AI"/>}</label>
    </div>
    <ClassificationFields suggested={intake?.modalities}/>
    <label>Outcome<select name="outcome" aria-label="Outcome" defaultValue="not_assessed">{outcomeOptions}</select></label>
