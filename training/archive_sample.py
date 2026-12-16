@@ -116,7 +116,7 @@ def sample_zip(source, target, limits, provenance, emit):
                 path=target/f'{len(rows):08d}.image';path.write_bytes(data);written+=len(data);kept+=1
                 rows.append({'path':str(path),'category':label})
             if kept<10:raise ValueError(f'Each category needs ten unique decodable images; {label} has {kept}')
-        splits=sorted({p for n in images for p in PurePosixPath(n).parts[:-1] if SPLIT.fullmatch(p)})
+        splits=[] if provenance.get("sourcePartition") else sorted({p for n in images for p in PurePosixPath(n).parts[:-1] if SPLIT.fullmatch(p)})
         provenance['archiveSampling']={'method':'seeded per-class sampling before extraction','seed':42,'sourceImageCount':len(images),'sourceCategoryCounts':{c:len(v) for c,v in groups.items()},'selectedImages':len(rows),'decodedCandidates':scanned,'extractedBytes':written,'labelManifests':manifests,'unlabeledImagesSkipped':len(images)-len(labels),'rejectedImages':rejected,'duplicatesRemoved':duplicates,'validationScope':'Selected sample; unselected image pixels are not validated'}
         emit('archive_sampled',**provenance['archiveSampling'])
         return rows,splits

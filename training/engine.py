@@ -100,7 +100,7 @@ def inspect_dataset(root: Path, limits=None):
     if source:paths=[p for p in paths if p.relative_to(root).as_posix() in trusted]
     # Remove only a shared wrapper directory, then split/fold directory names.
     relatives = [list(p.relative_to(root).parts) for p in paths]
-    splits = sorted({x for rel in relatives for x in rel[:-1] if SPLIT.fullmatch(x)})
+    splits = [] if source else sorted({x for rel in relatives for x in rel[:-1] if SPLIT.fullmatch(x)})
     while all(len(x) > 2 for x in relatives) and len({x[0] for x in relatives}) == 1:
         for x in relatives: x.pop(0)
     rows, duplicates, rejected, hashes = [], [], [], {}
