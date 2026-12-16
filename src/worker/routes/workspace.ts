@@ -1,3 +1,4 @@
+import {inspectDatasetTask} from '../services/dataset-task';
 import {dashboardQuery} from '../../shared/dashboard';
 import {DiscussionService} from '../services/discussions';
 import {ResearchService} from '../services/research';
@@ -41,6 +42,12 @@ for(const kind of ['source','interest','rule']){
  workspace.post('/'+path,async c=>c.json(await new WorkspaceService(c.env).save(kind,crypto.randomUUID(),await c.req.json(),c.get('identity').email),201));
  workspace.put('/'+path+'/:id',async c=>c.json(await new WorkspaceService(c.env).save(kind,c.req.param('id')!,await c.req.json(),c.get('identity').email)));
 }
+workspace.post('/dataset-task-preview',async c=>{
+ const input=await c.req.json().catch(()=>null);const url=input?.url;
+ if(typeof url!=='string'||url.length>2048)return c.json({error:'Enter a public HTTPS dataset URL.'},400);
+ const preview=await inspectDatasetTask(url);
+ return preview?c.json(preview):c.json({error:'Enter a public HTTPS dataset URL without credentials.'},400);
+});
 workspace.post('/dataset-imports',async c=>{const service=new WorkspaceService(c.env),input=await c.req.json(),actor=c.get('identity').email;return c.json(await service.idempotent(actor,c.req.header('Idempotency-Key'),'dataset-imports',input,id=>service.importURL(input,actor,id)),202);});
 workspace.post('/fetch-batches',async c=>{const service=new WorkspaceService(c.env),input=await c.req.json(),actor=c.get('identity').email;return c.json(await service.idempotent(actor,c.req.header('Idempotency-Key'),'fetch-batches',input,async id=>{const batch=await service.createBatch(input,actor,id);return {id:batch!.id,status:batch!.status,statusUrl:'/api/fetch-batches/'+id};}),202);});
 workspace.get('/fetch-batches',async c=>c.json({items:await new WorkspaceService(c.env).repo.batches()}));

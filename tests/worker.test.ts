@@ -164,3 +164,19 @@ it('uses persisted holdout evidence for oversized results and never substitutes 
  expect(await (await f.request(root)).json()).toMatchObject({report:true,notebook:true,measuredAccuracy:.9,snapshotAvailable:false});
  expect((await f.request(root+'/evaluation-dataset.zip')).status).toBe(404);
 });
+
+describe('Dataset task preview',()=>{
+ it('uses only pinned metadata and does not submit a run',async()=>{
+  const {request,JOBS,ARTIFACTS}=fixture();
+  const fetcher=vi.spyOn(globalThis,'fetch').mockResolvedValue(new Response(JSON.stringify({id:'org/dataset',tags:['task_categories:object-detection']}),{headers:{'content-type':'application/json'}}));
+  try{
+   const post=(url:string)=>request('/api/dataset-task-preview',{method:'POST',body:JSON.stringify({url})});
+   const r=await post('https://huggingface.co/datasets/org/dataset');
+   expect(r.status).toBe(200);expect(await r.json()).toMatchObject({task:'detection'});
+   expect(fetcher).toHaveBeenCalledWith('https://huggingface.co/api/datasets/org/dataset',expect.objectContaining({redirect:'manual'}));
+   expect(await (await post('https://example.com/dataset.zip')).json()).toMatchObject({task:'review'});
+   expect((await post('http://127.0.0.1/private')).status).toBe(400);
+   expect(fetcher).toHaveBeenCalledTimes(1);expect(JOBS.send).not.toHaveBeenCalled();expect(ARTIFACTS.put).not.toHaveBeenCalled();
+  }finally{fetcher.mockRestore();}
+ });
+});
