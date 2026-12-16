@@ -60,41 +60,81 @@ function report(input:FeasibilityDeliverableInput){
  const papers=Array.isArray(caseData.papers)?caseData.papers.slice(0,4).map(object):[];
  const references=papers.flatMap(p=>{
   const caption=plain(p.title,115);if(!caption)return [];
-  let link='';try{const u=new URL(String(p.url));if(u.protocol==='https:'&&!u.username&&!u.password)link=u.origin+u.pathname;}catch{}
+  let link='';try{const u=new URL(String(p.url));if(u.protocol==='https:'&&!u.username&&!u.password){
+   const publicId=u.hostname==='doi.org'&&/^\/10\.\d{4,9}\/[a-z0-9.()_:/-]+$/i.test(u.pathname)
+    ||u.hostname==='arxiv.org'&&/^\/abs\/[a-z0-9./-]+$/i.test(u.pathname);
+   link=u.origin+(publicId?u.pathname:'');
+  }}catch{}
   return ['- '+caption+(link?' | '+plain(link,160):'')];
  });
+ const runPath=/^[a-zA-Z0-9_-]{1,100}$/.test(input.runId)?'https://feasibility.schovia.work/api/feasibility/runs/'+input.runId:'';
+ const digest=typeof input.datasetSha256==='string'&&/^[a-f0-9]{64}$/i.test(input.datasetSha256)?input.datasetSha256.toLowerCase():'Not recorded';
+ const assessed=publication.status==='promising'||publication.status==='poor';
  return [
   'IMAGE CLASSIFICATION | EXPERIMENT RECORD',
   'Dataset: '+(plain(input.datasetName)||'Unnamed dataset'),
   'Run: '+(plain(input.runId,100)||'Not recorded'),
   'Run date (UTC): '+dateText(input.createdAt),
-  'Snapshot: '+(plain(input.snapshotId,100)||'Not recorded'),
-  ...(src?['Source site: '+src]:[]),
   '',
   'PUBLICATION CASE',
-  plain(caseData.rationale,1100)||'A workshop publication case has not been verified for this run.',
+  (assessed?'Assessment: ':'Review note: ')+(plain(caseData.rationale,1100)||'A workshop publication case has not been verified for this run.'),
   'Student pitch: '+(pitch||'No validated pitch yet.'),
-  'Target standard: '+publicationStandard+'. Confirm a specific venue and current deadline separately.',
-  ...(references.length?['Supporting literature:',...references]:[]),
+  'Target standard: '+publicationStandard+'.',
+  'Specific venue, submission deadline and TIE: Not recorded in this run. Check the study planning record before pitching.',
+  '',
+  'RESEARCH QUESTION AND METHODOLOGY',
+  'Proposed research angle: '+(plain(caseData.experiment,1000)||'Not recorded. The technical screening question is whether the selected image classifier meets the recorded holdout threshold.'),
+  'Angle evidence: '+(caseData.validation==='tested'?'The assessment cites a completed experiment; compare its scope with the technical results below.':caseData.validation==='proposed'?'Proposed; not demonstrated by the technical run.':'Not established.'),
+  'Technical screening selects parameters on training-side validation data and reports held-out results separately.',
+  '',
+  'INPUTS FOR THE MODEL',
+  'Images and class labels. Exact preprocessing details, class allocation and split membership are in the run artifacts when available.',
+  '',
+  'KNOWLEDGE SHARE',
+  'Cross-validation compares modeling choices on different portions of the training data. The holdout measures the selected setup on data kept outside that comparison. Macro scores give each class equal weight.',
+  '',
+  'DATASET INFORMATION',
+  'Snapshot: '+(plain(input.snapshotId,100)||'Not recorded'),
+  'Snapshot SHA-256: '+digest,
+  ...(src?['Source site: '+src]:['Source site: Not recorded']),
+  'Protocol: '+protocol+' | Training: '+numberText(train)+' | Holdout: '+numberText(holdout)+' images',
+  '',
+  'PROJECT STEPS AND REPRODUCIBILITY',
+  'Processing and splitting: Review training and holdout membership in the manifest; verify deduplication and source-group separation.',
+  'Training: Inspect the saved protocol and parameters. '+(config?'Recorded random seed: '+config.seed+'.':'Reproducible model configuration not recorded.'),
+  'Evaluation: Compare validation and holdout using the same metric and data units. Refer to raw results for per-class details.',
+  ...(runPath?['Sign-in required; download recorded artifacts if available:',runPath+'/artifacts/manifest.json',runPath+'/artifacts/results.json',...(checked!==null&&threshold!==null&&checked>=threshold?[runPath+'/deliverables/feasibility-notebook.ipynb']:[])]:['Run reproducibility links: Not recorded.']),
   '',
   'TECHNICAL DECISION',
   status+'. Notebook eligibility uses the measured holdout and threshold recorded for this run; it is not a scientific approval.',
-  'Holdout accuracy: '+pct(checked)+' | Quality threshold: '+pct(threshold),
   '',
-  'OBSERVED RESULTS',
-  'Protocol: '+protocol+' | Training: '+numberText(train)+' | Holdout: '+numberText(holdout)+' images',
-  'Macro precision: '+pct(macro.precision??m.precisionMacro)+' | Macro recall: '+pct(macro.recall??m.recallMacro)+' | Macro F1: '+pct(macro.f1??m.f1Macro),
+  'VALIDATION RESULTS',
   'Selected mean cross-validation accuracy: '+pct(trial?.meanAccuracy),
+  'Selected hyperparameter: '+(selected===null?'Not recorded':String(selected)),
+  '',
+  'HELD-OUT RESULTS',
+  'Holdout accuracy: '+pct(checked)+' | Quality threshold: '+pct(threshold),
+  'Macro precision: '+pct(macro.precision??m.precisionMacro)+' | Macro recall: '+pct(macro.recall??m.recallMacro)+' | Macro F1: '+pct(macro.f1??m.f1Macro),
   ...(holdout!==null&&holdout<30?['CAUTION: Fewer than 30 held-out images. The score is an unstable estimate; do not treat it as a performance guarantee.']:[]),
   '',
-  'METHOD',
-  'The trainer removes exact image duplicates, balances classes and keeps an untouched holdout. Model selection uses five folds of training/validation. The final model is refit before the holdout is evaluated.',
-  'A downloaded snapshot and run configuration reproduce the protocol, not necessarily the identical numerical result. The deployed trainer is pinned to a container; the bundled local trainer, libraries and hardware can differ. Verify the split against the original manifest.',
+  'STUDY LIMITS AND LEAKAGE AUDIT',
+  'This screening does not establish novelty, causality or external validity. Exact deduplication is intended in the standard trainer; near-duplicate, subject and collection-group separation are not established by this export.',
+  'A run holdout is not necessarily the publisher test set. Confirm exact split provenance in the manifest before claiming a comparable external or publisher result.',
+
+  'A reproducibility bundle can reproduce the protocol, not necessarily the identical numeric result. The production container and local runtime can differ. Review image rights before use.',
   '',
-  'LIMITATIONS AND NEXT CHECKS',
-  'This screening result does not establish novelty, causality, or external validity. Near-duplicate, subject or collection-group leakage can remain. Review image rights before any use.',
-  'Before comparing with a publication or a second pipeline, align the data snapshot, exact holdout and evaluation metrics. Do not tune on the holdout; use a new held-out dataset if this score is used to revise the design.',
-  'Download the run manifest and raw results in the app for split and metric details.'
+  'APPLICATION POSSIBILITY',
+  'Potential use: an exploratory research or classroom comparison. Deployment suitability has not been assessed.',
+  '',
+  'POSSIBLE EXTENSIONS',
+  'Compare against a published baseline on aligned data and metrics; check source-group separation; validate on an independent acquisition or holdout. Do not tune on this holdout.',
+  '',
+  'VENUE OPTIONS',
+  'No specific verified venue is recorded in this run. Check the call, workshop track, deadline and available time before choosing a target.',
+  '',
+  'SOURCES',
+  ...(references.length?references:['No supporting paper source is recorded for this run.']),
+ 
  ];
 }
 function pdfSafe(value:string){
@@ -113,7 +153,7 @@ function wrap(line:string,max=88){
  return lines;
 }
 export function buildFeasibilityPdf(input:FeasibilityDeliverableInput):Uint8Array{
- const lines=report(input).flatMap(l=>wrap(l)).slice(0,92);
+ const lines=report(input).flatMap(l=>wrap(l));
  const pages: string[][]=[];
  for(let i=0;i<lines.length;i+=44)pages.push(lines.slice(i,i+44));
  const escape=(s:string)=>s.replace(/[\\()]/g,'\\$&');

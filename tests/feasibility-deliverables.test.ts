@@ -45,3 +45,12 @@ it('puts the evidence and student pitch ahead of the technical metrics',()=>{
  expect(pdf).toContain('https://doi.org/10.1234/test');
  expect(pdf).not.toContain('key=secret');
 });
+
+it('includes each required template section in the downloadable PDF',()=>{
+ const pdf=decode(buildFeasibilityPdf({...base,sourceUrl:'https://example.com/private-token?key=secret'}));
+ for(const label of ['PUBLICATION CASE','RESEARCH QUESTION AND METHODOLOGY','INPUTS FOR THE MODEL','KNOWLEDGE SHARE',
+  'DATASET INFORMATION','PROJECT STEPS AND REPRODUCIBILITY','VALIDATION RESULTS','HELD-OUT RESULTS','STUDY LIMITS AND LEAKAGE AUDIT',
+  'APPLICATION POSSIBILITY','POSSIBLE EXTENSIONS','VENUE OPTIONS','SOURCES'])expect(pdf).toContain(label);
+ expect(pdf).toContain('Specific venue, submission deadline and TIE: Not recorded');
+ expect(pdf).not.toContain('private-token');
+});

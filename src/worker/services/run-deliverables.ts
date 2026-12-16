@@ -5,6 +5,7 @@ import {WorkshopPublicationRepository} from '../repositories/workshop-publicatio
 import {localKit} from './local-kit';
 
 const version='v1';
+const reportVersion='v2';
 export const deliverableNames=['feasibility-report.pdf','feasibility-notebook.ipynb','training-kit.zip','evaluation-dataset.zip'] as const;
 export type DeliverableName=(typeof deliverableNames)[number];
 export type DeliverableRun={id:string;name:string;status:string;job_kind?:string|null;project_id?:string|null;created_at:string;config?:unknown;input_spec?:unknown;result?:unknown};
@@ -14,7 +15,7 @@ const record=(value:unknown):Dict=>{
  try{if(typeof value==='string')value=JSON.parse(value);return value&&typeof value==='object'&&!Array.isArray(value)?value as Dict:{};}catch{return {};}
 };
 const fraction=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=1;
-const filekey=(id:string,name:DeliverableName)=>'runs/'+id+'/deliverables/'+version+'/'+name;
+const filekey=(id:string,name:DeliverableName)=>'runs/'+id+'/deliverables/'+(name==='feasibility-report.pdf'?reportVersion:version)+'/'+name;
 export function eligibility(run:Pick<DeliverableRun,'status'|'job_kind'|'input_spec'>,results:unknown){
  const input=record(run.input_spec),raw=record(results);
  const threshold=input.qualityThreshold===undefined ? .8 :fraction(input.qualityThreshold)?input.qualityThreshold:null;
