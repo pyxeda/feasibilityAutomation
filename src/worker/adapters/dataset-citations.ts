@@ -20,20 +20,36 @@ async function boundedJson(url:string,fetcher:typeof fetch,max:number){
  try{for(;;){const {done,value}=await reader.read();if(done)break;bytes+=value.length;if(bytes>max){warning('oversized',res.status);throw Error('Source metadata exceeds limit');}out+=decoder.decode(value,{stream:true});}try{return JSON.parse(out+decoder.decode());}catch{warning('invalid_json',res.status);throw Error('Source metadata unavailable');}}
  finally{await reader.cancel().catch(()=>{});}
 }
-export type SourceCitations={status:'matched'|'verified_snapshot'|'no_match'|'unavailable'|'unsupported';sourceUrl:string|null;papers:ResearchPaper[]};
+export type SourceCitations={declaredOrganization?:string; descriptionChecked?:boolean; declarationUnverified?:boolean; status:'matched'|'verified_snapshot'|'no_match'|'unavailable'|'unsupported';sourceUrl:string|null;papers:ResearchPaper[]};
+const organizationHosts=new Set(['data.nasa.gov','science.nasa.gov','data.noaa.gov','www.ncei.noaa.gov','archive.ics.uci.edu','data.gov','catalog.data.gov','data.worldbank.org','www.who.int','www.cdc.gov','data.cdc.gov','data.europa.eu','data.un.org','zenodo.org','registry.opendata.aws']);
+export function organizationalReference(description:string){
+ for(const line of description.split(/\r?\n/)){
+  if(!/\b(?:dataset source|data source|provenance|original data(?:set)?|data availability|provided by|collected by|obtained from|downloaded from|source\s*:)/i.test(line))continue;
+  for(const match of line.matchAll(/https:\/\/[^\s<>"')\]]+/gi)){
+   try{const url=new URL(match[0]);if(organizationHosts.has(url.hostname)&&url.pathname.length>2&&!url.username&&!url.password&&!url.port)return url.origin+url.pathname;}catch{}
+  }
+ }
+}
 async function liveSourceCitations(provider:unknown,repository:unknown,fetcher:typeof fetch):Promise<SourceCitations>{
- if(provider!=='kaggle'||typeof repository!=='string'||! /^[a-z0-9][\w.-]{0,95}\/[a-z0-9][\w.-]{0,95}$/i.test(repository))return {status:'unsupported',sourceUrl:null,papers:[]};
- const sourceUrl='https://www.kaggle.com/datasets/'+repository;
+ if(!['kaggle','huggingface'].includes(String(provider))||typeof repository!=='string'||! /^[a-z0-9][\w.-]{0,95}\/[a-z0-9][\w.-]{0,95}$/i.test(repository))return {status:'unsupported',sourceUrl:null,papers:[]};
+ const sourceUrl=(provider==='kaggle'?'https://www.kaggle.com/datasets/':'https://huggingface.co/datasets/')+repository;
  const base={sourceUrl,papers:[] as ResearchPaper[]};
  try{
-  const source=await boundedJson('https://api.kaggle.com/v1/datasets/view/'+repository,fetcher,550_000)
-   .catch(()=>boundedJson('https://www.kaggle.com/api/v1/datasets/view/'+repository,fetcher,550_000));
+  const source=provider==='kaggle'?await boundedJson('https://api.kaggle.com/v1/datasets/view/'+repository,fetcher,550_000)
+   .catch(()=>boundedJson('https://www.kaggle.com/api/v1/datasets/view/'+repository,fetcher,550_000)):
+   await boundedJson('https://huggingface.co/api/datasets/'+repository,fetcher,550_000);
+  if(provider==='huggingface'&&(source?.private||source?.gated))return {...base,status:'unavailable'};
+  if(provider==='huggingface')source.ref=source.id;
   if(typeof source?.ref!=='string'||source.ref.toLowerCase()!==repository.toLowerCase()||source.isPrivate===true)return {...base,status:'unavailable'};
-  const description:string=typeof source.description==='string'?source.description.slice(0,14000):'';
+  const raw=source.description??source.cardData?.description;
+  const description:string=typeof raw==='string'?raw.slice(0,14000):'';
+  const descriptionChecked=typeof raw==='string'&&raw.length<=14000;
+  const declaredOrganization=organizationalReference(description);
+  const declarationUnverified=description.split(/\r?\n/).some(s=>/^(?:\s|[#>*-])*(?:citation|cite as|provenance|data source|dataset source|original paper|associated publication|source paper|data availability)\b/i.test(s));
   const words=word(clean(description)).split(' ');
   // URL references are evidence, never destinations. Only literal DOI / recognizable publisher identifiers become registry queries.
   const citationLines=description.split(/\r?\n/).filter(s=>/^\s*(?:[#>*-]+\s*)?(?:original paper|associated publication|citation|cite as|source paper|corresponding paper)\b/i.test(s)).slice(0,6);
-  const dois=[...new Set(citationLines.flatMap(s=>[...s.matchAll(/\b10\.\d{4,9}\/[a-z0-9._;()\/-]+/gi)].map(x=>x[0].replace(/[.)]+$/,'').toLowerCase()).filter(x=>doiPattern.test(x))))].slice(0,3);
+  const dois=[...new Set([...citationLines,description].flatMap(s=>[...s.matchAll(/\b10\.\d{4,9}\/[a-z0-9._;()\/-]+/gi)].map(x=>x[0].replace(/[.)]+$/,'').toLowerCase()).filter(x=>doiPattern.test(x))))].slice(0,3);
   const works: {work:any;explicit:boolean}[]=[];
   for(const doi of dois){
    const found=await boundedJson(crossref+'/'+encodeURIComponent(doi),fetcher,300_000).catch(()=>null);
@@ -50,7 +66,7 @@ async function liveSourceCitations(provider:unknown,repository:unknown,fetcher:t
     if(Array.isArray(found?.message?.items))for(const work of found.message.items.slice(0,8))
      if(!candidates.some(old=>String(old?.DOI).toLowerCase()===String(work?.DOI).toLowerCase()))candidates.push(work);
    }
-   if(!checked)return {...base,status:'unavailable'};
+   if(!checked)return {...base,status:'unavailable',declaredOrganization};
    const a=words.slice(0,14).join(' '),b=words.slice(15,29).join(' ');
    const matching=candidates.filter((work:any)=>{const abstract=' '+word(clean(work?.abstract))+' ';const first=abstract.indexOf(' '+a+' '),second=abstract.indexOf(' '+b+' ');return first!==-1&&second>first&&second-first<500;});
    // A unique long verbatim match identifies source-card text, not a verified identical split or benchmark.
@@ -61,7 +77,7 @@ async function liveSourceCitations(provider:unknown,repository:unknown,fetcher:t
    if(typeof doi!=='string'||!doiPattern.test(doi)||!title||!Number.isInteger(year)||year<1900||year>new Date().getUTCFullYear()||['dataset','component','peer-review'].includes(work?.type))continue;
    base.papers.push({id:'P'+(base.papers.length+1),title,url:'https://doi.org/'+doi.split('/').map(encodeURIComponent).join('/'),year,venue:clean(work?.['container-title']?.[0]).slice(0,160),abstract:clean(work?.abstract).slice(0,1200),basis:'source_citation',evidence:explicit?'The exact Kaggle dataset card cites this DOI. Confirm dataset version and experimental split independently.':'The exact Kaggle card reproduces two long passages from this paper’s abstract. Dataset version and comparable experimental split are not verified.',sourceUrl});
   }
-  return {...base,status:base.papers.length?'matched':dois.length?'unavailable':'no_match'};
+  return {...base,status:base.papers.length?'matched':dois.length?'unavailable':'no_match',descriptionChecked,declaredOrganization,declarationUnverified};
  }catch{return {...base,status:'unavailable'};}
 }
 

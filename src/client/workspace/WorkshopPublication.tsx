@@ -6,7 +6,7 @@ export function WorkshopPublication({id}:{id:string}){
  async function check(){setBusy(true);try{setCitation(await request('/datasets/'+encodeURIComponent(id)+'/source-citations'));}catch{setCitation({status:'unavailable',papers:[]});}finally{setBusy(false);}}
  const {data,error}=useData('/workshop-publication/'+encodeURIComponent(id));
  const r=data?.result,incomplete=Boolean(r?.failurePhase)||r?.rationale?.startsWith('Publication review could not complete.'),
-  label=data?.status==='needs_review'&&incomplete?'Review incomplete':data?.status&&workshopStatusLabels[data.status as keyof typeof workshopStatusLabels];
+  label=r?.provenance==='rejected'?'Not eligible: dataset provenance missing':data?.status==='needs_review'&&incomplete?'Review incomplete':data?.status&&workshopStatusLabels[data.status as keyof typeof workshopStatusLabels];
  return <section className="panel" aria-label="Publication case"><h2>Publication case</h2>
  <p><strong>{label??(error?'Review unavailable':data?.enabled===false?'Automated review paused':'Not reviewed yet')}</strong> · {publicationStandard}</p>
  {r?.rationale&&<p>{incomplete?'Latest review attempt':'Saved review'}{data.updatedAt?' ('+String(data.updatedAt).slice(0,10)+')':''}: {r.rationale}</p>}

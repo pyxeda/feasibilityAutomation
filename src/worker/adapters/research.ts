@@ -52,8 +52,8 @@ export async function searchPublications(queries:string[],now=new Date(),fetcher
   return {papers:papers.sort((a,b)=>b.year-a.year),queries,provider,fromDate:`${now.getUTCFullYear()-3}-${now.toISOString().slice(5,10)}`,throughDate:now.toISOString().slice(0,10),searchedAt:now.toISOString(),examined,totalResults};
  }
 }
-export async function searchWithDatasetCitation(queries:string[],provider:unknown,repository:unknown,cached?:Awaited<ReturnType<typeof searchPublications>>|null){
- const [literature,citations]=await Promise.allSettled([cached??searchPublications(queries),sourceCitations(provider,repository)]);
+export async function searchWithDatasetCitation(queries:string[],provider:unknown,repository:unknown,cached?:Awaited<ReturnType<typeof searchPublications>>|null,verifiedSource?:Awaited<ReturnType<typeof sourceCitations>>){
+ const [literature,citations]=await Promise.allSettled([cached??searchPublications(queries),verifiedSource??sourceCitations(provider,repository)]);
  if(literature.status==='fulfilled')return citations.status==='fulfilled'?withSourceCitations(literature.value,citations.value):literature.value;
  if(citations.status==='fulfilled'&&citations.value.papers.length){
   const now=new Date(),throughDate=now.toISOString().slice(0,10);

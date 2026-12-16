@@ -4,6 +4,7 @@ import {WorkshopPublicationRepository,type ReviewJob} from '../repositories/work
 import {ResearchRepository} from '../repositories/research';
 import {WorkspaceRepository} from '../repositories/workspace';
 import {discussionModel} from '../adapters/project-ai';
+import {sourceCitations,type SourceCitations} from '../adapters/dataset-citations';
 import {searchWithDatasetCitation} from '../adapters/research';
 import {researchName,researchTopic} from './research';
 import {parseJSON} from '../../shared/workspace';
@@ -43,6 +44,11 @@ export function incompletePublication(phase:FailurePhase,literature?:Literature)
 class PublicationStageError extends Error{
  constructor(readonly phase:FailurePhase,readonly literature?:Literature){super(phase);}
 }
+export function provenanceDecision(source:SourceCitations){
+ if(source.declaredOrganization||source.papers.some(p=>p.basis==='source_citation'))return 'verified';
+ if(source.status==='unavailable'||source.status==='unsupported'||!source.descriptionChecked||source.declarationUnverified)return 'incomplete';
+ return 'rejected';
+}
 export class WorkshopPublicationService {
  readonly repo:WorkshopPublicationRepository;
  constructor(readonly env:Env){this.repo=new WorkshopPublicationRepository(env);}
@@ -73,9 +79,14 @@ export class WorkshopPublicationService {
   const publicName=repository.split('/')[1].replaceAll('-',' ').replaceAll('_',' ');
   const name=researchName(publicName),topic=researchTopic(publicName);
   if(name.length<4)return this.repo.finish(job,'needs_review',{rationale:'A distinctive public dataset name is needed to search the literature.'});
-  const search=await searchWithDatasetCitation([...new Set([name,topic].filter(t=>t.length>=4))],dataset.source_provider,repository,fresh?cache:null).catch(()=>{throw new PublicationStageError('literature');});
+  const source=await sourceCitations(dataset.source_provider,repository);
+  const provenance=provenanceDecision(source);
+  const metadata={provenance,sourceUrl:source.sourceUrl,organization:source.declaredOrganization??null};
+  if(provenance==='rejected')return this.repo.finish(job,'poor',{...metadata,rationale:'Not eligible for publication feasibility: the readable dataset description did not state a published reference, DOI, or verifiable organizational source. The technical result is unchanged.'});
+  if(provenance==='incomplete')return this.repo.finish(job,'needs_review',{...metadata,failurePhase:'provenance',rationale:'Dataset provenance could not be verified from the available source description. This is not a rejection. The technical result is unchanged.',papers:source.papers});
+  const search=await searchWithDatasetCitation([...new Set([name,topic].filter(t=>t.length>=4))],dataset.source_provider,repository,fresh?cache:null,source).catch(()=>{throw new PublicationStageError('literature');});
   const papers=[...search.papers].sort((a,b)=>(b.basis==='source_citation'?2:Number(b.basis==='use_evidence'))-(a.basis==='source_citation'?2:Number(a.basis==='use_evidence'))).filter(p=>{try{return new URL(p.url).protocol==='https:';}catch{return false;}}).slice(0,14);
-  if(!papers.length)return this.repo.finish(job,'needs_review',{rationale:'No usable publications were retrieved. This does not establish novelty or failure.',provider:search.provider,searchedAt:search.searchedAt,papers:[]});
+  if(!papers.length)return this.repo.finish(job,'needs_review',{...metadata,rationale:'No usable publications were retrieved. This does not establish novelty or failure.',provider:search.provider,searchedAt:search.searchedAt,papers:[]});
   let result=parseJSON<Record<string,unknown>>(run?.result);
   if(result.artifact==='results.json'){
    const obj=await this.env.ARTIFACTS.get(`runs/${job.run_id}/results.json`);
@@ -97,6 +108,6 @@ export class WorkshopPublicationService {
    if(error instanceof PublicationStageError)throw error;
    throw new PublicationStageError('assessment',{provider:search.provider,searchedAt:search.searchedAt,papers});
   }finally{if(timer)clearTimeout(timer);}
-   await this.repo.finish(job,review.status,{...review,venue:publicationStandard,targetUrl:null,provider:search.provider,searchedAt:search.searchedAt,papers:papers.filter(p=>p.basis==='source_citation'||(p.basis==='use_evidence'&&!!p.sourceUrl)||review.evidenceIds.includes(p.id)).map(({id,title,year,url,basis,sourceUrl})=>({id,title,year,url,basis,sourceUrl}))});
+   await this.repo.finish(job,review.status,{...review,...metadata,venue:publicationStandard,targetUrl:null,provider:search.provider,searchedAt:search.searchedAt,papers:papers.filter(p=>p.basis==='source_citation'||(p.basis==='use_evidence'&&!!p.sourceUrl)||review.evidenceIds.includes(p.id)).map(({id,title,year,url,basis,sourceUrl})=>({id,title,year,url,basis,sourceUrl}))});
  }
 }

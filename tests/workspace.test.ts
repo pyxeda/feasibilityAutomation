@@ -614,7 +614,7 @@ describe('durable research post-processing',()=>{
  it('processes bounded scholarly searches, saves the report and supplies it to discussion without student names',async()=>{
   const f=await researchFixture();await f.service.repo.assign('research','alice','Private Student');const ai=vi.fn(async()=>({response:JSON.stringify(researchOutput)}));f.env.AI={run:ai} as any;
   const fetcher=vi.fn(async()=>Response.json({message:{items:[],'total-results':0}}));vi.stubGlobal('fetch',fetcher);
-  try{await new ResearchService(f.env).process();await new ResearchService(f.env).process();expect(ai).toHaveBeenCalledTimes(1);expect(fetcher).toHaveBeenCalledTimes(2);const result=await f.research.get('research');expect(result.report.ideas).toHaveLength(2);expect(result.report.provider).toBe('Crossref');expect(JSON.stringify(ai.mock.calls)).not.toContain('Private Student');
+  try{await new ResearchService(f.env).process();await new ResearchService(f.env).process();expect(ai).toHaveBeenCalledTimes(1);expect(fetcher).toHaveBeenCalledTimes(3);const result=await f.research.get('research');expect(result.report.ideas).toHaveLength(2);expect(result.report.provider).toBe('Crossref');expect(JSON.stringify(ai.mock.calls)).not.toContain('Private Student');
    ai.mockResolvedValue({response:'The saved search found no direct evidence.'});expect((await f.request('/datasets/research/discussion','POST',{message:'What is the gap?',requestKey:crypto.randomUUID()})).status).toBe(200);expect(JSON.stringify(ai.mock.calls[1])).toContain('Unverified shift sensitivity');expect(JSON.stringify(ai.mock.calls[1])).not.toContain('Private Student');
   }finally{vi.unstubAllGlobals();}
  });

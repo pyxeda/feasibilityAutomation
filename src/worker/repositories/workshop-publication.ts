@@ -1,8 +1,9 @@
 import type {Env} from '../types';
 import {parseJSON} from '../../shared/workspace';
 export type ReviewJob={project_id:string;run_id:string;attempts:number;lease_token:string};
-const eligible=`p.current_run_id=r.id AND p.stage='completed' AND p.feasibility='good' AND r.job_kind='analysis' AND r.status='completed'
- AND p.archived_at IS NULL AND NULLIF(TRIM(p.assigned_to),'') IS NULL AND LOWER(COALESCE(p.name,'')) NOT LIKE '%release smoke%' AND LOWER(TRIM(COALESCE(p.subject_area,''))) NOT IN ('release verification','agriculture','animals')`;
+const activeGood=`p.current_run_id=r.id AND p.stage='completed' AND p.feasibility='good' AND r.job_kind='analysis' AND r.status='completed'
+ AND p.archived_at IS NULL`;
+const eligible=`${activeGood} AND NULLIF(TRIM(p.assigned_to),'') IS NULL AND LOWER(COALESCE(p.name,'')) NOT LIKE '%release smoke%' AND LOWER(TRIM(COALESCE(p.subject_area,''))) NOT IN ('release verification','agriculture','animals')`;
 export class WorkshopPublicationRepository {
  constructor(readonly env:Env){}
  async enqueue(actor:string,limit=12,after:string|null=null,dailyCap=20){
@@ -19,12 +20,12 @@ export class WorkshopPublicationRepository {
   // A record can be assigned, archived, or rerun while waiting. Close the old
   // review instead of leaving a bulk job queued forever; never move the source.
   await this.env.DB.prepare(`UPDATE workshop_publication_reviews SET status='needs_review',lease_token=NULL,lease_until=NULL,
-   updated_at=?,result_json=json_object('rationale','Not reviewed because the project was assigned, archived, or superseded after queueing.')
+   updated_at=?,result_json=json_object('rationale','Not reviewed because the project was archived, no longer technically Good, or superseded after queueing.')
    WHERE (status='queued' OR (status='running' AND lease_until<?)) AND NOT EXISTS(
     SELECT 1 FROM dataset_projects p JOIN feasibility_runs r ON r.id=workshop_publication_reviews.run_id
-    WHERE p.id=workshop_publication_reviews.project_id AND ${eligible})`).bind(now,now).run();
+    WHERE p.id=workshop_publication_reviews.project_id AND (CASE WHEN workshop_publication_reviews.requested_by LIKE 'provenance:%' THEN (${activeGood}) ELSE (${eligible}) END))`).bind(now,now).run();
   return this.env.DB.prepare(`UPDATE workshop_publication_reviews SET status='running',attempts=attempts+1,lease_token=?,lease_until=?,updated_at=? WHERE (project_id,run_id)=(
-    SELECT w.project_id,w.run_id FROM workshop_publication_reviews w JOIN dataset_projects p ON p.id=w.project_id JOIN feasibility_runs r ON r.id=w.run_id WHERE ${eligible}
+    SELECT w.project_id,w.run_id FROM workshop_publication_reviews w JOIN dataset_projects p ON p.id=w.project_id JOIN feasibility_runs r ON r.id=w.run_id WHERE (CASE WHEN w.requested_by LIKE 'provenance:%' THEN (${activeGood}) ELSE (${eligible}) END)
     AND ((w.status='queued' AND (w.next_attempt IS NULL OR w.next_attempt<=?)) OR (w.status='running' AND w.lease_until<?)) AND w.attempts<3
     AND NOT EXISTS(SELECT 1 FROM workshop_publication_reviews active WHERE active.status='running' AND active.lease_until>=?)
     ORDER BY w.updated_at,w.project_id LIMIT 1) RETURNING project_id,run_id,attempts,lease_token`).bind(token,until,now,now,now,now).first<ReviewJob>();
