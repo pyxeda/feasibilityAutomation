@@ -133,3 +133,14 @@ it("uses matched classes rather than named dataset wrappers and excludes the pro
  delete pairs["provider/RESIZED_TESTING_DATA/class9/image.jpg"];
  expect((await inspectDatasetProfile(archive(pairs))).format).toBe("unknown");
 });
+
+it("blocks nested unpaired dataset wrappers and preserves a conventional provider test",async()=>{
+ const ambiguous=await inspectDatasetProfile(archive({"Training Dataset/Training Dataset/Fire/fire1.jpg":"a","fire-dataset/Not Fire/other.jpg":"b"}));
+ expect(ambiguous.format).toBe("unknown");
+ expect(ambiguous.warnings.join(" ")).toContain("Choose one labeled subset");
+ const entries={"train/Fire/a.jpg":"a","train/Not Fire/b.jpg":"b","test/Fire/c.jpg":"c","test/Not Fire/d.jpg":"d"};
+ const safe=await inspectDatasetProfile(archive(entries));
+ expect(safe.format).toBe("class-folders");
+ expect(safe.warnings.join(" ")).toContain("2 source test images are excluded");
+ expect((await inspectDatasetProfile(archive({...entries,"validation/Fire/e.jpg":"e"}))).format).toBe("unknown");
+});

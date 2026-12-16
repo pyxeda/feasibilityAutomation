@@ -25,13 +25,20 @@ def wrapped_source_split(paths):
     pairs=[]
     for n,test in normalized.items():
         hit=marker.fullmatch(n)
+        if n in ('test','testing','holdout'):
+            for candidate in ('train','training'):
+                if candidate in normalized:pairs.append((normalized[candidate],test))
         if not hit:continue
         prefix=(hit[1]+' ') if hit[1] else ''
         for candidate in (prefix+mode+suffix for mode in ('','train ','training ') for suffix in ('dataset','data','set')):
             if candidate in normalized:pairs.append((normalized[candidate],test))
-    if not pairs:return None
+    if not pairs:
+        wrapper=re.compile(r'^(?:.* )?(?:train|training|test|testing|val|validation) (?:dataset|data|set)$')
+        if len(roots)>1 and any(wrapper.fullmatch(n) and any(len(p)>2 for _,p in roots[root]) for n,root in normalized.items()):
+            raise ValueError('Ambiguous source dataset wrappers; choose one labeled dataset subset or provide an explicit classification label manifest')
+        return None
     if len(pairs)!=1 or len(roots)!=2:
-        raise ValueError('Ambiguous source dataset partitions; provide an explicit classification label manifest')
+        raise ValueError('Ambiguous source dataset partitions; choose the labeled train/test subset without additional folders or provide an explicit classification label manifest')
     training,test=pairs[0]
     def class_set(root):
         entries=roots[root]

@@ -110,3 +110,15 @@ class WrappedPartitionRegressionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'same class directories'):
             wrapped_source_split(['Resized Dataset/a/a.png','Resized Dataset/b/b.png','Resized Testing Dataset/a/a.png','Resized Testing Dataset/c/c.png'])
         self.assertIsNone(wrapped_source_split(['cats/day/a.png','dogs/day/b.png']))
+
+    def test_unpaired_nested_wrappers_and_third_partition_require_subset(self):
+        from engine import wrapped_source_split
+        with self.assertRaisesRegex(ValueError,'choose one labeled dataset subset'):
+            wrapped_source_split(['Training Dataset/Training Dataset/Fire/fire1.jpg','fire-dataset/Not Fire/other.jpg'])
+        training=['train/Fire/a.jpg','train/Not Fire/b.jpg']
+        testing=['test/Fire/c.jpg','test/Not Fire/d.jpg']
+        result=wrapped_source_split(training+testing)
+        self.assertEqual(result['trainingLabels'],dict(zip(training,['Fire','Not Fire'])))
+        self.assertEqual(result['excludedTestImages'],2)
+        with self.assertRaisesRegex(ValueError,'without additional folders'):
+            wrapped_source_split(training+testing+['validation/Fire/e.jpg'])
