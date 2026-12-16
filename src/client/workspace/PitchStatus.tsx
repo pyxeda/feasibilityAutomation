@@ -12,7 +12,7 @@ export function PitchStatus({id,source,value,onSaved}:{id:string;source:'staff'|
   }catch(e){setError((e as Error).message);}finally{setBusy(false);}
  }
  return <details><summary>Pitch status: {value?pitchLabels[value]:'Not recorded'}</summary>
-  <label><span className="sr-only">Pitch status</span><select value={value??''} disabled={busy} onChange={e=>void change((e.target.value||null) as PitchValue|null)}>
+  <label><span className="sr-only">Pitch status</span><select aria-label="Pitch status" value={value??''} disabled={busy} onChange={e=>void change((e.target.value||null) as PitchValue|null)}>
    <option value="">Not recorded</option>{Object.entries(pitchLabels).map(([key,label])=><option key={key} value={key}>{label}</option>)}
   </select></label><small>Internal tracking only. Does not assign or notify anyone.</small>
   {busy&&<small role="status">Saving…</small>}{result&&<small role="status">{result}</small>}{error&&<small role="alert">{error}</small>}

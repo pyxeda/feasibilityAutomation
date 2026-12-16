@@ -40,10 +40,14 @@ feasibility.get('/runs/:id/comparison',async c=>{
  if(!run||run.job_kind==='fetch')return c.json({error:'Run not found'},404);
  return c.json(await runComparison(c.env,run as {id:string;result?:unknown;status:string}));
 });
+async function invalidAnalysisRun(env:Env,id:string){
+ return Boolean(await env.DB.prepare("SELECT 1 FROM project_audit WHERE action='invalid_result_quarantined' AND json_extract(details,'$.runId')=? LIMIT 1").bind(id).first());
+}
 feasibility.get('/runs/:id/deliverables',async c=>{
  if(c.get('identity').kind==='service')return c.json({error:'User sign-in required'},403);
  const run=await findRun(c.env,c.req.param('id'),c.get('identity').email);
  if(!run)return c.json({error:'Run not found'},404);
+ if(await invalidAnalysisRun(c.env,run.id))return c.json({report:false,notebook:false,snapshotAvailable:false,invalidReason:'This analysis used the wrong class labels. The original files are retained only for audit.'});
  return c.json(await deliverableStatus(c.env,run as DeliverableRun));
 });
 feasibility.get('/runs/:id/deliverables/:name',async c=>{
@@ -52,6 +56,7 @@ feasibility.get('/runs/:id/deliverables/:name',async c=>{
  if(!deliverableNames.includes(name))return c.json({error:'Export not found'},404);
  const run=await findRun(c.env,c.req.param('id'),c.get('identity').email);
  if(!run)return c.json({error:'Run not found'},404);
+ if(await invalidAnalysisRun(c.env,run.id))return c.json({error:'This analysis used the wrong class labels. Its report, notebook and training kit have been withdrawn.'},409);
  const body=await getDeliverable(c.env,run as DeliverableRun,name);
  return body?new Response(body,{headers:{'Content-Type':contentType(name),'Content-Disposition':'attachment; filename="'+name+'"','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}})
   :c.json({error:'Export is not available for this run'},404);

@@ -741,3 +741,11 @@ it('limits ongoing reviews to new runs and closes stale projects without touchin
  expect((await repo.get(queued))?.status).toBe('needs_review');
  expect((await f.service.repo.dataset(queued))?.assigned_to).toBe('Student');
 });
+
+it('fails closed when an analysis result contains archive wrappers as class labels',async()=>{
+ const f=fixture();await f.project('bad-labels');await f.service.queue('bad-labels','analysis','alice@example.com','bad-labels-run');
+ await updateRun(f.env,'bad-labels-run','completed',null,{categories:['RESIZED_DATASET','RESIZED_TESTING_DATA'],holdoutMetrics:{accuracy:.82}});
+ const row=await f.service.repo.dataset('bad-labels');
+ expect(row).toMatchObject({stage:'failed',feasibility:'unknown',invalid_result:1});
+ expect(f.sqlite.prepare("SELECT action FROM project_audit WHERE action='invalid_result_quarantined'").get()).toBeTruthy();
+});

@@ -7,12 +7,28 @@ export async function claimRun(env:Env,id:string,slot:string){
 export async function findRun(env:Env,id:string,owner?:string){
  return env.DB.prepare(`SELECT * FROM feasibility_runs WHERE id=?${owner?' AND (owner=? OR project_id IS NOT NULL)':''}`).bind(...(owner?[id,owner]:[id])).first<Record<string,any>>();
 }
+export function wrapperLabels(result:unknown):string[]{
+ if(!result||typeof result!=='object')return [];
+ const raw=result as {categories?:unknown;inspection?:{originalCounts?:unknown}};
+ const labels=Array.isArray(raw.categories)?raw.categories:Object.keys(raw.inspection?.originalCounts??{});
+ const norm=(x:string)=>x.toLowerCase().replace(/[_-]+/g,' ').trim().replace(/\s+/g,' ');
+ const aliases=labels.filter((x):x is string=>typeof x==='string').map(norm);
+ const splitPair=aliases.some(x=>/^(train|training)$/.test(x))&&aliases.some(x=>/^(test|testing|validation|val)$/.test(x));
+ return aliases.filter(x=>/^(?:resized (?:dataset|testing data(?:set)?)|(?:train(?:ing)?|test(?:ing)?|validation|val) (?:set|data|dataset|split))$/.test(x)||splitPair&&/^(train|training|test|testing|validation|val)$/.test(x));
+}
 export async function updateRun(env:Env,id:string,status:string,error:string|null=null,result:unknown=null){
+ const labels=status==='completed'?wrapperLabels(result):[];
+ let invalid=false;
+ if(labels.length){
+  const pending=await findRun(env,id);
+  if(pending?.job_kind==='analysis'){invalid=true;status='failed';error='Invalid class layout: a train, test or dataset wrapper was interpreted as a class. Fetch the original source with the corrected layout reader.';}
+ }
  const json=result?JSON.stringify(result):null;
  if(['completed','failed'].includes(status))await env.DB.prepare('UPDATE feasibility_runs SET finished_at=COALESCE(finished_at,?) WHERE id=?').bind(new Date().toISOString(),id).run();
  await env.DB.prepare('UPDATE feasibility_runs SET status=?,error=?,result=COALESCE(?,result),updated_at=? WHERE id=?').bind(status,error,json&&json.length>500000?JSON.stringify({artifact:(result as {kind?:string})?.kind==='fetch'?'fetch.json':'results.json',note:'Full details are in the referenced artifact (large result).'}):json,new Date().toISOString(),id).run();
  const run=await findRun(env,id);
  if(!run?.project_id||!['running','completed','failed'].includes(status))return;
+ if(invalid)await env.DB.prepare("INSERT OR IGNORE INTO project_audit(id,project_id,actor,action,details,created_at) VALUES(?,?,'system','invalid_result_quarantined',?,?)").bind(id+'-invalid-class-layout',run.project_id,JSON.stringify({runId:id,reason:error,labels}),new Date().toISOString()).run();
  const project=await env.DB.prepare('SELECT quality_threshold FROM dataset_projects WHERE id=? AND current_run_id=?').bind(run.project_id,id).first<{quality_threshold:number}>();
  if(!project)return;
  const fetch=run.job_kind==='fetch',now=new Date().toISOString();

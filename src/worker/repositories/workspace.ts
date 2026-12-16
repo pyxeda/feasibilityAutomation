@@ -21,9 +21,11 @@ const datasetSizeFields=`(SELECT s.bytes FROM dataset_snapshots s WHERE s.projec
 const dashboardExcludedSubjects="'release verification','agriculture','animals'";
 const dashboardVisible=`LOWER(COALESCE(p.name,'')) NOT LIKE '%release smoke%' AND LOWER(TRIM(COALESCE(p.subject_area,''))) NOT IN (${dashboardExcludedSubjects})`;
 // Used by both matrix and drill-downs: every visible record belongs to exactly one state.
+const invalidResult=`EXISTS (SELECT 1 FROM project_audit audit WHERE audit.project_id=p.id AND audit.action='invalid_result_quarantined' AND json_extract(audit.details,'$.runId')=p.current_run_id)`;
 const dashboardState=`CASE
  WHEN p.archived_at IS NOT NULL THEN 'archived'
  WHEN p.stage IN ('fetch_queued','fetching','analysis_queued','analyzing') THEN 'in_progress'
+ WHEN ${invalidResult} THEN 'needs_publication_review'
  WHEN p.stage='failed' THEN 'failed'
  WHEN p.stage='completed' AND p.feasibility='good' THEN
   CASE WHEN NULLIF(TRIM(p.assigned_to),'') IS NOT NULL THEN 'assigned_good'
@@ -80,7 +82,7 @@ export class WorkspaceRepository {
  async settings(kind:string):Promise<Row[]>{return (await this.all('SELECT * FROM workspace_settings WHERE kind=? ORDER BY name,id',kind)).map(r=>({...parseJSON<Row>(r.config),id:r.id,name:r.name}));}
  async setting(id:string,kind:string):Promise<Row|null>{const r=await this.first('SELECT * FROM workspace_settings WHERE id=? AND kind=?',id,kind);return r?{...parseJSON<Row>(r.config),id:r.id,name:r.name}:null;}
  async saveSetting(id:string,kind:string,config:Row,actor:string){const existing=await this.first('SELECT kind FROM workspace_settings WHERE id=?',id);if(existing&&existing.kind!==kind)throw new AppError(409,'conflict','This identifier is already used by another setting');const now=timestamp();await this.env.DB.batch([this.statement('INSERT INTO workspace_settings(id,kind,name,config,created_at,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,config=excluded.config,updated_at=excluded.updated_at WHERE kind=excluded.kind',id,kind,config.name,JSON.stringify(config),now,now),this.statement('INSERT INTO workspace_activity(entity_id,actor,action,status,details,created_at) VALUES(?,?,?,\'completed\',?,?)',id,actor,kind+'_saved',JSON.stringify(config),now)]);return {id,...config};}
- dataset(id:string){return this.first(`SELECT p.*,${datasetSizeFields},${measuredAccuracy} AS accuracy,r.status AS current_run_status,r.job_kind AS current_run_kind,COALESCE(json_extract(r.input_spec,'$.qualityThreshold'),p.quality_threshold) AS measured_threshold FROM dataset_projects p LEFT JOIN feasibility_runs r ON r.id=p.current_run_id WHERE p.id=?`,id);}
+ dataset(id:string){return this.first(`SELECT p.*,${invalidResult} AS invalid_result,${datasetSizeFields},${measuredAccuracy} AS accuracy,r.status AS current_run_status,r.job_kind AS current_run_kind,COALESCE(json_extract(r.input_spec,'$.qualityThreshold'),p.quality_threshold) AS measured_threshold FROM dataset_projects p LEFT JOIN feasibility_runs r ON r.id=p.current_run_id WHERE p.id=?`,id);}
  async dashboard():Promise<DashboardData>{
   const groups=await this.all(` ${this.dashboardInventory} SELECT subject_area subject,dashboard_state state,COUNT(*) count FROM inventory GROUP BY subject,state`);
   const interests=await this.all(`SELECT DISTINCT ${category('outer_interest.name')} name FROM workspace_settings outer_interest WHERE kind='interest' AND LOWER(TRIM(outer_interest.name)) NOT IN (${dashboardExcludedSubjects})`);

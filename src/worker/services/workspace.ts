@@ -30,6 +30,7 @@ export class WorkspaceService {
  if(p.archived_at&&!parent)return fail('Restore the dataset before starting new work');
  if(['fetch_queued','fetching','analysis_queued','analyzing'].includes(p.stage))return fail('Dataset already has queued or running work');
  if(kind==='fetch'&&p.source_provider==='upload')return fail('Upload a new dataset instead of fetching an uploaded source',400);
+ if(kind==='analysis'&&p.invalid_result)return fail('This analysis was withdrawn. Fetch a fresh source to correct the labels.');
  if(kind==='analysis'&&(!p.dataset_key||!await this.env.ARTIFACTS.head(p.dataset_key)))return fail('Download or upload a dataset successfully before analysis');
  if(kind==='analysis'&&!overrides.fetchLimits&&String(p.dataset_key).startsWith('runs/')){const snapshotRun=await findRun(this.env,String(p.dataset_key).split('/')[1]);if(snapshotRun&&snapshotRun.project_id===p.id)overrides={...overrides,fetchLimits:parseJSON<Row>(snapshotRun.input_spec).limits};}
  await this.repo.enqueue(p,kind,actor,operationId,overrides,parent,mode);await this.wake();return {runId:operationId,status:'queued',statusUrl:`/api/feasibility/runs/${operationId}`};
