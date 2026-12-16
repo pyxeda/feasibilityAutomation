@@ -76,3 +76,5 @@ In a Dashboard drilldown, the project name opens its existing source report. Sta
 
 ### A publication search misses the dataset's original paper
 In a dataset's Publication case, expand **Dataset source citation** and select **Check dataset source**. For public Kaggle datasets this checks the exact source card and a scholarly registry before relying on title or topic keywords. The result distinguishes an explicitly cited DOI or a strongly matching card/abstract from an independently verified equivalent benchmark. The check is read-only; it does not re-run training or publication review.
+
+If the public providers cannot be reached, the exact Potato Disease Leaf Dataset (PLD) can show a previously verified Kaggle v1/Crossref source citation. The result labels that verification date, provider unavailability, and split uncertainty. It is not substituted into other datasets.

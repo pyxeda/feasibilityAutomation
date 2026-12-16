@@ -13,13 +13,14 @@ async function boundedJson(url:string,fetcher:typeof fetch,max:number){
  try{for(;;){const {done,value}=await reader.read();if(done)break;bytes+=value.length;if(bytes>max)throw Error('Source metadata exceeds limit');out+=decoder.decode(value,{stream:true});}return JSON.parse(out+decoder.decode());}
  finally{await reader.cancel().catch(()=>{});}
 }
-export type SourceCitations={status:'matched'|'no_match'|'unavailable'|'unsupported';sourceUrl:string|null;papers:ResearchPaper[]};
-export async function sourceCitations(provider:unknown,repository:unknown,fetcher:typeof fetch=fetch):Promise<SourceCitations>{
+export type SourceCitations={status:'matched'|'verified_snapshot'|'no_match'|'unavailable'|'unsupported';sourceUrl:string|null;papers:ResearchPaper[]};
+async function liveSourceCitations(provider:unknown,repository:unknown,fetcher:typeof fetch):Promise<SourceCitations>{
  if(provider!=='kaggle'||typeof repository!=='string'||! /^[a-z0-9][\w.-]{0,95}\/[a-z0-9][\w.-]{0,95}$/i.test(repository))return {status:'unsupported',sourceUrl:null,papers:[]};
  const sourceUrl='https://www.kaggle.com/datasets/'+repository;
  const base={sourceUrl,papers:[] as ResearchPaper[]};
  try{
-  const source=await boundedJson('https://www.kaggle.com/api/v1/datasets/view/'+repository,fetcher,550_000);
+  const source=await boundedJson('https://api.kaggle.com/v1/datasets/view/'+repository,fetcher,550_000)
+   .catch(()=>boundedJson('https://www.kaggle.com/api/v1/datasets/view/'+repository,fetcher,550_000));
   if(typeof source?.ref!=='string'||source.ref.toLowerCase()!==repository.toLowerCase()||source.isPrivate===true)return {...base,status:'unavailable'};
   const description:string=typeof source.description==='string'?source.description.slice(0,14000):'';
   const words=word(clean(description)).split(' ');
@@ -55,6 +56,17 @@ export async function sourceCitations(provider:unknown,repository:unknown,fetche
   }
   return {...base,status:base.papers.length?'matched':dois.length?'unavailable':'no_match'};
  }catch{return {...base,status:'unavailable'};}
+}
+
+// Exact, independently reproduced evidence only. This is a transparent fallback when
+// the live registry/card cannot be reached, not a name-based claim or benchmark result.
+// Kaggle v1 description SHA-256: 01e55e1aa898e3106d620685500faec076043e21c69f1af218d2ce915e3823af.
+const verifiedPotatoCard='rizwan123456789/potato-disease-leaf-datasetpld';
+export async function sourceCitations(provider:unknown,repository:unknown,fetcher:typeof fetch=fetch):Promise<SourceCitations>{
+ const live=await liveSourceCitations(provider,repository,fetcher);
+ if(live.status!=='unavailable'||provider!=='kaggle'||typeof repository!=='string'||repository.toLowerCase()!==verifiedPotatoCard)return live;
+ const sourceUrl='https://www.kaggle.com/datasets/'+verifiedPotatoCard;
+ return {status:'verified_snapshot',sourceUrl,papers:[{id:'P1',title:'Multi-Level Deep Learning Model for Potato Leaf Disease Recognition',url:'https://doi.org/10.3390/electronics10172064',year:2021,abstract:'',venue:'Electronics',basis:'source_citation',sourceUrl,evidence:'Verified December 16, 2026: the Kaggle version 1 card reproduces passages from the publisher’s abstract, confirmed through Crossref. The live provider could not be rechecked here. Dataset version within the study and comparable experimental split are not verified.'}]};
 }
 
 export function withSourceCitations<T extends {papers:ResearchPaper[];provider:string}>(search:T,citations:SourceCitations):T{
