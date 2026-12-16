@@ -1,6 +1,6 @@
 import {fetchReportText,reportDraft} from '../services/report-intake';
 import {reportIntakeInput} from '../../shared/feasibility-library';
-import {expiryDate} from '../../shared/study-publication';
+import {expiryDate,tieBases} from '../../shared/study-publication';
 import {studyPublication} from './study-publication';
 import {Hono} from 'hono';
 import type {AppBindings} from '../types';
@@ -31,7 +31,23 @@ feasibilityLibrary.post('/report-intake',async c=>{
  return c.json(reportDraft(content,results.map(row=>row.name)));
 });
 feasibilityLibrary.post('/',async c=>{
- const parsed=completedFeasibilityInput.safeParse(await c.req.json());
+ let submitted=await c.req.json().catch(()=>null);
+ let intakeReview:string[]=[];
+ const isQuick=submitted?.quickImport===true;
+ if(isQuick){
+  const {quickImport:_,...links}=submitted;
+  const quick=reportIntakeInput.safeParse(links);
+  if(!quick.success)return c.json({error:quick.error.issues[0]?.message??'Check the links.'},400);
+  const {reportUrl,datasetUrl,excerpt}=quick.data;
+  const content=excerpt||await fetchReportText(reportUrl).catch(()=>null);
+  const interests=await c.env.DB.prepare("SELECT DISTINCT name FROM workspace_settings WHERE kind='interest' ORDER BY name LIMIT 100").all<{name:string}>();
+  const draft=content?reportDraft(content,interests.results.map(row=>row.name)):null;
+  intakeReview=[...(!draft?['Report link saved. The app could not read it without sign-in; edit the study to add metadata.']:[]),
+   ...(!draft?.modalities.length?['Modality needs review.']:[]),...(!draft?.basis?['TIE needs review.']:[])];
+  submitted={reportUrl,datasetUrl,title:draft?.title||'Untitled uploaded feasibility',domain:draft?.domain||'Uncategorized',modalities:draft?.modalities.length?draft.modalities:['Other'],summary:draft?.summary||'',
+   performedBy:draft?.performedBy||'',tieBasis:draft?.basis??undefined,tieEvidence:draft?.basisEvidence??'',tieMonths:draft?.basis?tieBases[draft.basis]:null};
+ }
+ const parsed=completedFeasibilityInput.safeParse(submitted);
  if(!parsed.success)return c.json({error:parsed.error.issues[0]?.message??'Check the project details.'},400);
  const input=parsed.data;
  if(input.tieMonths!==null&&input.tieMonths>12)return c.json({error:'A new TIE estimate cannot exceed 12 months.'},400);
@@ -52,19 +68,22 @@ feasibilityLibrary.post('/',async c=>{
   return c.json({error:'Email is not configured. You can still save without email recipients.'},503);
  if(input.emailNotify.some(email=>!canEmailStudyNotice(email)))
   return c.json({error:'Use a Pyxeda, Schovia, or AIClub staff address or group alias for email.'},400);
+ const configuredUploadNotice=native?.run_id?null:c.env.COMPLETED_STUDY_UPLOAD_NOTIFY_TO?.trim().toLowerCase();
+ const automaticRecipient=configuredUploadNotice&&c.env.STUDY_EMAIL&&c.env.STUDY_EMAIL_FROM&&canEmailStudyNotice(configuredUploadNotice)?configuredUploadNotice:null;
+ const emailRecipients=[...new Set([...input.emailNotify,...(automaticRecipient?[automaticRecipient]:[])])];
  const approved=input.emailNotify.length&&input.emailMode==='details'?studyEmailText(input):null;
- if(approved!==null&&(input.emailPreview!==approved||/https?:\/\/|AIza[\w-]{20}|sk-[\w-]{12,}|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test([input.title,input.domain,input.summary,input.performedBy,input.comment].join(' '))))
+ if(approved!==null&&((input.emailPreview!==undefined?input.emailPreview!==approved:!input.skipEmailPreview)||/https?:\/\/|AIza[\w-]{20}|sk-[\w-]{12,}|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test([input.title,input.domain,input.summary,input.performedBy,input.comment].join(' '))))
   return c.json({error:'Review the current email preview and remove links, addresses, or keys from its fields, or send a link-only notice.'},400);
  const statements:D1PreparedStatement[]=[];
- if(!input.projectCode)statements.push(db.prepare('INSERT INTO feasibility_project_ids(allocation,reserved_by,created_at) VALUES(?,?,?)').bind(id,actor,now));
+ if(!input.projectCode)statements.push(db.prepare('INSERT INTO feasibility_project_ids(allocation,reserved_by,created_at) SELECT ?,?,? WHERE ?=0 OR NOT EXISTS (SELECT 1 FROM completed_feasibilities WHERE report_url=? AND dataset_url=?)').bind(id,actor,now,Number(isQuick),reportUrl,input.datasetUrl));
  const codeExpr=input.projectCode?'?':'(SELECT code FROM feasibility_project_ids WHERE allocation=?)';
  const supplied=input.projectCode??id;
  const reserved=input.projectCode?.startsWith('PRJ-')===true;
  const selected=input.modalities??[input.modality!];
  const primary=selected.length>1?'Multimodal':selected[0];
  const keywords=studyKeywords(input.title,input.domain,selected.join(' '),input.summary,input.reportText,input.uploadedReport?.content??'');
- statements.push(db.prepare('INSERT INTO completed_feasibilities (id,project_code,title,modality,domain,report_url,dataset_url,summary,outcome,owner,created_at,updated_at,performed_by,tie_months,keywords,resource_links,modalities_json,complexity,submitted_at) SELECT ?,'+codeExpr+',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM feasibility_project_ids WHERE code=? AND (study_id IS NOT NULL OR (run_id IS NOT NULL AND reserved_by<>?))) AND (?=0 OR EXISTS (SELECT 1 FROM feasibility_project_ids WHERE code=? AND study_id IS NULL)) ON CONFLICT(project_code) DO NOTHING')
-  .bind(id,supplied,input.title,primary,input.domain,reportUrl,input.datasetUrl,input.summary,input.outcome,actor,now,now,input.performedBy,input.tieMonths,keywords,JSON.stringify(input.resources),JSON.stringify(selected),input.complexity??null,now,input.projectCode??'',actor,Number(reserved),input.projectCode??''));
+ statements.push(db.prepare('INSERT INTO completed_feasibilities (id,project_code,title,modality,domain,report_url,dataset_url,summary,outcome,owner,created_at,updated_at,performed_by,tie_months,keywords,resource_links,modalities_json,complexity,submitted_at) SELECT ?,'+codeExpr+',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM feasibility_project_ids WHERE code=? AND (study_id IS NOT NULL OR (run_id IS NOT NULL AND reserved_by<>?))) AND (?=0 OR EXISTS (SELECT 1 FROM feasibility_project_ids WHERE code=? AND study_id IS NULL)) AND (?=0 OR EXISTS (SELECT 1 FROM feasibility_project_ids WHERE allocation=?)) ON CONFLICT(project_code) DO NOTHING')
+  .bind(id,supplied,input.title,primary,input.domain,reportUrl,input.datasetUrl,input.summary,input.outcome,actor,now,now,input.performedBy,input.tieMonths,keywords,JSON.stringify(input.resources),JSON.stringify(selected),input.complexity??null,now,input.projectCode??'',actor,Number(reserved),input.projectCode??'',Number(isQuick),id));
  if(input.tieBasis){
   const day=now.slice(0,10),expiry=expiryDate(day,input.tieBasis);
   statements.push(db.prepare('INSERT INTO feasibility_publication(project_id,submission_date,tie_basis,calculated_expiry,effective_expiry,evidence) SELECT id,?,?,?,?,? FROM completed_feasibilities WHERE id=?')
@@ -73,12 +92,16 @@ feasibilityLibrary.post('/',async c=>{
  if(input.uploadedReport)statements.push(db.prepare('INSERT INTO feasibility_uploaded_reports (project_id,filename,content) SELECT id,?,? FROM completed_feasibilities WHERE id=?').bind(input.uploadedReport.filename,input.uploadedReport.content,id));
  if(input.comment)statements.push(db.prepare('INSERT INTO feasibility_study_comments (id,project_id,author,body,created_at) SELECT ?,id,?,?,? FROM completed_feasibilities WHERE id=?').bind(crypto.randomUUID(),actor,input.comment,now,id));
  for(const email of notify)statements.push(db.prepare('INSERT INTO feasibility_library_notices (project_id,recipient,created_at) SELECT id,?,? FROM completed_feasibilities WHERE id=?').bind(email,now,id));
- for(const email of input.emailNotify)statements.push(db.prepare("INSERT INTO feasibility_email_outbox (project_id,recipient,next_attempt_at,touched_at,approved_text) SELECT id,?,?,?,CASE WHEN ? IS NULL THEN NULL ELSE 'Project ID: '||project_code||? END FROM completed_feasibilities WHERE id=?").bind(email,now,now,approved,approved?.slice(approved.indexOf('\n'))??null,id));
+ for(const email of emailRecipients)statements.push(db.prepare("INSERT INTO feasibility_email_outbox (project_id,recipient,next_attempt_at,touched_at,approved_text) SELECT id,?,?,?,CASE WHEN ? IS NULL THEN NULL ELSE 'Project ID: '||project_code||? END FROM completed_feasibilities WHERE id=?").bind(email,now,now,email===automaticRecipient?null:approved,approved?.slice(approved.indexOf('\n'))??null,id));
  statements.push(db.prepare('SELECT project_code FROM completed_feasibilities WHERE id=?').bind(id));
  const result=await db.batch<{project_code:string}>(statements);
  const saved=result.at(-1)?.results?.[0];
+ if(!saved&&isQuick){
+  const existing=await db.prepare('SELECT id,project_code FROM completed_feasibilities WHERE report_url=? AND dataset_url=? ORDER BY created_at,id LIMIT 1').bind(reportUrl,input.datasetUrl).first<{id:string;project_code:string}>();
+  if(existing)return c.json({id:existing.id,projectCode:existing.project_code,notified:0,emailQueued:0,intakeReview:['These links were already saved; no duplicate study or email was created.']});
+ }
  if(!saved)return c.json({error:reserved?'This reserved ID is missing or already linked to a study.':'That project ID is already in the library.'},409);
- return c.json({id,projectCode:saved.project_code,notified:notify.length,emailQueued:input.emailNotify.length},201);
+ return c.json({id,projectCode:saved.project_code,notified:notify.length,emailQueued:emailRecipients.length,intakeReview},201);
 });
 feasibilityLibrary.get('/native-reports',async c=>{
  const parsed=completedFeasibilityFilter.safeParse(c.req.query());
@@ -137,13 +160,13 @@ feasibilityLibrary.post('/notices/:id/read',async c=>{
 feasibilityLibrary.patch('/:id/details', async c=>{
  const parsed=completedFeasibilityAttribution.safeParse(await c.req.json().catch(()=>null));
  if(!parsed.success)return c.json({error:'Check the selected modalities, complexity, name, and TIE estimate.'},400);
- const {revision,performedBy,tieMonths,comment,reportText,resources,modalities,complexity}=parsed.data, db=c.env.DB,id=c.req.param('id'),now=new Date().toISOString();
+ const {revision,performedBy,tieMonths,comment,reportText,resources,modalities,complexity,title,reportUrl}=parsed.data, db=c.env.DB,id=c.req.param('id'),now=new Date().toISOString();
  const row=await db.prepare('SELECT title,summary,domain,modality,modalities_json,tie_months FROM completed_feasibilities WHERE id=?').bind(id).first<{title:string;summary:string;domain:string;modality:string;modalities_json:string|null;tie_months:number|null}>();
  if(!row)return c.json({error:'Project not found.'},404);
  if(tieMonths!==null&&tieMonths>12&&tieMonths!==row.tie_months)return c.json({error:'An updated TIE estimate cannot exceed 12 months.'},400);
- const keywords=reportText?studyKeywords(row.title,row.domain,modalities?.join(' ')??row.modalities_json??row.modality,row.summary,reportText):null;
- const statements=[db.prepare('UPDATE completed_feasibilities SET performed_by=?,tie_months=?,keywords=COALESCE(?,keywords),resource_links=COALESCE(?,resource_links),modality=COALESCE(?,modality),modalities_json=COALESCE(?,modalities_json),complexity=CASE WHEN ? THEN ? ELSE complexity END,updated_at=?,revision=revision+1 WHERE id=? AND revision=?')
-  .bind(performedBy,tieMonths,keywords,resources?JSON.stringify(resources):null,modalities?(modalities.length>1?'Multimodal':modalities[0]):null,modalities?JSON.stringify(modalities):null,Number(complexity!==undefined),complexity??null,now,id,revision)];
+ const keywords=reportText?studyKeywords(title??row.title,row.domain,modalities?.join(' ')??row.modalities_json??row.modality,row.summary,reportText):null;
+ const statements=[db.prepare('UPDATE completed_feasibilities SET performed_by=?,tie_months=?,keywords=COALESCE(?,keywords),title=COALESCE(?,title),report_url=COALESCE(?,report_url),resource_links=COALESCE(?,resource_links),modality=COALESCE(?,modality),modalities_json=COALESCE(?,modalities_json),complexity=CASE WHEN ? THEN ? ELSE complexity END,updated_at=?,revision=revision+1 WHERE id=? AND revision=?')
+  .bind(performedBy,tieMonths,keywords,title??null,reportUrl??null,resources?JSON.stringify(resources):null,modalities?(modalities.length>1?'Multimodal':modalities[0]):null,modalities?JSON.stringify(modalities):null,Number(complexity!==undefined),complexity??null,now,id,revision)];
  if(comment)statements.push(db.prepare('INSERT INTO feasibility_study_comments (id,project_id,author,body,created_at) SELECT ?,?,?,?,? WHERE changes()>0')
  .bind(crypto.randomUUID(),id,c.get('identity').email.toLowerCase(),comment,now));
  const [result]=await db.batch(statements);

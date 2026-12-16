@@ -29,8 +29,7 @@ const dashboardState=`CASE
  WHEN p.stage='failed' THEN 'failed'
  WHEN p.stage='completed' AND p.feasibility='good' THEN
   CASE WHEN NULLIF(TRIM(p.assigned_to),'') IS NOT NULL THEN 'assigned_good'
-       WHEN wr.status='promising' THEN 'unassigned_good' WHEN wr.status='poor' THEN 'poor'
-       ELSE 'needs_publication_review' END
+       ELSE 'unassigned_good' END
  WHEN p.stage='completed' AND p.feasibility='poor' THEN 'poor'
  ELSE 'unprocessed' END`;
 // Use configured interest spelling as the canonical label. Do not infer a category from a title.
@@ -51,16 +50,17 @@ const dashboardInventory=`WITH inventory AS (
  SELECT ${datasetSizeFields},p.id,p.name,${category('p.subject_area')} subject_area,p.stage,p.feasibility,p.assigned_to,
  COALESCE(p.error,r.error) AS error,p.archived_at,p.current_run_id,p.dataset_key,p.quality_override,
  r.job_kind AS current_run_kind,r.status AS current_run_status,r.input_spec,r.config,${measuredAccuracy} AS accuracy,
- ${dashboardState} dashboard_state,'automator' AS source,reg.code AS project_code,reg.study_id AS library_study_id,wr.status AS publication_review_status,p.pitch_status
+ ${dashboardState} dashboard_state,'automator' AS source,reg.code AS project_code,reg.study_id AS library_study_id,linked_study.report_url,wr.status AS publication_review_status,p.pitch_status
  FROM dataset_projects p LEFT JOIN feasibility_runs r ON r.id=p.current_run_id
  LEFT JOIN workshop_publication_reviews wr ON wr.project_id=p.id AND wr.run_id=p.current_run_id
- LEFT JOIN feasibility_project_ids reg ON reg.run_id=r.id WHERE ${dashboardVisible}
+ LEFT JOIN feasibility_project_ids reg ON reg.run_id=r.id
+ LEFT JOIN completed_feasibilities linked_study ON linked_study.id=reg.study_id WHERE ${dashboardVisible}
  UNION ALL
  SELECT NULL,NULL,c.id,c.title,${category('c.domain')},'completed',c.outcome,c.student_name,
  NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
  CASE c.outcome WHEN 'successful' THEN CASE WHEN c.student_name IS NOT NULL THEN 'assigned_good' ELSE 'unassigned_good' END
  WHEN 'unsuccessful' THEN 'poor' ELSE 'unprocessed' END,
- 'staff',c.project_code,c.id,NULL,c.pitch_status
+ 'staff',c.project_code,c.id,c.report_url,NULL,c.pitch_status
  FROM completed_feasibilities c
  WHERE LOWER(c.title) NOT LIKE '%release smoke%' AND LOWER(TRIM(c.domain)) NOT IN (${dashboardExcludedSubjects})
  AND NOT EXISTS (SELECT 1 FROM feasibility_project_ids linked JOIN dataset_projects p ON p.current_run_id=linked.run_id
@@ -70,7 +70,7 @@ const emptyCounts=():DashboardCounts=>({unassigned_good:0,needs_publication_revi
 export class WorkspaceRepository {
  constructor(readonly env:Env){}
  get workshopReviewEnabled(){return this.env.ENVIRONMENT!=='production'||this.env.WORKSHOP_REVIEW_ENABLED==='true';}
- get dashboardInventory(){return this.workshopReviewEnabled?dashboardInventory:dashboardInventory.replace("ELSE 'needs_publication_review' END","ELSE 'unassigned_good' END");}
+ get dashboardInventory(){return dashboardInventory;}
  statement(sql:string,...args:unknown[]){return this.env.DB.prepare(sql).bind(...args);}
  async all(sql:string,...args:unknown[]):Promise<Row[]>{return (await this.statement(sql,...args).all<Row>()).results;}
  first(sql:string,...args:unknown[]){return this.statement(sql,...args).first<Row>();}
@@ -84,12 +84,12 @@ export class WorkspaceRepository {
  async saveSetting(id:string,kind:string,config:Row,actor:string){const existing=await this.first('SELECT kind FROM workspace_settings WHERE id=?',id);if(existing&&existing.kind!==kind)throw new AppError(409,'conflict','This identifier is already used by another setting');const now=timestamp();await this.env.DB.batch([this.statement('INSERT INTO workspace_settings(id,kind,name,config,created_at,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,config=excluded.config,updated_at=excluded.updated_at WHERE kind=excluded.kind',id,kind,config.name,JSON.stringify(config),now,now),this.statement('INSERT INTO workspace_activity(entity_id,actor,action,status,details,created_at) VALUES(?,?,?,\'completed\',?,?)',id,actor,kind+'_saved',JSON.stringify(config),now)]);return {id,...config};}
  dataset(id:string){return this.first(`SELECT p.*,${invalidResult} AS invalid_result,${datasetSizeFields},${measuredAccuracy} AS accuracy,r.status AS current_run_status,r.job_kind AS current_run_kind,COALESCE(json_extract(r.input_spec,'$.qualityThreshold'),p.quality_threshold) AS measured_threshold FROM dataset_projects p LEFT JOIN feasibility_runs r ON r.id=p.current_run_id WHERE p.id=?`,id);}
  async dashboard():Promise<DashboardData>{
-  const groups=await this.all(` ${this.dashboardInventory} SELECT subject_area subject,dashboard_state state,COUNT(*) count FROM inventory GROUP BY subject,state`);
+  const groups=await this.all(` ${this.dashboardInventory} SELECT subject_area subject,dashboard_state state,source,COUNT(*) count FROM inventory GROUP BY subject,state,source`);
   const interests=await this.all(`SELECT DISTINCT ${category('outer_interest.name')} name FROM workspace_settings outer_interest WHERE kind='interest' AND LOWER(TRIM(outer_interest.name)) NOT IN (${dashboardExcludedSubjects})`);
   const rows=new Map<string,DashboardCounts>();for(const interest of interests)rows.set(interest.name,emptyCounts());
-  const totals=emptyCounts();
-  for(const group of groups){const state=dashboardStates.find(s=>s===group.state)!;const row=rows.get(group.subject)??emptyCounts();row[state]+=group.count;row.total+=group.count;rows.set(group.subject,row);totals[state]+=group.count;totals.total+=group.count;}
-  return {rows:Array.from(rows,([subject,counts])=>({subject,...counts})).sort((a,b)=>a.subject.localeCompare(b.subject)),totals};
+  const totals=emptyCounts(),goodBySource={staff:0,automator:0};
+  for(const group of groups){const state=dashboardStates.find(s=>s===group.state)!;const row=rows.get(group.subject)??emptyCounts();row[state]+=group.count;row.total+=group.count;rows.set(group.subject,row);totals[state]+=group.count;totals.total+=group.count;if(state==='assigned_good'||state==='unassigned_good')goodBySource[group.source==='staff'?'staff':'automator']+=group.count;}
+  return {rows:Array.from(rows,([subject,counts])=>({subject,...counts})).sort((a,b)=>a.subject.localeCompare(b.subject)),totals,goodBySource};
  }
  async dashboardDatasets(q:z.infer<typeof dashboardQuery>){
   const conditions:string[]=[],args:unknown[]=[];
@@ -255,12 +255,12 @@ export class WorkspaceRepository {
  pendingExecutions(){return this.all("SELECT * FROM automation_executions WHERE status='pending' ORDER BY created_at LIMIT 10");}
  completeExecution(id:string){return this.run("UPDATE automation_executions SET status='dispatched' WHERE id=?",id);}
  async usable(interestId:string,subject:string){
- const r=await this.first(this.dashboardInventory+` SELECT COUNT(*) AS n FROM inventory WHERE dashboard_state='unassigned_good' AND (LOWER(TRIM(subject_area))=LOWER(TRIM(?)) OR (source='automator' AND EXISTS (SELECT 1 FROM dataset_projects p WHERE p.id=inventory.id AND p.interest_id=?)))`,subject,interestId);
+ const r=await this.first(this.dashboardInventory+` SELECT COUNT(*) AS n FROM inventory WHERE dashboard_state='unassigned_good' AND (?=0 OR source='staff' OR publication_review_status='promising') AND (LOWER(TRIM(subject_area))=LOWER(TRIM(?)) OR (source='automator' AND EXISTS (SELECT 1 FROM dataset_projects p WHERE p.id=inventory.id AND p.interest_id=?)))`,Number(this.workshopReviewEnabled),subject,interestId);
  return r?.n??0;
  }
  async pendingPublicationCount(subject:string){
  if(!this.workshopReviewEnabled)return 0;
- const r=await this.first(this.dashboardInventory+` SELECT COUNT(*) AS n FROM inventory WHERE LOWER(TRIM(subject_area))=LOWER(TRIM(?)) AND dashboard_state='needs_publication_review' AND (publication_review_status IS NULL OR publication_review_status IN ('queued','running'))`,subject);
+ const r=await this.first(this.dashboardInventory+` SELECT COUNT(*) AS n FROM inventory WHERE LOWER(TRIM(subject_area))=LOWER(TRIM(?)) AND dashboard_state='unassigned_good' AND source='automator' AND (publication_review_status IS NULL OR publication_review_status IN ('queued','running'))`,subject);
  return r?.n??0;
  }
  async backlog(subject:string){const datasets=await this.all("SELECT p.* FROM dataset_projects p WHERE subject_area=? AND archived_at IS NULL AND (stage IN ('fetch_queued','fetching') OR (dataset_key IS NOT NULL AND stage IN ('fetched','analysis_queued','analyzing') AND NOT EXISTS(SELECT 1 FROM feasibility_runs r WHERE r.project_id=p.id AND r.job_kind='analysis' AND r.status IN ('completed','failed')))) ORDER BY fetched_at,created_at,id",subject);

@@ -64,3 +64,9 @@ A study without a recorded TIE or target submission date is omitted when that fi
 
 ### Comparing image-classification scores
 Completed analysis runs show the method actually used, including the frozen ResNet-18/ridge screen or full ResNet-152 fine-tune. Open the comparison panel and paste another run's ID to check whether saved holdout images and labels match. A matching fingerprint is not proof of identical training data or independent sites; use an explicit grouped split when a dataset has related images. Missing or invalid manifests are shown as unverified.
+
+### Completed study uploads and dashboard counts
+- Open a staff-study report directly from the Dashboard drilldown or through Completed Feasibilities. Existing Drive permissions still apply. In **Edit details**, correct the study title or replace an outdated report link.
+- **Good · assigned** and **Good · unassigned** refer to technical feasibility, not publication readiness. The dashboard counts staff uploads and Automator results separately. Withdrawn results do not count as Good.
+- **Submit feasibility** needs only the report and dataset links. The app records the signed-in submitter. If the report requires sign-in, use the optional private excerpt for automatic field inference, or save the links and fill missing details later. A supported explicit report line, such as `TIE basis: one public dataset + machine learning`, can populate the rule-based estimate. Unsupported evidence leaves TIE unassessed.
+- Email preview is optional, including for detailed notices; if shown, a stale preview must not be sent. Automatic link-only notices are off unless `COMPLETED_STUDY_UPLOAD_NOTIFY_TO` is configured for an approved staff group. Automatic notices never replay old uploads.

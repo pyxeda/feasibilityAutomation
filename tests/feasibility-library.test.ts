@@ -420,3 +420,19 @@ describe('TIE and publication',()=>{
   expect(expiryDate('2024-02-29','custom_data')).toBe('2025-02-28');
  });
 });
+
+it('saves two links in one step, attributes to the signed-in user, and optionally queues one link-only group notice',async()=>{
+ const {send,env,sqlite}=scenario({send:async()=>({messageId:'fixture'})} as unknown as Env['STUDY_EMAIL']);
+ env.COMPLETED_STUDY_UPLOAD_NOTIFY_TO='feasibility-uploads@pyxeda.ai';
+ const added=await send('','POST',{quickImport:true,reportUrl:'https://docs.google.com/document/d/example-document-id/edit',datasetUrl:'https://example.test/dataset',excerpt:'Project title: EdTech Fixture\nModalities: Image, Text\nTIE basis: one public dataset + machine learning'});
+ expect(added.status).toBe(201);
+ const body=await added.json() as {id:string;emailQueued:number};
+ expect(body.emailQueued).toBe(1);
+ const duplicate=await send('','POST',{quickImport:true,reportUrl:'https://docs.google.com/document/d/example-document-id/edit',datasetUrl:'https://example.test/dataset',excerpt:'Duplicate content'});
+ expect(await duplicate.json()).toMatchObject({id:body.id,emailQueued:0});
+ expect(sqlite.prepare('SELECT owner,title,tie_months,modalities_json FROM completed_feasibilities WHERE id=?').get(body.id)).toMatchObject({owner:'ops@example.test',title:'EdTech Fixture',tie_months:3,modalities_json:'["Image","Text"]'});
+ expect(sqlite.prepare('SELECT recipient,approved_text FROM feasibility_email_outbox WHERE project_id=?').all(body.id)).toEqual([{recipient:'feasibility-uploads@pyxeda.ai',approved_text:null}]);
+ expect((await send('/'+body.id+'/details','PATCH',{revision:0,title:'EdTech revised'})).status).toBe(200);
+ expect(sqlite.prepare('SELECT title FROM completed_feasibilities WHERE id=?').get(body.id)).toMatchObject({title:'EdTech revised'});
+ expect((await send('/'+body.id+'/details','PATCH',{revision:0,title:'Stale change'})).status).toBe(409);
+});

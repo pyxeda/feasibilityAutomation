@@ -35,3 +35,9 @@ describe('two-link report intake',()=>{
   expect(f).toHaveBeenCalledTimes(2);
  });
 });
+
+it('uses positive, explicit TIE basis evidence and preserves unknowns',()=>{
+ const r=reportDraft('Landfill\nModalities: Image, Text\nTIE basis: two merged public datasets + ML + planned hardware',[]);
+ expect(r).toMatchObject({basis:'merged_ml_hw',modalities:['Image','Text']});
+ expect(reportDraft('One public dataset may be useful; further work is needed.',[]).basis).toBeNull();
+});

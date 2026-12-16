@@ -54,14 +54,14 @@ const attributionFields={
  tieMonths:z.number().min(0.1).max(120).nullable().default(null),
 };
 const emailList=z.array(z.email().max(254).transform(s=>s.toLowerCase())).max(12).default([]).transform(items=>[...new Set(items)]);
-export const completedFeasibilityAttribution=z.object({revision:z.number().int().nonnegative(),...attributionFields,...classificationFields,comment:studyComment,reportText,resources:resources.optional()}).strict();
+export const completedFeasibilityAttribution=z.object({revision:z.number().int().nonnegative(),...attributionFields,...classificationFields,title:text(160).optional(),reportUrl:report.optional(),comment:studyComment,reportText,resources:resources.optional()}).strict();
 export const completedFeasibilityInput=z.object({
  projectCode:z.string().trim().min(3).max(64).regex(/^[a-z0-9][a-z0-9_-]*$/i,'Use letters, numbers, hyphens or underscores.').transform(s=>s.toUpperCase()).optional(),
  title:text(160),modality:z.enum(modalities).optional(),...classificationFields,domain:text(80),reportUrl:report.optional(),datasetUrl:dataset,
  uploadedReport:z.object({filename:text(100).regex(/^[\w .()-]+\.(txt|md)$/i,'Choose a .txt or .md file with a simple name.'),content:z.string().min(1).max(16000).refine(s=>!!s.trim(),'The report must contain text.')}).strict().optional(),
  outcome:outcomeSchema.default('not_assessed'),summary:z.string().trim().max(1600).default(''),
  ...attributionFields,tieBasis:tieBasis.optional(),tieEvidence:z.string().trim().max(600).default(''),notify:emailList,emailNotify:emailList,comment:studyComment,reportText,resources:resources.default([]),
- emailMode:z.enum(['link','details']).default('link'),emailPreview:z.string().max(6000).optional(),
+ emailMode:z.enum(['link','details']).default('link'),emailPreview:z.string().max(6000).optional(),skipEmailPreview:z.boolean().optional(),
 }).strict().refine(v=>Boolean(v.modalities||v.modality),'Choose at least one modality.').refine(v=>!(v.reportUrl&&v.uploadedReport),'Enter a Google Doc link or upload a report, not both.').refine(v=>!v.tieBasis||!!v.tieEvidence,'Record the evidence for the selected TIE basis.');
 export const completedFeasibilityFilter=z.object({
  q:z.string().trim().max(120).default(''),modality:z.enum(modalities).optional(),complexity:z.enum(complexities).optional(),

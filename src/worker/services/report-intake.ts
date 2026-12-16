@@ -1,3 +1,4 @@
+import {tieBases} from '../../shared/study-publication';
 import {modalities} from '../../shared/feasibility-library';
 
 export async function fetchReportText(reportUrl:string):Promise<string> {
@@ -39,8 +40,14 @@ export function reportDraft(content:string,domains:string[]){
  const domain=exact??(candidates.length===1?candidates[0]:'');
  const listed=label(/^modalit(?:y|ies)\s*:\s*(.+)$/i);
  const recognized=modalities.filter(m=>listed.split(/[,;]/).some(s=>s.trim().toLowerCase()===m.toLowerCase()));
- const selected=recognized.length?recognized:/\b(images?|imaging|pixels?|tiff)\b/.test(evidence)?['Image']:[];
+ const hintsByModality={Image:/\b(images?|imaging|pixels?|tiff)\b/,Text:/\b(text classification|documents? corpus|transcripts?|language modeling)\b/,Audio:/\b(audio recordings?|speech recognition|sound clips)\b/,Video:/\b(video clips|video frames|video classification)\b/,Tabular:/\b(tabular data|structured CSV|feature columns)\b/,'Time series':/\b(time.series data|timeseries|temporal sensor readings)\b/};
+ const selected=recognized.length?recognized:Object.entries(hintsByModality).filter(([,re])=>re.test(evidence)).map(([name])=>name);
+ const basisEvidence=label(/^(?:project basis|TIE basis)\s*:\s*(.+)$/i);
+ const publishedSource=/\bpublic dataset\b/i.test(basisEvidence), ml=/\b(?:ML|machine learning)\b/i.test(basisEvidence), hardware=/\b(?:planned hardware|with hardware|and hardware|\+ hardware)\b/i.test(basisEvidence), merged=/\b(?:merged|merge)\b/i.test(basisEvidence)&&/\b(?:two|three|[2-9]|[1-9]\d+)\b/.test(basisEvidence);
+ const basis:keyof typeof tieBases|null=/\bcustom data(?:set)?\b/i.test(basisEvidence)&&!publishedSource?'custom_data'
+  :ml&&/\bpublic datasets?\b/i.test(basisEvidence)&&merged?(hardware?'merged_ml_hw':'merged_ml')
+  :ml&&publishedSource&&/\b(?:one|single|1)\b/i.test(basisEvidence)&&!merged?(hardware?'public_ml_hw':'public_ml'):null;
  const performedBy=label(/^(?:performed by|prepared by|author)\s*:\s*(.+)$/i).slice(0,120);
- return {title,domain,domains,modalities:selected,summary:cover,performedBy,outcome:'not_assessed' as const,
-  review:['Confirm the proposed domain and modality.','Publication readiness, outcome and TIE are not inferred from a report alone.',...(!performedBy?['No named author was found.']:[])]};
+ return {title,domain,domains,modalities:selected,summary:cover,performedBy,basis,basisEvidence:basis?basisEvidence.slice(0,600):'',outcome:'not_assessed' as const,
+  review:['Confirm the proposed domain and modality.','Publication readiness and outcome require staff review. TIE requires explicit project-basis evidence.',...(!performedBy?['No named author was found.']:[])]};
 }

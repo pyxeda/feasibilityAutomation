@@ -31,10 +31,11 @@ function fixture(){
 describe('shared dataset workflow',()=>{
  it('partitions dashboard records and matches every cell, row, column and grand total drill-down',async()=>{
   const f=fixture();await f.interest();
-  const states=[['completed','good',null,null,'needs_publication_review'],['analyzing','good','Student',null,'in_progress'],['fetched','unknown',null,null,'unprocessed'],['failed','good',null,null,'failed'],['completed','poor',null,null,'poor'],['completed','good','Student',null,'assigned_good'],['analyzing','good','Student','2026-11-01','archived'],['discovered','unknown',null,null,'unprocessed']];
+  const states=[['completed','good',null,null,'unassigned_good'],['analyzing','good','Student',null,'in_progress'],['fetched','unknown',null,null,'unprocessed'],['failed','good',null,null,'failed'],['completed','poor',null,null,'poor'],['completed','good','Student',null,'assigned_good'],['analyzing','good','Student','2026-11-01','archived'],['discovered','unknown',null,null,'unprocessed']];
   for(let i=0;i<states.length;i++){await f.project('matrix'+i);const [stage,quality,assigned,archived]=states[i];await f.service.repo.run('UPDATE dataset_projects SET stage=?,feasibility=?,assigned_to=?,archived_at=?,subject_area=?,dataset_key=NULL WHERE id=?',stage,quality,assigned,archived,i%2?'Legacy':'Plants','matrix'+i);}
   const matrix=await (await f.request('/dashboard')).json() as any;
-  expect(matrix.totals).toEqual({unassigned_good:0,needs_publication_review:1,in_progress:1,unprocessed:2,failed:1,poor:1,assigned_good:1,archived:1,total:8});
+  expect(matrix.totals).toEqual({unassigned_good:1,needs_publication_review:0,in_progress:1,unprocessed:2,failed:1,poor:1,assigned_good:1,archived:1,total:8});
+  expect(matrix.goodBySource).toEqual({staff:0,automator:2});
   expect(matrix.rows.some((r:any)=>r.total===0)).toBe(true);
   for(const row of [...matrix.rows,{subject:undefined,...matrix.totals}]){
    for(const state of ['unassigned_good','needs_publication_review','in_progress','unprocessed','failed','poor','assigned_good','archived',undefined]){
@@ -723,7 +724,7 @@ it('publishes one leased current-run review, preserves technical status and bloc
  await repo.finish(job,'poor',{rationale:'Not supported'});
  expect((await repo.get('review-job'))?.status).toBe('poor');
  expect((await f.service.repo.dataset('review-job'))?.feasibility).toBe('good');
- expect((await f.service.repo.dashboard()).totals.poor).toBe(1);
+ expect((await f.service.repo.dashboard()).totals.unassigned_good).toBe(1);
  expect(await f.service.preview(rule)).toMatchObject({usable:0,downloads:1});
 });
 

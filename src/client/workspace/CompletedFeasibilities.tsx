@@ -82,6 +82,10 @@ export function CompletedFeasibilities(){
   const reportUrl=value(v,'report'),datasetUrl=value(v,'dataset');
   setError('');setBusy(true);
   try{
+   if((event.nativeEvent as SubmitEvent).submitter?.getAttribute('value')!=='review'){
+    const result=await request<{projectCode:string;intakeReview:string[]}>('',json('POST',{quickImport:true,reportUrl,datasetUrl,excerpt:value(v,'excerpt')||undefined}));
+    setCreating(false);setPaste(false);setPdfText('');setPdfNote('');resetFilters();setQ(result.projectCode);setFeedback([result.projectCode+' added.',...result.intakeReview].join(' '));setRevision(x=>x+1);return;
+   }
    const draft=await request<NonNullable<typeof intake>>('/report-intake',json('POST',{reportUrl,datasetUrl,excerpt:value(v,'excerpt')||undefined}));
    setIntake({...draft,reportUrl,datasetUrl});
   }catch(e){setError(message(e));setPaste(true);}finally{setBusy(false);}
@@ -138,11 +142,11 @@ export function CompletedFeasibilities(){
     uploadedReport={filename:file.name,content};
    }
    const email=recipients(val('emailNotify')),draft=rich&&email.length?studyEmailText(previewInput(values)):undefined;
-   if(draft&&(!preview||preview.text!==draft||preview.to!==email.join(', '))){setError('Review the email preview before saving with details.');return;}
+   if(draft&&preview&&(preview.text!==draft||preview.to!==email.join(', '))){setError('Review the email preview before saving with details.');return;}
    const result=await request<{id:string;projectCode:string;notified:number;emailQueued:number}>('',json('POST',{
     projectCode:val('code').trim()||undefined,title:val('title'),modalities:values.getAll('modalities'),complexity:val('complexity')||null,domain:val('domain'),reportUrl:val('report').trim()||undefined,uploadedReport,
     datasetUrl:val('dataset'),outcome:val('outcome'),summary:val('summary'),performedBy:val('performedBy'),tieMonths:tie(values.get('tieMonths')),tieBasis:val('tieBasis')||undefined,tieEvidence:val('tieEvidence'),
-    notify:recipients(val('notify')),emailNotify:email,emailMode:rich?'details':'link',emailPreview:draft,
+    notify:recipients(val('notify')),emailNotify:email,emailMode:rich?'details':'link',emailPreview:preview?draft:undefined,skipEmailPreview:rich&&!preview,
     comment:val('comment'),reportText:val('reportText'),resources:parseResources(values.get('resources')),
    }));
    setCreating(false);setIntake(null);setManual(false);setPaste(false);setPdfText('');setPdfNote('');setCode('');setRich(false);setPreview(null);resetFilters();setQ(result.projectCode);
@@ -156,7 +160,7 @@ export function CompletedFeasibilities(){
   const form=new FormData(event.currentTarget);
   setBusy(true);setError('');setFeedback('');
   try{
-   await request('/'+details.id+'/details',json('PATCH',{revision:details.revision,modalities:form.getAll('modalities'),complexity:value(form,'complexity')||null,performedBy:String(form.get('performedBy')??''),tieMonths:tie(form.get('tieMonths')),comment:value(form,'comment'),reportText:value(form,'reportText'),resources:parseResources(form.get('resources'))}));
+   await request('/'+details.id+'/details',json('PATCH',{revision:details.revision,title:value(form,'title'),reportUrl:value(form,'reportUrl')||undefined,modalities:form.getAll('modalities'),complexity:value(form,'complexity')||null,performedBy:String(form.get('performedBy')??''),tieMonths:tie(form.get('tieMonths')),comment:value(form,'comment'),reportText:value(form,'reportText'),resources:parseResources(form.get('resources'))}));
    setFeedback(details.project_code+' details saved.');setDetails(null);setRevision(x=>x+1);
   }catch(e){setError(message(e));}finally{setBusy(false);}
  }
@@ -201,20 +205,21 @@ export function CompletedFeasibilities(){
   {error&&<p className="notice error" role="alert">{error} <button type="button" className="quiet" disabled={busy} onClick={()=>{setError('');setSelected(null);setEditingOutcome(null);setDetails(null);setRevision(x=>x+1);}}>Refresh list</button></p>}
    {creating&&!manual&&!intake&&<form className="panel" onSubmit={extract} aria-label="Import feasibility report">
     <h2>Import a feasibility report</h2>
-    <p className="muted">Add two links to prepare a draft. Review the suggested fields before saving. No training, notifications, or sharing changes occur.</p>
+    <p className="muted">Add both links and submit. Your signed-in account is recorded as submitter. Readable reports fill supported fields; missing information is marked for review.</p>
     <label>Report URL (Google Doc or Drive file)<input name="report" type="url" required maxLength={1500}/></label>
     <label>Dataset URL<input name="dataset" type="url" required maxLength={1500}/></label>
     <button type="button" className="quiet" onClick={()=>setPaste(!paste)}>{paste?'Hide report excerpt':'Use a private report or PDF'}</button>
     {paste&&<>
      <label>Read a local PDF<input type="file" accept=".pdf,application/pdf" disabled={busy||pdfReading} onChange={e=>{void readPdf(e.currentTarget.files?.[0]);e.currentTarget.value='';}}/></label>
-     <p className="muted">The PDF stays on this device. Only the excerpt is sent to Feasibility Automator when you click Read report.</p>
+     <p className="muted">The PDF stays on this device. Only the excerpt is sent to Feasibility Automator when you submit or review the report.</p>
      {(pdfReading||pdfNote)&&<p role="status">{pdfReading?'Reading PDF…':pdfNote}</p>}
      <label>Report excerpt<textarea name="excerpt" maxLength={16000} value={pdfText} onChange={e=>setPdfText(e.target.value)}/></label>
     </>}
-    <button className="primary" disabled={busy||pdfReading}>{busy?'Reading…':'Read report'}</button>
+    <button className="primary" disabled={busy||pdfReading}>{busy?'Working…':'Submit feasibility'}</button>
+    <button className="quiet" type="submit" value="review" disabled={busy||pdfReading}>Review before submitting</button>
     <button className="quiet" type="button" disabled={busy} onClick={()=>{setError('');setManual(true);}}>Use manual entry</button>
    </form>}
-  {creating&&(manual||intake)&&<form className="panel" onSubmit={add} onChange={()=>setPreview(null)} aria-label="Add completed study">
+  {creating&&(manual||intake)&&<form className="panel" onSubmit={add} aria-label="Add completed study">
    <h2>{intake?'Review imported study':'Add a completed study'}</h2>
    {intake&&<div role="status"><ul>{intake.review.map(note=><li key={note}>{note}</li>)}</ul><button type="button" className="quiet" onClick={()=>setIntake(null)}>Start over</button></div>}<p className="muted">Save links to the completed feasibility report and dataset, including studies that did not pan out. This does not start training or change file sharing.</p>
    <div className="toolbar">
@@ -274,7 +279,10 @@ export function CompletedFeasibilities(){
    <button type="button" className="quiet" onClick={resetFilters}>Clear filters</button>
   </div></section>
   {details&&<form className="panel" onSubmit={saveDetails} aria-label="Edit study details" key={details.id}>
-   <h2>Edit study details</h2><p>{details.title} · {details.project_code}</p>
+   <h2>Edit study details</h2><p>{details.project_code}</p>
+   <label>Project title<input name="title" defaultValue={details.title} maxLength={160} required/></label>
+   <p><a href={details.report_url} target="_blank" rel="noopener noreferrer">Open feasibility report</a> · <a href={details.dataset_url} target="_blank" rel="noopener noreferrer">Open dataset</a></p>
+   <label>Replace report link (optional)<input name="reportUrl" type="url" maxLength={1500}/></label>
    <ClassificationFields study={details}/>
    <StudyDetailsFields study={details}/>
    <label>Comment on this update<textarea name="comment" maxLength={1200}/></label><SearchMaterials study={details}/><StudyComments id={details.id}/>
