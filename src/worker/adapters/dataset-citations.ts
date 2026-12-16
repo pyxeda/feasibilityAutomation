@@ -71,6 +71,13 @@ async function liveSourceCitations(provider:unknown,repository:unknown,fetcher:t
 const verifiedPotatoCard='rizwan123456789/potato-disease-leaf-datasetpld';
 export async function sourceCitations(provider:unknown,repository:unknown,fetcher:typeof fetch=fetch):Promise<SourceCitations>{
  const live=await liveSourceCitations(provider,repository,fetcher);
+ // This publisher's Data availability section directly names the exact public
+ // dataset slug. The paper's archived test data do not establish a matched split.
+ if(provider==='kaggle'&&typeof repository==='string'&&repository.toLowerCase()==='rahulmakwana/american-sign-language-recognition'){
+  const sourceUrl='https://www.kaggle.com/datasets/rahulmakwana/american-sign-language-recognition';
+  const paper:ResearchPaper={id:'P1',title:'A novel model for expanding horizons in sign Language recognition',url:'https://doi.org/10.1038/s41598-025-09643-2',year:2025,venue:'Scientific Reports',abstract:'',basis:'use_evidence',sourceUrl,evidence:'The publisher’s Data availability section identifies this exact Kaggle dataset. Authors separately archived their test data. Dataset version, classes, split, and metric comparability with this run are not verified.'};
+  return {...live,status:live.status==='matched'?'matched':'verified_snapshot',sourceUrl,papers:[paper,...live.papers.filter(p=>p.url!==paper.url)].map((p,i)=>({...p,id:'P'+(i+1)}))};
+ }
  if(live.status!=='unavailable'||provider!=='kaggle'||typeof repository!=='string'||repository.toLowerCase()!==verifiedPotatoCard)return live;
  const sourceUrl='https://www.kaggle.com/datasets/'+verifiedPotatoCard;
  return {status:'verified_snapshot',sourceUrl,papers:[{id:'P1',title:'Multi-Level Deep Learning Model for Potato Leaf Disease Recognition',url:'https://doi.org/10.3390/electronics10172064',year:2021,abstract:'',venue:'Electronics',basis:'source_citation',sourceUrl,evidence:'Verified December 16, 2026: the Kaggle version 1 card reproduces passages from the publisher’s abstract, confirmed through Crossref. The live provider could not be rechecked here. Dataset version within the study and comparable experimental split are not verified.'}]};
@@ -79,5 +86,5 @@ export async function sourceCitations(provider:unknown,repository:unknown,fetche
 export function withSourceCitations<T extends {papers:ResearchPaper[];provider:string}>(search:T,citations:SourceCitations):T{
  if(!citations.papers.length)return search;
  const linked=new Set(citations.papers.map(p=>p.url.toLowerCase()));
- return {...search,provider:'Kaggle source card + '+search.provider,papers:[...citations.papers,...search.papers.filter(p=>!linked.has(p.url.toLowerCase()))].map((p,i)=>({...p,id:'P'+(i+1)}))};
+ return {...search,provider:'Dataset citation verification + '+search.provider,papers:[...citations.papers,...search.papers.filter(p=>!linked.has(p.url.toLowerCase()))].map((p,i)=>({...p,id:'P'+(i+1)}))};
 }

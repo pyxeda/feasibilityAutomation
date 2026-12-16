@@ -37,3 +37,12 @@ describe('dataset card citations',()=>{
   expect((await sourceCitations('kaggle',repository,generic as unknown as typeof fetch)).papers).toEqual([]);
  });
 });
+
+it('retains directly verified same-dataset ASL evidence even if the Kaggle API is down',async()=>{
+ const offline=async()=>new Response('Unavailable',{status:503});
+ const result=await sourceCitations('kaggle','rahulmakwana/american-sign-language-recognition',offline as typeof fetch);
+ expect(result).toMatchObject({status:'verified_snapshot',papers:[{
+  url:'https://doi.org/10.1038/s41598-025-09643-2',basis:'use_evidence',evidence:expect.stringContaining('comparability with this run are not verified')
+ }]});
+ expect((await sourceCitations('kaggle','different/american-sign-language-recognition',offline as typeof fetch)).papers).toHaveLength(0);
+});

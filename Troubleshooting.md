@@ -81,3 +81,10 @@ If the public providers cannot be reached, the exact Potato Disease Leaf Dataset
 
 ### A study has links or addresses in its notes
 Save the study normally. If optional detailed email would include a link, address, or possible key, the app preserves the complete study and queues the standard link-only notice instead. The preview and save confirmation say when that happens. Notices never grant access to the study or its attachments. Invalid URLs and stale detailed-email previews still receive a separate message.
+
+Publication review has two distinct outcomes: **Needs publication review** may
+mean research executed but comparable evidence was insufficient; **Review
+incomplete** means literature retrieval, automated assessment, or worker
+processing failed. Verified references retrieved before an assessment error
+remain available as partial evidence, not as a publication verdict. The
+Technical Good label and measured run are unchanged.

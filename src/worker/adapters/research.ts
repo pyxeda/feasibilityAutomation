@@ -57,7 +57,7 @@ export async function searchWithDatasetCitation(queries:string[],provider:unknow
  if(literature.status==='fulfilled')return citations.status==='fulfilled'?withSourceCitations(literature.value,citations.value):literature.value;
  if(citations.status==='fulfilled'&&citations.value.papers.length){
   const now=new Date(),throughDate=now.toISOString().slice(0,10);
-  return withSourceCitations({papers:[],provider:'Crossref source verification only (related search unavailable)',queries,fromDate:throughDate,throughDate,searchedAt:now.toISOString(),examined:0,totalResults:0},citations.value);
+  return withSourceCitations({papers:[],provider:'Dataset citation evidence only (related literature search unavailable)',queries,fromDate:throughDate,throughDate,searchedAt:now.toISOString(),examined:0,totalResults:0},citations.value);
  }
  throw literature.reason;
 }
