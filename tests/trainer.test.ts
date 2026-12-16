@@ -155,6 +155,6 @@ it('automatically exports measured qualifying runs after freeing the trainer, wi
  expect(f.container.destroy).toHaveBeenCalledOnce();
  await Promise.all(f.background);
  expect(f.artifacts.put.mock.calls.map(c=>c[0])).toEqual(expect.arrayContaining([
-  'runs/qualified/deliverables/v1/feasibility-report.pdf','runs/qualified/deliverables/v1/feasibility-notebook.ipynb',
+  'runs/qualified/deliverables/v2/feasibility-report.pdf','runs/qualified/deliverables/v1/feasibility-notebook.ipynb',
  ]));
 });
