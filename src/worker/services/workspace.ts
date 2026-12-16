@@ -138,8 +138,9 @@ export class WorkspaceService {
  async preview(rule:RuleConfig){const interest=await this.repo.setting(rule.interestId,'interest');if(!interest)return fail('Interest no longer exists',400);const backlog=await this.repo.backlog(interest.name as string),reserved=await this.repo.reservations(rule.interestId);const outstanding=backlog.count+reserved;
  if(rule.inventory==='usable'){
  const usable=await this.repo.usable(rule.interestId,interest.name as string);
- const downloads=usable<rule.target?Math.min(rule.maxDatasets,rule.maxAnalyses):0;
- return {outstanding,usable,downloads,analysisIds:[] as string[],analyses:0,automaticAnalysesReserved:downloads,reason:usable>=rule.target?`Ready usable count ${usable} meets target ${rule.target}`:downloads?`Ready usable count ${usable} is below ${rule.target}; request up to ${downloads} new dataset(s)`:'Daily download or analysis capacity is zero'};
+ const reviewing=await this.repo.pendingPublicationCount(interest.name as string);
+ const downloads=usable<rule.target&&reviewing===0?Math.min(rule.maxDatasets,rule.maxAnalyses):0;
+ return {outstanding,usable,downloads,analysisIds:[] as string[],analyses:0,automaticAnalysesReserved:downloads,reason:usable>=rule.target?`Ready usable count ${usable} meets target ${rule.target}`:reviewing?`Waiting for ${reviewing} publication review(s) before replenishing`:downloads?`Ready usable count ${usable} is below ${rule.target}; request up to ${downloads} new dataset(s)`:'Daily download or analysis capacity is zero'};
  }
  const downloads=Math.min(Math.max(0,rule.target-outstanding),rule.maxDatasets,rule.maxAnalyses);const analysisIds=backlog.available.slice(0,Math.max(0,rule.maxAnalyses-downloads)).map(p=>p.id as string);return {outstanding,downloads,analysisIds,analyses:analysisIds.length,automaticAnalysesReserved:downloads,reason:downloads||analysisIds.length?'Work fits the daily limits':'No eligible work within the thresholds and limits'};}
  async executeRule(id:string,actor:string,now=new Date()){return this.locked('orchestration',async()=>{await this.dispatchPendingExecutions();return this.executeRuleLocked(id,actor,now);});}

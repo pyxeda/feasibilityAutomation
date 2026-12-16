@@ -1,3 +1,4 @@
+import {WorkshopPublicationRepository} from '../src/worker/repositories/workshop-publication';
 import {describe,it,expect,vi} from 'vitest';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,readdirSync} from 'node:fs';
@@ -23,7 +24,9 @@ function fixture(){
  const request=(path:string,method='GET',body?:unknown,key?:string)=>app.request('/api'+path,{method,headers:{'Content-Type':'application/json',...(key?{'Idempotency-Key':key}:{})},body:body===undefined?undefined:JSON.stringify(body)},env);
  const project=async(id='dataset1')=>{const p=await service.repo.insertProject(id,'alice@example.com','Flowers','Plants',{provider:'huggingface',repository:'owner/'+id},{});objects.set('snapshot-'+id,'PKxx');await service.repo.run("UPDATE dataset_projects SET stage='fetched',dataset_key=?,fetched_at=? WHERE id=?",'snapshot-'+id,'2026-11-01T10:00:00Z',id);return (await service.repo.dataset(p.id))!;};
  const interest=()=>service.save('interest','plants',{name:'Plants',terms:['flowers'],sourceIds:['huggingface']},'alice@example.com');
- return {sqlite,env,service,request,project,interest,objects,JOBS,start};
+ const markTechnicalGood=async(id:string)=>{await service.queue(id,'analysis','alice@example.com',id+'-run');await service.repo.run("UPDATE feasibility_runs SET status='completed' WHERE id=?",id+'-run');await service.repo.run("UPDATE dataset_projects SET stage='completed',feasibility='good' WHERE id=?",id);};
+ const setPublishable=async(id:string)=>service.repo.run("INSERT INTO workshop_publication_reviews(project_id,run_id,status,requested_by,updated_at) VALUES (?,?,'promising','test','2026-12-15')",id,id+'-run');
+ return {sqlite,env,service,request,project,interest,objects,JOBS,start,markTechnicalGood,setPublishable};
 }
 describe('shared dataset workflow',()=>{
  it('partitions dashboard records and matches every cell, row, column and grand total drill-down',async()=>{
@@ -31,10 +34,10 @@ describe('shared dataset workflow',()=>{
   const states=[['completed','good',null,null,'needs_publication_review'],['analyzing','good','Student',null,'in_progress'],['fetched','unknown',null,null,'unprocessed'],['failed','good',null,null,'failed'],['completed','poor',null,null,'poor'],['completed','good','Student',null,'assigned_good'],['analyzing','good','Student','2026-11-01','archived'],['discovered','unknown',null,null,'unprocessed']];
   for(let i=0;i<states.length;i++){await f.project('matrix'+i);const [stage,quality,assigned,archived]=states[i];await f.service.repo.run('UPDATE dataset_projects SET stage=?,feasibility=?,assigned_to=?,archived_at=?,subject_area=?,dataset_key=NULL WHERE id=?',stage,quality,assigned,archived,i%2?'Legacy':'Plants','matrix'+i);}
   const matrix=await (await f.request('/dashboard')).json() as any;
-  expect(matrix.totals).toEqual({unassigned_good:1,in_progress:1,unprocessed:2,failed:1,poor:1,assigned_good:1,archived:1,total:8});
+  expect(matrix.totals).toEqual({unassigned_good:0,needs_publication_review:1,in_progress:1,unprocessed:2,failed:1,poor:1,assigned_good:1,archived:1,total:8});
   expect(matrix.rows.some((r:any)=>r.total===0)).toBe(true);
   for(const row of [...matrix.rows,{subject:undefined,...matrix.totals}]){
-   for(const state of ['unassigned_good','in_progress','unprocessed','failed','poor','assigned_good','archived',undefined]){
+   for(const state of ['unassigned_good','needs_publication_review','in_progress','unprocessed','failed','poor','assigned_good','archived',undefined]){
     const q=new URLSearchParams();if(row.subject)q.set('subject',row.subject);if(state)q.set('state',state);
     const list=await (await f.request('/dashboard/datasets?'+q)).json() as any;
     expect(list.total).toBe(row[state??'total']);expect(list.datasets).toHaveLength(list.total);
@@ -223,7 +226,7 @@ it('retains the original completion date when a terminal event is delivered agai
 
 it('replenishes usable inventory below five independently of backlog and excludes poor, assigned and archived datasets',async()=>{
  const f=fixture();await f.interest();
- for(let i=0;i<8;i++){await f.project('usable'+i);await f.service.repo.run("UPDATE dataset_projects SET stage='completed',feasibility='good' WHERE id=?",'usable'+i);}
+ for(let i=0;i<8;i++){await f.project('usable'+i);await f.markTechnicalGood('usable'+i);await f.setPublishable('usable'+i);}
  await f.service.repo.run("UPDATE dataset_projects SET feasibility='poor' WHERE id='usable5'");await f.service.repo.run("UPDATE dataset_projects SET archived_at='2026-11-12' WHERE id='usable6'");await f.service.repo.run("UPDATE dataset_projects SET assigned_to='staff@example.com' WHERE id='usable7'");
  const rule=ruleConfig.parse({name:'Daily usable',interestId:'plants',sourceIds:['huggingface'],inventory:'usable',target:5,maxDatasets:1,maxAttempts:3,maxAnalyses:1});
  expect(await f.service.preview(rule)).toMatchObject({usable:5,downloads:0,analyses:0});
@@ -243,7 +246,7 @@ it('waits for a daily rule first date and previews its next local execution',asy
 });
 
 it('supports free-text student assignment, bulk partial results, validation and usable-inventory updates',async()=>{
- const f=fixture();await f.interest();await f.project('student');await f.service.repo.run("UPDATE dataset_projects SET stage='completed',feasibility='good' WHERE id='student'");
+ const f=fixture();await f.interest();await f.project('student');await f.markTechnicalGood('student');await f.setPublishable('student');
  expect(await f.service.repo.usable('plants','Plants')).toBe(1);
  expect((await f.request('/datasets/student/assignment','POST',{studentName:"  Éva O'Connor  "})).status).toBe(200);
  expect((await f.service.repo.dataset('student'))!.assigned_to).toBe("Éva O'Connor");expect(await f.service.repo.usable('plants','Plants')).toBe(0);
@@ -682,4 +685,21 @@ it('returns direct live progress for an authorized run, and not a different owne
  await f.service.repo.run('INSERT INTO feasibility_runs(id,owner,name,config,created_at,updated_at) VALUES(?,?,?,?,?,?)','private','bob@example.com','Private','{}',new Date(now).toISOString(),new Date(now).toISOString());
  expect((await f.request('/feasibility/runs/private/progress')).status).toBe(404);
  expect((await f.request('/feasibility/runs/missing/progress')).status).toBe(404);
+});
+
+it('publishes one leased current-run review, preserves technical status and blocks top-ups during review',async()=>{
+ const f=fixture();await f.interest();await f.project('review-job');await f.markTechnicalGood('review-job');
+ const repo=new WorkshopPublicationRepository(f.env),rule=ruleConfig.parse({name:'Daily usable',interestId:'plants',sourceIds:['huggingface'],inventory:'usable',target:5,maxDatasets:1,maxAttempts:3,maxAnalyses:1});
+ expect(await repo.enqueue('test')).toBe(1);expect(await repo.enqueue('test')).toBe(0);
+ expect(await f.service.preview(rule)).toMatchObject({usable:0,downloads:0});
+ const [job,other]=await Promise.all([repo.claim(),repo.claim()]);
+ expect(job?.run_id).toBe('review-job-run');expect(other).toBeNull();
+ if(!job)throw new Error('expected job');
+ await repo.finish({...job,lease_token:'wrong'},'poor',{rationale:'Not supported'});
+ expect((await repo.get('review-job'))?.status).toBe('running');
+ await repo.finish(job,'poor',{rationale:'Not supported'});
+ expect((await repo.get('review-job'))?.status).toBe('poor');
+ expect((await f.service.repo.dataset('review-job'))?.feasibility).toBe('good');
+ expect((await f.service.repo.dashboard()).totals.poor).toBe(1);
+ expect(await f.service.preview(rule)).toMatchObject({usable:0,downloads:1});
 });

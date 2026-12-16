@@ -241,7 +241,14 @@ export class WorkspaceRepository {
  async saveExecution(id:string,rule:string,date:string,actor:string,plan:unknown){await this.run("INSERT INTO automation_executions(id,rule_id,local_date,actor,plan,status,created_at) VALUES(?,?,?,?,?,'pending',?)",id,rule,date,actor,JSON.stringify(plan),timestamp());}
  pendingExecutions(){return this.all("SELECT * FROM automation_executions WHERE status='pending' ORDER BY created_at LIMIT 10");}
  completeExecution(id:string){return this.run("UPDATE automation_executions SET status='dispatched' WHERE id=?",id);}
- async usable(interestId:string,subject:string){return (await this.first("SELECT COUNT(*) AS n FROM dataset_projects WHERE (interest_id=? OR subject_area=?) AND archived_at IS NULL AND assigned_to IS NULL AND stage='completed' AND feasibility='good' AND dataset_key IS NOT NULL",interestId,subject))?.n??0;}
+ async usable(interestId:string,subject:string){
+ const r=await this.first(dashboardInventory+` SELECT COUNT(*) AS n FROM inventory WHERE dashboard_state='unassigned_good' AND (LOWER(TRIM(subject_area))=LOWER(TRIM(?)) OR (source='automator' AND EXISTS (SELECT 1 FROM dataset_projects p WHERE p.id=inventory.id AND p.interest_id=?)))`,subject,interestId);
+ return r?.n??0;
+ }
+ async pendingPublicationCount(subject:string){
+ const r=await this.first(dashboardInventory+` SELECT COUNT(*) AS n FROM inventory WHERE LOWER(TRIM(subject_area))=LOWER(TRIM(?)) AND dashboard_state='needs_publication_review' AND (publication_review_status IS NULL OR publication_review_status IN ('queued','running'))`,subject);
+ return r?.n??0;
+ }
  async backlog(subject:string){const datasets=await this.all("SELECT p.* FROM dataset_projects p WHERE subject_area=? AND archived_at IS NULL AND (stage IN ('fetch_queued','fetching') OR (dataset_key IS NOT NULL AND stage IN ('fetched','analysis_queued','analyzing') AND NOT EXISTS(SELECT 1 FROM feasibility_runs r WHERE r.project_id=p.id AND r.job_kind='analysis' AND r.status IN ('completed','failed')))) ORDER BY fetched_at,created_at,id",subject);
  const reserved=new Set((await this.all("SELECT item.value AS id FROM automation_executions e,json_each(e.plan,'$.analysisIds') item WHERE e.status='pending'")).map(row=>row.id));
  const available=datasets.filter(p=>p.stage==='fetched'&&!reserved.has(p.id));return {count:datasets.length,available};}

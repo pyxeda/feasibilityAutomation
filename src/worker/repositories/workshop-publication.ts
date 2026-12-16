@@ -26,7 +26,7 @@ export class WorkshopPublicationRepository {
   const at=new Date().toISOString();
   await this.env.DB.prepare(`UPDATE workshop_publication_reviews SET status=?,result_json=?,updated_at=?,lease_token=NULL,lease_until=NULL,next_attempt=?
    WHERE project_id=? AND run_id=? AND lease_token=? AND status='running'
-   AND EXISTS(SELECT 1 FROM dataset_projects p WHERE p.id=project_id AND p.current_run_id=run_id)`)
+   AND EXISTS(SELECT 1 FROM dataset_projects p WHERE p.id=workshop_publication_reviews.project_id AND p.current_run_id=workshop_publication_reviews.run_id)`)
    .bind(status,JSON.stringify(result),at,status==='queued'?new Date(Date.now()+job.attempts*60000).toISOString():null,job.project_id,job.run_id,job.lease_token).run();
  }
  async get(projectId:string){
