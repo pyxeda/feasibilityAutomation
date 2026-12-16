@@ -5,7 +5,7 @@ import {Hono,type MiddlewareHandler} from 'hono';
 import {createRun} from '../../shared/contracts';
 import {findRun,updateRun} from '../repositories/runs';
 import {WorkspaceRepository} from '../repositories/workspace';
-import type {AppBindings} from '../types';
+import type {AppBindings,Env} from '../types';
 import {MultipartDataset} from '../services/multipart-dataset';
 import {startMultipartInput,finishMultipartInput} from '../../shared/multipart-upload';
 export const feasibility=new Hono<AppBindings>();
