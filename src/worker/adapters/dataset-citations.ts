@@ -5,12 +5,19 @@ const clean=(v:unknown)=>typeof v==='string'?v.replace(/<[^>]*>/g,' ').replace(/
 const doiPattern=/^10\.\d{4,9}\/[a-z0-9._;()\/-]{1,160}$/i;
 const crossref='https://api.crossref.org/works';
 async function boundedJson(url:string,fetcher:typeof fetch,max:number){
- const res=await fetcher(url,{redirect:'error',headers:{accept:'application/json'},signal:AbortSignal.timeout(8000)});
- if(!res.ok||!res.headers.get('content-type')?.toLowerCase().includes('json')||!res.body||Number(res.headers.get('content-length'))>max){
+ const host=new URL(url).hostname;
+ // Record only the fixed provider and response category, not the URL/query/description.
+ const warning=(reason:string,status?:number)=>console.warn(JSON.stringify({event:'source_citation_provider',host,reason,status}));
+ let res:Response;
+ try{res=await fetcher(url,{redirect:'manual',headers:{accept:'application/json','User-Agent':'FeasibilityAutomation/1.0 (https://feasibility.schovia.work)'},signal:AbortSignal.timeout(8000)});}
+ catch(error){warning(error instanceof Error?error.name:'fetch_failed');throw Error('Source metadata unavailable');}
+ const validJson=res.headers.get('content-type')?.toLowerCase().includes('json');
+ if(!res.ok||!validJson||!res.body||Number(res.headers.get('content-length'))>max){
+  warning(!res.ok?'http_status':!validJson?'non_json':!res.body?'no_body':'oversized',res.status);
   await res.body?.cancel();throw Error('Source metadata unavailable');
  }
  const reader=res.body.getReader(), decoder=new TextDecoder();let bytes=0,out='';
- try{for(;;){const {done,value}=await reader.read();if(done)break;bytes+=value.length;if(bytes>max)throw Error('Source metadata exceeds limit');out+=decoder.decode(value,{stream:true});}return JSON.parse(out+decoder.decode());}
+ try{for(;;){const {done,value}=await reader.read();if(done)break;bytes+=value.length;if(bytes>max){warning('oversized',res.status);throw Error('Source metadata exceeds limit');}out+=decoder.decode(value,{stream:true});}try{return JSON.parse(out+decoder.decode());}catch{warning('invalid_json',res.status);throw Error('Source metadata unavailable');}}
  finally{await reader.cancel().catch(()=>{});}
 }
 export type SourceCitations={status:'matched'|'verified_snapshot'|'no_match'|'unavailable'|'unsupported';sourceUrl:string|null;papers:ResearchPaper[]};
