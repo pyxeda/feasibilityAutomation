@@ -66,6 +66,17 @@ export function CompletedFeasibilities(){
  const [totals,setTotals]=useState<OutcomeTotals|null>(null);
  const [revision,setRevision]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState(''),[inboxError,setInboxError]=useState(''),[feedback,setFeedback]=useState('');
  const [manual,setManual]=useState(false),[intake,setIntake]=useState<{title:string;domain:string;domains:string[];modalities:string[];summary:string;performedBy:string;review:string[];reportUrl:string;datasetUrl:string}|null>(null),[paste,setPaste]=useState(false);
+ const [pdfText,setPdfText]=useState(''),[pdfNote,setPdfNote]=useState(''),[pdfReading,setPdfReading]=useState(false);
+ const readPdf=async(file?:File)=>{
+  if(!file)return;
+  setPdfReading(true);setPdfNote('');setError('');
+  try{
+   const {extractReportPdf}=await import('./report-pdf');
+   const result=await extractReportPdf(file);
+   setPdfText(result.text);
+   setPdfNote(result.limited?'Review the excerpt from the first 20 pages or 16,000 characters.':'PDF text ready. Review it before you read the report.');
+  }catch(e){setPdfNote(message(e));}finally{setPdfReading(false);}
+ };
  const extract=async(event:FormEvent<HTMLFormElement>)=>{
   event.preventDefault();const v=new FormData(event.currentTarget);
   const reportUrl=value(v,'report'),datasetUrl=value(v,'dataset');
@@ -134,7 +145,7 @@ export function CompletedFeasibilities(){
     notify:recipients(val('notify')),emailNotify:email,emailMode:rich?'details':'link',emailPreview:draft,
     comment:val('comment'),reportText:val('reportText'),resources:parseResources(values.get('resources')),
    }));
-   setCreating(false);setIntake(null);setManual(false);setPaste(false);setCode('');setRich(false);setPreview(null);resetFilters();setQ(result.projectCode);
+   setCreating(false);setIntake(null);setManual(false);setPaste(false);setPdfText('');setPdfNote('');setCode('');setRich(false);setPreview(null);resetFilters();setQ(result.projectCode);
    setFeedback([result.projectCode+' added.',result.notified?result.notified+' in-app notification(s) created.':'',
     result.emailQueued?result.emailQueued+' email notification(s) queued. Check email status on the study.':''].filter(Boolean).join(' '));
    setRevision(x=>x+1);
@@ -179,7 +190,7 @@ export function CompletedFeasibilities(){
  }
  return <>
   <header className="page-header"><div><h1>Completed Feasibilities</h1><p>Find finished studies and assign available projects to students.</p></div>
-   <button className="primary" disabled={busy} onClick={()=>{setCreating(!creating);setIntake(null);setManual(false);setPaste(false);setPlanning(null);setPublication(null);setSelected(null);setEditingOutcome(null);setDetails(null);setError('');}}>{creating?'Close form':'Add completed study'}</button>
+   <button className="primary" disabled={busy} onClick={()=>{setCreating(!creating);setIntake(null);setManual(false);setPaste(false);setPdfText('');setPdfNote('');setPlanning(null);setPublication(null);setSelected(null);setEditingOutcome(null);setDetails(null);setError('');}}>{creating?'Close form':'Add completed study'}</button>
    <button className="quiet" type="button" onClick={()=>void openReservations()}>{showReserve?'Close ID reservations':'Reserve project IDs'}</button></header>
   {showReserve&&<section className="panel" aria-label="Project ID reservations"><h2>Reserve project IDs</h2><p className="muted">Reserve up to 50 at a time. An ID can be attached to one study and is never reused.</p>
    <form onSubmit={reserve}><label>How many IDs?<input name="count" type="number" min="1" max="50" defaultValue="1" required/></label><button className="primary" disabled={reserving}>{reserving?'Reserving…':'Reserve IDs'}</button></form>
@@ -191,11 +202,16 @@ export function CompletedFeasibilities(){
    {creating&&!manual&&!intake&&<form className="panel" onSubmit={extract} aria-label="Import feasibility report">
     <h2>Import a feasibility report</h2>
     <p className="muted">Add two links to prepare a draft. Review the suggested fields before saving. No training, notifications, or sharing changes occur.</p>
-    <label>Report URL (Google Doc)<input name="report" type="url" required maxLength={1500}/></label>
+    <label>Report URL (Google Doc or Drive file)<input name="report" type="url" required maxLength={1500}/></label>
     <label>Dataset URL<input name="dataset" type="url" required maxLength={1500}/></label>
-    <button type="button" className="quiet" onClick={()=>setPaste(!paste)}>{paste?'Hide report excerpt':'Paste text from a private or exported report'}</button>
-    {paste&&<label>Report excerpt<textarea name="excerpt" maxLength={16000}/></label>}
-    <button className="primary" disabled={busy}>{busy?'Reading…':'Read report'}</button>
+    <button type="button" className="quiet" onClick={()=>setPaste(!paste)}>{paste?'Hide report excerpt':'Use a private report or PDF'}</button>
+    {paste&&<>
+     <label>Read a local PDF<input type="file" accept=".pdf,application/pdf" disabled={busy||pdfReading} onChange={e=>{void readPdf(e.currentTarget.files?.[0]);e.currentTarget.value='';}}/></label>
+     <p className="muted">The PDF stays on this device. Only the excerpt is sent to Feasibility Automator when you click Read report.</p>
+     {(pdfReading||pdfNote)&&<p role="status">{pdfReading?'Reading PDF…':pdfNote}</p>}
+     <label>Report excerpt<textarea name="excerpt" maxLength={16000} value={pdfText} onChange={e=>setPdfText(e.target.value)}/></label>
+    </>}
+    <button className="primary" disabled={busy||pdfReading}>{busy?'Reading…':'Read report'}</button>
     <button className="quiet" type="button" disabled={busy} onClick={()=>{setError('');setManual(true);}}>Use manual entry</button>
    </form>}
   {creating&&(manual||intake)&&<form className="panel" onSubmit={add} onChange={()=>setPreview(null)} aria-label="Add completed study">
@@ -215,7 +231,7 @@ export function CompletedFeasibilities(){
    </div>
    <p className="muted">If the basis is known, expiry is computed when the study is submitted. Otherwise, review the evidence after saving.</p>
    <p className="muted">If you enter your own native report’s Project ID, you can leave both report fields blank to use the original report.</p>
-   <label>Feasibility report (Google Doc link)<input name="report" type="url" defaultValue={intake?.reportUrl??''} required={!!intake} maxLength={1500}/></label>
+   <label>Feasibility report (Google Doc or Drive file link)<input name="report" type="url" defaultValue={intake?.reportUrl??''} required={!!intake} maxLength={1500}/></label>
    <label>Or upload a report (.txt or .md, up to 16,000 characters)<input name="reportFile" type="file" accept=".txt,.md,text/plain,text/markdown"/></label>
    <label>Dataset link<input name="dataset" type="url" required defaultValue={intake?.datasetUrl??''} maxLength={1500}/></label>
    <label>Summary (optional)<textarea name="summary" defaultValue={intake?.summary??''} maxLength={1600}/></label>

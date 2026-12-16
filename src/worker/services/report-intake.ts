@@ -2,7 +2,7 @@ import {modalities} from '../../shared/feasibility-library';
 
 export async function fetchReportText(reportUrl:string):Promise<string> {
  const id=/^https:\/\/docs\.google\.com\/document\/d\/([\w-]{12,})\/edit(?:\?|$)/.exec(reportUrl)?.[1];
- if(!id)throw new Error('Use a Google Doc link.');
+ if(!id)throw new Error('To read a Google Drive PDF, choose a local PDF or paste its text. The app does not fetch the PDF link.');
  const url=new URL('https://docs.google.com/document/d/'+id+'/export?format=txt');
  const key=new URL(reportUrl).searchParams.get('resourcekey');
  if(key)url.searchParams.set('resourcekey',key);

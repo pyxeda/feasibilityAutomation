@@ -11,6 +11,13 @@ describe('two-link report intake',()=>{
   expect(reportIntakeInput.safeParse({reportUrl:url,datasetUrl:dataset+'?access_token=abcd'}).success).toBe(false);
   expect(reportIntakeInput.safeParse({reportUrl:'https://docs.google.com.example.com/document/d/abcdefgh_123456/edit',datasetUrl:dataset}).success).toBe(false);
  });
+ it('accepts a stable Drive file link without fetching its bytes',async()=>{
+  const pdf='https://drive.google.com/file/d/abcdefgh_123456/view?usp=sharing';
+  expect(reportIntakeInput.parse({reportUrl:pdf,datasetUrl:dataset,excerpt:'Example'}).reportUrl).toBe('https://drive.google.com/file/d/abcdefgh_123456/view');
+  const f=vi.fn();vi.stubGlobal('fetch',f);
+  await expect(fetchReportText(pdf)).rejects.toThrow(/local PDF/);
+  expect(f).not.toHaveBeenCalled();
+ });
  it('extracts title, canonical domain and modality without approving scientific outcome',()=>{
   const result=reportDraft('Missing Band Reconstruction in Hyperspectral Biofilm Images\n\nThis feasibility study tests reconstructed pixel intensities on held-out images.', ['Biology & drug discovery','Astronomy & space science']);
   expect(result).toMatchObject({title:'Missing Band Reconstruction in Hyperspectral Biofilm Images',domain:'Biology & drug discovery',modalities:['Image'],outcome:'not_assessed',performedBy:''});

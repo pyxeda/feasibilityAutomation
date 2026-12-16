@@ -21,9 +21,15 @@ const https=z.string().trim().max(1500).transform((value,ctx)=>{
  }
 });
 const report=https.transform((url,ctx)=>{
+ const drive=/^\/file\/d\/([a-z0-9_-]{12,})(?:\/.*)?$/i.exec(url.pathname);
+ if(url.hostname==='drive.google.com'&&!url.port&&drive){
+  const link=new URL('https://drive.google.com/file/d/'+drive[1]+'/view');
+  const key=url.searchParams.get('resourcekey');if(key&&/^[\w-]{1,180}$/.test(key))link.searchParams.set('resourcekey',key);
+  return link.href;
+ }
  const match=/^\/document\/(?:u\/\d+\/)?d\/([a-z0-9_-]{12,})(?:\/.*)?$/i.exec(url.pathname);
  if(url.hostname!=='docs.google.com'||url.port||!match){
-  ctx.addIssue({code:'custom',message:'Enter a link to a Google Doc.'});return z.NEVER;
+  ctx.addIssue({code:'custom',message:'Enter a Google Doc or Google Drive file link.'});return z.NEVER;
  }
  const canonical=new URL('https://docs.google.com/document/d/'+match[1]+'/edit');
  const key=url.searchParams.get('resourcekey');if(key&&/^[\w-]{1,180}$/.test(key))canonical.searchParams.set('resourcekey',key);
