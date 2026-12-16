@@ -1,0 +1,64 @@
+import type {ResearchPaper} from '../../shared/research';
+
+const word=(s:string)=>s.toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+const clean=(v:unknown)=>typeof v==='string'?v.replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim():'';
+const doiPattern=/^10\.\d{4,9}\/[a-z0-9._;()\/-]{1,160}$/i;
+const crossref='https://api.crossref.org/works';
+async function boundedJson(url:string,fetcher:typeof fetch,max:number){
+ const res=await fetcher(url,{redirect:'error',headers:{accept:'application/json'},signal:AbortSignal.timeout(8000)});
+ if(!res.ok||!res.headers.get('content-type')?.toLowerCase().includes('json')||!res.body||Number(res.headers.get('content-length'))>max){
+  await res.body?.cancel();throw Error('Source metadata unavailable');
+ }
+ const reader=res.body.getReader(), decoder=new TextDecoder();let bytes=0,out='';
+ try{for(;;){const {done,value}=await reader.read();if(done)break;bytes+=value.length;if(bytes>max)throw Error('Source metadata exceeds limit');out+=decoder.decode(value,{stream:true});}return JSON.parse(out+decoder.decode());}
+ finally{await reader.cancel().catch(()=>{});}
+}
+export type SourceCitations={status:'matched'|'no_match'|'unavailable'|'unsupported';sourceUrl:string|null;papers:ResearchPaper[]};
+export async function sourceCitations(provider:unknown,repository:unknown,fetcher:typeof fetch=fetch):Promise<SourceCitations>{
+ if(provider!=='kaggle'||typeof repository!=='string'||! /^[a-z0-9][\w.-]{0,95}\/[a-z0-9][\w.-]{0,95}$/i.test(repository))return {status:'unsupported',sourceUrl:null,papers:[]};
+ const sourceUrl='https://www.kaggle.com/datasets/'+repository;
+ const base={sourceUrl,papers:[] as ResearchPaper[]};
+ try{
+  const source=await boundedJson('https://www.kaggle.com/api/v1/datasets/view/'+repository,fetcher,550_000);
+  if(typeof source?.ref!=='string'||source.ref.toLowerCase()!==repository.toLowerCase()||source.isPrivate===true)return {...base,status:'unavailable'};
+  const description:string=typeof source.description==='string'?source.description.slice(0,14000):'';
+  const words=word(clean(description)).split(' ');
+  // URL references are evidence, never destinations. Only literal DOI / recognizable publisher identifiers become registry queries.
+  const citationLines=description.split(/\r?\n/).filter(s=>/^\s*(?:[#>*-]+\s*)?(?:original paper|associated publication|citation|cite as|source paper|corresponding paper)\b/i.test(s)).slice(0,6);
+  const dois=[...new Set(citationLines.flatMap(s=>[...s.matchAll(/\b10\.\d{4,9}\/[a-z0-9._;()\/-]+/gi)].map(x=>x[0].replace(/[.)]+$/,'').toLowerCase()).filter(x=>doiPattern.test(x))))].slice(0,3);
+  const works: {work:any;explicit:boolean}[]=[];
+  for(const doi of dois){
+   const found=await boundedJson(crossref+'/'+encodeURIComponent(doi),fetcher,300_000).catch(()=>null);
+   if(found?.message?.DOI?.toLowerCase()===doi)works.push({work:found.message,explicit:true});
+  }
+  if(!works.length&&words.length>=35){
+   const method=clean(description).match(/\b(?:a|an|the) ([^.!?;]{24,136}?) (?:has (?:been )?developed|was developed|is developed|is proposed|was proposed|is presented)\b/i)?.[1];
+   const queries=[...new Set([method&&word(method),words.slice(0,25).join(' ')].filter(Boolean))];
+   const candidates:any[]=[];let checked=false;
+   for(const query of queries){
+    const url=new URL(crossref);url.search=new URLSearchParams({'query.bibliographic':query!,rows:'8',select:'DOI,title,abstract,published,container-title,type'}).toString();
+    const found=await boundedJson(url.href,fetcher,550_000).catch(()=>null);
+    if(Array.isArray(found?.message?.items))checked=true;
+    if(Array.isArray(found?.message?.items))for(const work of found.message.items.slice(0,8))
+     if(!candidates.some(old=>String(old?.DOI).toLowerCase()===String(work?.DOI).toLowerCase()))candidates.push(work);
+   }
+   if(!checked)return {...base,status:'unavailable'};
+   const a=words.slice(0,14).join(' '),b=words.slice(15,29).join(' ');
+   const matching=candidates.filter((work:any)=>{const abstract=' '+word(clean(work?.abstract))+' ';const first=abstract.indexOf(' '+a+' '),second=abstract.indexOf(' '+b+' ');return first!==-1&&second>first&&second-first<500;});
+   // A unique long verbatim match identifies source-card text, not a verified identical split or benchmark.
+   if(matching.length===1)works.push({work:matching[0],explicit:false});
+  }
+  for(const {work,explicit} of works){
+   const doi=work?.DOI,title=clean(work?.title?.[0]).slice(0,500),year=work?.published?.['date-parts']?.[0]?.[0];
+   if(typeof doi!=='string'||!doiPattern.test(doi)||!title||!Number.isInteger(year)||year<1900||year>new Date().getUTCFullYear()||['dataset','component','peer-review'].includes(work?.type))continue;
+   base.papers.push({id:'P'+(base.papers.length+1),title,url:'https://doi.org/'+doi.split('/').map(encodeURIComponent).join('/'),year,venue:clean(work?.['container-title']?.[0]).slice(0,160),abstract:clean(work?.abstract).slice(0,1200),basis:'source_citation',evidence:explicit?'The exact Kaggle dataset card cites this DOI. Confirm dataset version and experimental split independently.':'The exact Kaggle card reproduces two long passages from this paper’s abstract. Dataset version and comparable experimental split are not verified.',sourceUrl});
+  }
+  return {...base,status:base.papers.length?'matched':dois.length?'unavailable':'no_match'};
+ }catch{return {...base,status:'unavailable'};}
+}
+
+export function withSourceCitations<T extends {papers:ResearchPaper[];provider:string}>(search:T,citations:SourceCitations):T{
+ if(!citations.papers.length)return search;
+ const linked=new Set(citations.papers.map(p=>p.url.toLowerCase()));
+ return {...search,provider:'Kaggle source card + '+search.provider,papers:[...citations.papers,...search.papers.filter(p=>!linked.has(p.url.toLowerCase()))].map((p,i)=>({...p,id:'P'+(i+1)}))};
+}

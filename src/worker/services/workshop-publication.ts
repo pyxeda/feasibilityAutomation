@@ -4,7 +4,7 @@ import {WorkshopPublicationRepository,type ReviewJob} from '../repositories/work
 import {ResearchRepository} from '../repositories/research';
 import {WorkspaceRepository} from '../repositories/workspace';
 import {discussionModel} from '../adapters/project-ai';
-import {searchPublications} from '../adapters/research';
+import {searchWithDatasetCitation} from '../adapters/research';
 import {researchName,researchTopic} from './research';
 import {parseJSON} from '../../shared/workspace';
 import {publicationStandard,workshopAssessment,type WorkshopAssessment} from '../../shared/workshop-publication';
@@ -58,8 +58,8 @@ export class WorkshopPublicationService {
   const publicName=repository.split('/')[1].replaceAll('-',' ').replaceAll('_',' ');
   const name=researchName(publicName),topic=researchTopic(publicName);
   if(name.length<4)return this.repo.finish(job,'needs_review',{rationale:'A distinctive public dataset name is needed to search the literature.'});
-  const search=fresh&&cache?cache:await searchPublications([...new Set([name,topic].filter(t=>t.length>=4))]);
-  const papers=[...search.papers].sort((a,b)=>Number(b.basis==='use_evidence')-Number(a.basis==='use_evidence')).filter(p=>{try{return new URL(p.url).protocol==='https:';}catch{return false;}}).slice(0,14);
+  const search=await searchWithDatasetCitation([...new Set([name,topic].filter(t=>t.length>=4))],dataset.source_provider,repository,fresh?cache:null);
+  const papers=[...search.papers].sort((a,b)=>(b.basis==='source_citation'?2:Number(b.basis==='use_evidence'))-(a.basis==='source_citation'?2:Number(a.basis==='use_evidence'))).filter(p=>{try{return new URL(p.url).protocol==='https:';}catch{return false;}}).slice(0,14);
   if(!papers.length)return this.repo.finish(job,'needs_review',{rationale:'No usable publications were retrieved. This does not establish novelty or failure.',provider:search.provider,searchedAt:search.searchedAt,papers:[]});
   let result=parseJSON<Record<string,unknown>>(run?.result);
   if(result.artifact==='results.json'){
@@ -77,7 +77,7 @@ export class WorkshopPublicationService {
    const out=z.object({response:z.unknown()}).parse(response).response;
    const answer=workshopAssessment.parse(typeof out==='string'?JSON.parse(out.trim().replace(/^```(?:json)?\s*|\s*```$/g,'')):out);
    const review=groundWorkshopAssessment(answer,papers,true,evidence);
-   await this.repo.finish(job,review.status,{...review,venue:publicationStandard,targetUrl:null,provider:search.provider,searchedAt:search.searchedAt,papers:papers.filter(p=>review.evidenceIds.includes(p.id)).map(({id,title,year,url,basis})=>({id,title,year,url,basis}))});
+   await this.repo.finish(job,review.status,{...review,venue:publicationStandard,targetUrl:null,provider:search.provider,searchedAt:search.searchedAt,papers:papers.filter(p=>p.basis==='source_citation'||review.evidenceIds.includes(p.id)).map(({id,title,year,url,basis,sourceUrl})=>({id,title,year,url,basis,sourceUrl}))});
   }finally{if(timer)clearTimeout(timer);}
  }
 }

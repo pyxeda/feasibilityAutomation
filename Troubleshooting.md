@@ -73,3 +73,6 @@ Completed analysis runs show the method actually used, including the frozen ResN
 
 ### Open a report from the Dashboard
 In a Dashboard drilldown, the project name opens its existing source report. Staff reports keep the original Doc or Drive permissions. A completed, eligible Automator analysis opens its PDF in the browser. Rows without an eligible report show why a report is unavailable. Use Manage study or Manage dataset for edits, assignments or run details.
+
+### A publication search misses the dataset's original paper
+In a dataset's Publication case, expand **Dataset source citation** and select **Check dataset source**. For public Kaggle datasets this checks the exact source card and a scholarly registry before relying on title or topic keywords. The result distinguishes an explicitly cited DOI or a strongly matching card/abstract from an independently verified equivalent benchmark. The check is read-only; it does not re-run training or publication review.

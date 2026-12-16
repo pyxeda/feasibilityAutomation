@@ -1,3 +1,4 @@
+import {sourceCitations,withSourceCitations} from './dataset-citations';
 import {z} from 'zod';
 import type {Env} from '../types';
 import {researchSynthesis,type ResearchPaper} from '../../shared/research';
@@ -51,6 +52,16 @@ export async function searchPublications(queries:string[],now=new Date(),fetcher
   return {papers:papers.sort((a,b)=>b.year-a.year),queries,provider,fromDate:`${now.getUTCFullYear()-3}-${now.toISOString().slice(5,10)}`,throughDate:now.toISOString().slice(0,10),searchedAt:now.toISOString(),examined,totalResults};
  }
 }
+export async function searchWithDatasetCitation(queries:string[],provider:unknown,repository:unknown,cached?:Awaited<ReturnType<typeof searchPublications>>|null){
+ const [literature,citations]=await Promise.allSettled([cached??searchPublications(queries),sourceCitations(provider,repository)]);
+ if(literature.status==='fulfilled')return citations.status==='fulfilled'?withSourceCitations(literature.value,citations.value):literature.value;
+ if(citations.status==='fulfilled'&&citations.value.papers.length){
+  const now=new Date(),throughDate=now.toISOString().slice(0,10);
+  return withSourceCitations({papers:[],provider:'Crossref source verification only (related search unavailable)',queries,fromDate:throughDate,throughDate,searchedAt:now.toISOString(),examined:0,totalResults:0},citations.value);
+ }
+ throw literature.reason;
+}
+
 export async function synthesizeResearch(env:Env,context:unknown,papers:ResearchPaper[]){
  const schema=`{"summary":"...","covered":"...","futureWork":"...","limitations":"...","ideas":[{"title":"...","gap":"...","evidenceIds":["P1"],"novelty":"...","experiment":"...","codexPrompt":"..."}]}`;
  let timer:ReturnType<typeof setTimeout>|undefined;

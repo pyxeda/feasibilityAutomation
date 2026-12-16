@@ -1,7 +1,7 @@
 import type {Env} from '../types';
 import {ResearchRepository} from '../repositories/research';
 import {WorkspaceRepository} from '../repositories/workspace';
-import {searchPublications,synthesizeResearch} from '../adapters/research';
+import {searchWithDatasetCitation,synthesizeResearch} from '../adapters/research';
 import {discussionModel} from '../adapters/project-ai';
 import {parseJSON} from '../../shared/workspace';
 import {AppError} from '../lib/errors';
@@ -35,9 +35,9 @@ export class ResearchService {
     let result=parseJSON<any>(run?.result);
     if(result.artifact==='results.json'){const object=await this.env.ARTIFACTS.get(`runs/${job.run_id}/results.json`);if(object&&object.size<=4000000)result=parseJSON(await object.text());}
     const name=researchName(p.name);
-    phase='publication search';const search=await searchPublications([name,researchTopic(p.name)]);
+    phase='publication search';const search=await searchWithDatasetCitation([name,researchTopic(p.name)],p.source_provider,p.source_repository);
     const context={name:p.name,area:p.subject_area,source:parseJSON(p.source_spec),runId:job.run_id,accuracy:p.accuracy,manuallyAccepted:!!p.quality_override,labels:result.categories??Object.keys(result.inspection?.originalCounts??provenance.originalCounts??provenance.classCounts??{}),config:parseJSON(run?.config),caveats:result.caveats};
-    const evidence=[...search.papers].sort((a,b)=>Number(b.basis==='use_evidence')-Number(a.basis==='use_evidence')).slice(0,16);
+    const evidence=[...search.papers].sort((a,b)=>(b.basis==='source_citation'?2:Number(b.basis==='use_evidence'))-(a.basis==='source_citation'?2:Number(a.basis==='use_evidence'))).slice(0,16);
     phase='research synthesis';const synthesis=groundResearch(await synthesizeResearch(this.env,context,evidence),evidence,p as {name:string;subject_area:string});
     await this.repo.finish(job,{...synthesis,...search,dataset:{id:p.id,name:p.name,runId:job.run_id},model:discussionModel},null);
    }catch(error){console.error(JSON.stringify({event:'dataset_research_failed',runId:job.run_id,phase,type:error instanceof Error?error.name:'unknown',fields:error instanceof z.ZodError?error.issues.map(i=>({path:i.path,code:i.code})):undefined}));await this.repo.finish(job,null,phase+' unavailable. Automatic retry up to 3 attempts; then retry from Discuss with AI.');}

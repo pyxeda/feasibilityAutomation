@@ -1,3 +1,4 @@
+import {sourceCitations} from '../adapters/dataset-citations';
 import {pitchStatus} from '../../shared/pitch-status';
 import {inspectDatasetTask,previewDatasetLiterature} from '../services/dataset-task';
 import {dashboardQuery} from '../../shared/dashboard';
@@ -14,6 +15,12 @@ import {listQuery,bulkAction,controls,parseJSON,ruleConfig} from '../../shared/w
 export const workspace=new Hono<AppBindings>();
 workspace.onError((error,c)=>{if(error instanceof z.ZodError)return c.json({error:error.issues.map(issue=>(issue.path.length?issue.path.join('.')+': ':'')+issue.message).join('; '),requestId:c.get('requestId')},400);if(error instanceof SyntaxError)return c.json({error:'Invalid JSON request',requestId:c.get('requestId')},400);if('status' in error)return c.json({error:error.message,requestId:c.get('requestId')},(error as {status:400}).status);console.error(JSON.stringify({event:'workspace_failed',requestId:c.get('requestId'),type:error.name}));return c.json({error:'Operation failed. Retry or check Activity.',requestId:c.get('requestId')},500);});
 const cursor=z.coerce.number().int().min(0).default(0);
+workspace.get('/datasets/:id/source-citations',async c=>{
+ if(c.get('identity').kind==='service')return c.json({error:'User sign-in required.'},403);
+ const dataset=await new WorkspaceService(c.env).repo.first('SELECT source_provider,source_repository FROM dataset_projects WHERE id=?',c.req.param('id'));
+ if(!dataset)return c.json({error:'Dataset not found.'},404);
+ return c.json(await sourceCitations(dataset.source_provider,dataset.source_repository));
+});
 workspace.get('/datasets/:id/research',async c=>c.json(await new ResearchService(c.env).get(c.req.param('id'))));
 workspace.get('/datasets/:id/research/brief',async c=>{const id=c.req.param('id'),state=await new ResearchService(c.env).get(id);if(state.research?.status!=='completed'||!state.research.report)return fail('Research brief is not ready',409);return new Response(researchBrief(state.research.report,id),{headers:{'Content-Type':'text/markdown; charset=utf-8','Content-Disposition':'attachment; filename="research-codex-brief.md"','Cache-Control':'no-store'}});});
 workspace.post('/datasets/:id/research',async c=>{z.object({}).strict().parse(await c.req.json());return c.json(await new ResearchService(c.env).retry(c.req.param('id'),c.get('identity').email),202);});
