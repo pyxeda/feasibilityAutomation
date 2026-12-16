@@ -1,3 +1,4 @@
+import {PitchStatus} from './PitchStatus';
 import {basisLabels} from '../../shared/study-publication';
 import {StudyPublication} from './StudyPublication';
 import {FeasibilityPlanning} from './FeasibilityPlanning';
@@ -289,7 +290,7 @@ export function CompletedFeasibilities(){
     {r.effective_expiry&&<p><strong>TIE expiry:</strong> <time dateTime={r.effective_expiry}>{r.effective_expiry}</time></p>}{(r.staff_venue||r.model_venue)&&<p>Target venue: {r.staff_venue??r.model_venue}{r.staff_venue&&r.model_venue&&r.staff_venue!==r.model_venue?' · Automator: '+r.model_venue:''}</p>}{r.email_total>0&&<div><p className="muted">Email: {r.email_accepted}/{r.email_total} accepted by mail service{r.email_issue>0?' · '+r.email_issue+' need checking':''}.</p>
      {r.email_accepted+r.email_issue<r.email_total&&<button className="quiet" type="button" onClick={()=>setRevision(x=>x+1)}>Refresh email status</button>}</div>}</td><td>{r.domain}<p className="muted">{(r.modalities??[r.modality]).join(' · ')}</p>{r.complexity&&<p className="muted">Complexity: {r.complexity}</p>}</td>
     <td><a href={r.report_url} target="_blank" rel="noopener noreferrer">Report</a>{' · '}<a href={r.dataset_url} target="_blank" rel="noopener noreferrer">Dataset</a>{linked(r.resource_links).length>0&&<ul>{linked(r.resource_links).map((l,i)=><li key={i}><a href={l.url} target="_blank" rel="noopener noreferrer">{l.label}</a></li>)}</ul>}</td>
-    <td>{outcomes[r.outcome]}</td><td>{r.student_name?'Assigned to '+r.student_name:r.outcome==='unsuccessful'?'Reference only':'Available'}</td>
+    <td>{outcomes[r.outcome]}</td><td>{r.student_name?'Assigned to '+r.student_name:r.outcome==='unsuccessful'?'Reference only':'Available'}{!r.student_name&&r.outcome==='successful'&&<PitchStatus id={r.id} source="staff" value={r.pitch_status??null} onSaved={()=>setRevision(x=>x+1)}/>}</td>
     <td>{(r.student_name||r.outcome!=='unsuccessful')&&<button className="quiet" type="button" disabled={busy} aria-label={(r.student_name?'Release ':'Assign ')+r.title} onClick={()=>{setSelected(r);setPlanning(null);setPublication(null);setEditingOutcome(null);setCreating(false);setDetails(null);setError('');}}>{r.student_name?'Release':'Assign'}</button>}
     <button className="quiet" type="button" disabled={busy} aria-label={'Edit details for '+r.title} onClick={()=>{setDetails(r);setPlanning(null);setPublication(null);setSelected(null);setEditingOutcome(null);setCreating(false);setError('');}}>Edit details</button>
     <button className="quiet" type="button" disabled={busy} aria-label={'Edit outcome for '+r.title} onClick={()=>{setEditingOutcome(r);setPlanning(null);setPublication(null);setSelected(null);setCreating(false);setDetails(null);setError('');}}>Edit outcome</button>

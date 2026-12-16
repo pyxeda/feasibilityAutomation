@@ -64,6 +64,29 @@ describe('shared dataset workflow',()=>{
   expect(all.total).toBe(5);
   expect(all.datasets).toContainEqual(expect.objectContaining({id:p.id,project_code:'WORKSHOP-5',library_study_id:'staff-linked',source:'automator'}));
  });
+ it('stores explicit pitch status for staff and automatic projects without assignment or notification',async()=>{
+  const f=fixture(),p=await f.project('pitch-auto');
+  await f.service.repo.run("UPDATE dataset_projects SET stage='completed',feasibility='good' WHERE id=?",p.id);
+  await f.service.repo.run("INSERT INTO completed_feasibilities(id,project_code,title,modality,domain,report_url,dataset_url,summary,owner,created_at,updated_at,outcome) VALUES('pitch-staff','STAFF-1','Staff candidate','Image','Plants','https://example.com/r','https://example.com/d','summary','alice','2026-12-15','2026-12-15','successful')");
+  expect((await f.service.repo.dataset(p.id))?.pitch_status).toBeNull();
+  expect((await f.request('/pitch-status/staff/pitch-staff','PATCH',{status:'never_pitched'})).status).toBe(200);
+  expect((await f.request('/pitch-status/automator/'+p.id,'PATCH',{status:'awaiting_decision'})).status).toBe(200);
+  expect((await f.request('/pitch-status/automator/'+p.id,'PATCH',{status:'not_selected'})).status).toBe(200);
+  const res=await (await f.request('/dashboard/datasets?subject=Plants')).json() as any;
+  expect(res.datasets).toEqual(expect.arrayContaining([
+   expect.objectContaining({id:p.id,pitch_status:'not_selected',assigned_to:null,feasibility:'good'}),
+   expect.objectContaining({id:'pitch-staff',pitch_status:'never_pitched',assigned_to:null,feasibility:'successful'})
+  ]));
+  expect((await f.request('/pitch-status/automator/'+p.id,'PATCH',{status:'assigned'})).status).toBe(400);
+  expect((await f.request('/pitch-status/staff/missing','PATCH',{status:'never_pitched'})).status).toBe(404);
+  expect((await f.request('/pitch-status/staff/pitch-staff','PATCH',{status:null})).status).toBe(200);
+  expect((await f.service.repo.first("SELECT pitch_status FROM completed_feasibilities WHERE id='pitch-staff'"))?.pitch_status).toBeNull();
+  await f.service.repo.run("UPDATE dataset_projects SET assigned_to='Student' WHERE id=?",p.id);
+  expect((await f.request('/pitch-status/automator/'+p.id,'PATCH',{status:'never_pitched'})).status).toBe(409);
+  expect((await f.service.repo.dataset(p.id))?.pitch_status).toBe('not_selected');
+  expect(f.JOBS.send).not.toHaveBeenCalled();
+  expect((await f.service.repo.first('SELECT count(*) AS n FROM feasibility_email_outbox'))?.n).toBe(0);
+ });
  it('excludes smoke projects and retired categories consistently from dashboard counts and pages only',async()=>{
   const f=fixture();
   for(const [id,name] of [['legacy-agriculture','Agriculture'],['legacy-animals',' Animals '],['release','RELEASE VERIFICATION']])await f.service.save('interest',id,{name,terms:['images'],sourceIds:['huggingface']},'alice');

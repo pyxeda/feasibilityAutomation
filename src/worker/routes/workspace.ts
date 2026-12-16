@@ -1,3 +1,4 @@
+import {pitchStatus} from '../../shared/pitch-status';
 import {inspectDatasetTask,previewDatasetLiterature} from '../services/dataset-task';
 import {dashboardQuery} from '../../shared/dashboard';
 import {DiscussionService} from '../services/discussions';
@@ -23,6 +24,18 @@ workspace.get('/failures',async c=>c.json(await new WorkspaceService(c.env).repo
 workspace.post('/failures/:runId/retry-analysis',async c=>{const service=new WorkspaceService(c.env),input=await c.req.json(),actor=c.get('identity').email,runId=c.req.param('runId');return c.json(await service.idempotent(actor,c.req.header('Idempotency-Key'),'retry-analysis/'+runId,input,id=>service.retryAnalysis(runId,input,actor,id)),202);});
 workspace.get('/failed-imports',async c=>c.json(await new WorkspaceService(c.env).repo.failedImports(z.coerce.number().int().min(1).default(1).parse(c.req.query('page')))));
 workspace.post('/failed-imports/:runId/retry',async c=>{const service=new WorkspaceService(c.env),input=await c.req.json(),actor=c.get('identity').email,runId=c.req.param('runId');return c.json(await service.idempotent(actor,c.req.header('Idempotency-Key'),'retry-import/'+runId,input,id=>service.retryImport(runId,input,actor,id)),202);});
+workspace.patch('/pitch-status/:source/:id',async c=>{
+ const source=z.enum(['staff','automator']).parse(c.req.param('source'));
+ const {status}=z.object({status:pitchStatus.nullable()}).strict().parse(await c.req.json());
+ const id=c.req.param('id'),repo=new WorkspaceService(c.env).repo;
+ // The source enum selects static SQL; updating provenance never touches assignment, outcome or email.
+ const table=source==='staff'?'completed_feasibilities':'dataset_projects';
+ const guard=source==='staff'?"student_name IS NULL AND outcome='successful'":"NULLIF(TRIM(assigned_to),'') IS NULL AND archived_at IS NULL AND stage='completed' AND feasibility='good'";
+ const saved=await repo.run('UPDATE '+table+' SET pitch_status=? WHERE id=? AND '+guard,status,id);
+ if(saved.meta.changes)return c.json({id,pitchStatus:status});
+ if(await repo.first('SELECT id FROM '+table+' WHERE id=?',id))return fail('Only unassigned successful studies can change pitch status. Refresh and try again.',409);
+ return fail('Project not found',404);
+});
 workspace.get('/dashboard',async c=>c.json(await new WorkspaceService(c.env).repo.dashboard()));
 workspace.get('/dashboard/datasets',async c=>c.json(await new WorkspaceService(c.env).repo.dashboardDatasets(dashboardQuery.parse(c.req.query()))));
 workspace.get('/datasets',async c=>c.json(await new WorkspaceService(c.env).repo.datasets(listQuery.parse(c.req.query()))));

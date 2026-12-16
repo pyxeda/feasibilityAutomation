@@ -31,7 +31,7 @@ export async function updatePlan(db:D1Database,id:string,plan:FeasibilityPlan,re
 type StudyFilters=import('zod').output<typeof import('../../shared/feasibility-library').completedFeasibilityFilter>;
 type CompletedFeasibility=import('../../shared/feasibility-library').CompletedFeasibility;
 type OutcomeTotals=import('../../shared/feasibility-library').OutcomeTotals;
-const columns='id,project_code,title,modality,domain,report_url,dataset_url,summary,created_at,updated_at,student_name,outcome,revision,performed_by,tie_months,keywords,resource_links,modalities_json,complexity,submitted_at';
+const columns='id,project_code,title,modality,domain,report_url,dataset_url,summary,created_at,updated_at,student_name,outcome,revision,performed_by,tie_months,keywords,resource_links,modalities_json,complexity,submitted_at,pitch_status';
 export async function listCompletedStudies(db:D1Database,actor:string,f:StudyFilters,pageSize:number){
  const args:(string|number)[]=[];
  const filters:string[]=[];

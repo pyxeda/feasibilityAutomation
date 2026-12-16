@@ -70,6 +70,7 @@ export const completedFeasibilityAssignment=z.object({
 }).strict();
 export const completedFeasibilityOutcome=z.object({outcome:outcomeSchema,revision:z.number().int().nonnegative(),comment:studyComment}).strict();
 export type CompletedFeasibility={
+ pitch_status?:import('./pitch-status').PitchStatus|null;
  id:string;project_code:string;title:string;modality:string;domain:string;report_url:string;dataset_url:string;
  summary:string;created_at:string;updated_at:string;student_name:string|null;outcome:FeasibilityOutcome;revision:number;performed_by:string;tie_months:number|null;
  effective_expiry?:string|null; model_venue?:string|null; staff_venue?:string|null; submitted_at?:string|null;
