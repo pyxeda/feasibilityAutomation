@@ -15,6 +15,7 @@ export function RunDeliverables({id}:{id:string}){
   <p>{data.notebook?score+'% holdout accuracy met this run’s '+cutoff+'% threshold. The notebook is available automatically.':score+'% holdout accuracy did not meet this run’s '+cutoff+'% threshold. The PDF is available, but no notebook was generated.'}</p>
   <div className="workspace-actions">
    <a className="secondary" href={'/api'+root+'/feasibility-report.pdf'}>Download feasibility report (PDF)</a>
+   <a className="secondary" href={'/api'+root+'/feasibility-report.docx'}>Download editable report for Google Docs</a>
    {data.notebook&&<a className="primary" href={'/api'+root+'/feasibility-notebook.ipynb'}>Download reproducibility notebook</a>}
    {data.snapshotAvailable&&<><a className="secondary" href={'/api'+root+'/training-kit.zip'}>Download this run’s training kit</a><a className="secondary" href={'/api'+root+'/evaluation-dataset.zip'}>Download this run’s dataset</a></>}
   </div>

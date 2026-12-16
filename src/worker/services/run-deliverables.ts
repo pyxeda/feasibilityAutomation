@@ -1,12 +1,13 @@
+import {tieBasis,tieBases} from '../../shared/study-publication';
 
 import type {Env} from '../types';
-import {buildFeasibilityNotebook,buildFeasibilityPdf,type FeasibilityDeliverableInput} from './feasibility-deliverables';
+import {buildFeasibilityNotebook,buildFeasibilityPdf,buildFeasibilityDocx,editableReportContentType,type FeasibilityDeliverableInput} from './feasibility-deliverables';
 import {WorkshopPublicationRepository} from '../repositories/workshop-publication';
 import {localKit} from './local-kit';
 
 const version='v1';
 const reportVersion='v2';
-export const deliverableNames=['feasibility-report.pdf','feasibility-notebook.ipynb','training-kit.zip','evaluation-dataset.zip'] as const;
+export const deliverableNames=['feasibility-report.pdf','feasibility-report.docx','feasibility-notebook.ipynb','training-kit.zip','evaluation-dataset.zip'] as const;
 export type DeliverableName=(typeof deliverableNames)[number];
 export type DeliverableRun={id:string;name:string;status:string;job_kind?:string|null;project_id?:string|null;created_at:string;config?:unknown;input_spec?:unknown;result?:unknown};
 type Snapshot={id:string;dataset_key:string;checksum:string|null;bytes:number|null;provenance?:string};
@@ -74,7 +75,7 @@ export async function deliverableStatus(env:Env,run:DeliverableRun){
  const identifier=status.notebook?await env.DB.prepare('SELECT code FROM feasibility_project_ids WHERE run_id=?').bind(run.id).first<{code:string}>():null;
  return {...status,projectId:identifier?.code??null,snapshotAvailable:!!snapshot&&!!(await env.ARTIFACTS.head(snapshot.dataset_key))};
 }
-export function contentType(name:DeliverableName){return name.endsWith('.pdf')?'application/pdf':name.endsWith('.zip')?'application/zip':'application/x-ipynb+json';}
+export function contentType(name:DeliverableName){return name.endsWith('.docx')?editableReportContentType:name.endsWith('.pdf')?'application/pdf':name.endsWith('.zip')?'application/zip':'application/x-ipynb+json';}
 export async function prepareCompletedDeliverables(env:Env,run:DeliverableRun,result:unknown){
  const status=eligibility(run,result);
  if(!status.report)return;
@@ -95,6 +96,14 @@ export async function getDeliverable(env:Env,run:DeliverableRun,name:Deliverable
   if(!obj)return null;
   return localKit({id:run.project_id??run.id,name:run.name}, {...snapshot,bytes:snapshot.bytes??obj.size},env.APP_RELEASE_VERSION,
    JSON.stringify(record(run.config)),status.qualityThreshold??.8,pinnedDataLimits(run)) as Uint8Array<ArrayBuffer>;
+ }
+ if(name==='feasibility-report.docx'){
+  const publication=run.project_id?await new WorkshopPublicationRepository(env).forRun(run.project_id,run.id):undefined;
+  const datasetAvailable=!!snapshot&&!!(await env.ARTIFACTS.head(snapshot.dataset_key));
+  const stored=await env.DB.prepare('SELECT p.tie_basis,p.evidence FROM feasibility_project_ids i JOIN feasibility_publication p ON p.project_id=i.study_id WHERE i.run_id=?').bind(run.id).first<{tie_basis:string;evidence:string}>();
+  const basis=tieBasis.safeParse(stored?.tie_basis);
+  const tieMonths=basis.success&&stored?.evidence?.trim()?tieBases[basis.data]:null;
+  return buildFeasibilityDocx({...normalized(run,results,status,snapshot),publication},{datasetAvailable,tieMonths}) as Uint8Array<ArrayBuffer>;
  }
  if(name==='feasibility-report.pdf'&&run.project_id){
   const publication=await new WorkshopPublicationRepository(env).forRun(run.project_id,run.id);

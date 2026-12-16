@@ -77,3 +77,22 @@ Completed Studies email uses the STUDY_EMAIL Cloudflare Email Sending binding an
 
 ### Project registry release
 Apply additive migration 0027 before the 0.4.10 Worker. The migration keeps existing IDs, assigns native IDs only to completed analyses with numeric holdout performance meeting their recorded cutoff, and never sends mail or publishes a study. It also adds the report uploads, comment history and optional approved email snapshot. Check no active training/dispatch before rolling; no container image changes are needed. On rollback, leave this additive migration in place so allocated IDs remain reserved. Use a fictional study and isolated D1 for smoke testing; do not use a production mailing group for tests.
+
+### Editable feasibility reports and Google Workspace
+
+Completed image-classification runs with measured holdout evidence offer an editable
+DOCX next to the PDF. Download it from the authenticated run's deliverables and
+open it with Google Docs if an editable document is needed. Upload the generated
+copy to an existing approved Pyxeda folder, not a public folder. Before sharing,
+review publication evidence, source licensing, and any staff-only run links.
+The evaluated dataset link in the document still requires Feasibility access.
+An evidence-backed TIE uses the explicitly linked study's saved basis; otherwise
+it is marked unassessed. Existing reports and datasets are never reshared.
+
+This is a manual bridge, not automatic Google Docs publishing. Before enabling
+native publishing, provision a dedicated Workspace writer with access only to
+an approved internal reports location. Verify effective folder audience and
+writer ability with a synthetic document; use inherited Pyxeda-only reader access
+and never add a public grant. Confirm domain access and external denial as a
+separate deployment gate. Use a stable run-to-document identifier to make retries
+idempotent and keep publishing failures separate from training completion.
