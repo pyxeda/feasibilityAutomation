@@ -57,22 +57,22 @@
       "scheduling_policy": "durable_object",
       "images": {
         "base": {
-          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-base@sha256:21be3147ebada1d40ce49390d62ae289239f783e3074e6a70c5d316921d2bd2e"
+          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-base@sha256:878762c2f3840af2229070da755c7cf58e58637eec91eb7349e2af36dba05690"
         },
         "recovery": {
-          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-recovery@sha256:c6b2e1f649ca69af0ee72344daaa329b6f0c4e471ea12bd56b6875429a55166b"
+          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-recovery@sha256:783d8567f8c3844820791cd5808258bfca695af92f5b57f75be4b6f7e4087204"
         },
         "economy": {
-          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-economy@sha256:e2eb7ab9ac30fd185f47fb4591dee3f9f9002130def4340e4059b8b64bdd08b0"
+          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-economy@sha256:700bc1a27e19a2f379640e391335bee4d6d7666d643057a9403fe2246d980861"
         },
         "screening": {
-          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-screening@sha256:9b0489f69403797f59dc0ad69c6c007ec30d4381998c70789e57956e67b8c625"
+          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-screening@sha256:9910e6fcfa707ffcf7f33d523bead8764ac00e664419e1828e423247ce5ad8b2"
         },
         "singlepass": {
-          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-singlepass@sha256:db659b902276b37728ca1185f5a7b9d41a95f631fba08fd7b2b9b7e3b7de6d1b"
+          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-singlepass@sha256:6ae41f984151e0f5c98d4c028e057120b86bb6bc65775e75b5ec3f658f90cfb5"
         },
         "continuation": {
-          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-continuation@sha256:20241823fa2437f976571f58f0d5b01b27293c723c262fa1d97695e13260daf9"
+          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-continuation@sha256:eca0c02db42566ab532735c14e1485bcc0391b3807f410e606e60fb786357c35"
         }
       }
     },
