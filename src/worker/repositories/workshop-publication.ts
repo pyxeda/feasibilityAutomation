@@ -16,6 +16,13 @@ export class WorkshopPublicationRepository {
   const now=new Date().toISOString(),token=crypto.randomUUID(),until=new Date(Date.now()+4*60000).toISOString();
   await this.env.DB.prepare(`UPDATE workshop_publication_reviews SET status='needs_review',lease_token=NULL,lease_until=NULL,
    updated_at=?,result_json=json_object('rationale','Research service timed out repeatedly. No conclusion was drawn.') WHERE status='running' AND lease_until<? AND attempts>=3`).bind(now,now).run();
+  // A record can be assigned, archived, or rerun while waiting. Close the old
+  // review instead of leaving a bulk job queued forever; never move the source.
+  await this.env.DB.prepare(`UPDATE workshop_publication_reviews SET status='needs_review',lease_token=NULL,lease_until=NULL,
+   updated_at=?,result_json=json_object('rationale','Not reviewed because the project was assigned, archived, or superseded after queueing.')
+   WHERE (status='queued' OR (status='running' AND lease_until<?)) AND NOT EXISTS(
+    SELECT 1 FROM dataset_projects p JOIN feasibility_runs r ON r.id=workshop_publication_reviews.run_id
+    WHERE p.id=workshop_publication_reviews.project_id AND ${eligible})`).bind(now,now).run();
   return this.env.DB.prepare(`UPDATE workshop_publication_reviews SET status='running',attempts=attempts+1,lease_token=?,lease_until=?,updated_at=? WHERE (project_id,run_id)=(
     SELECT w.project_id,w.run_id FROM workshop_publication_reviews w JOIN dataset_projects p ON p.id=w.project_id JOIN feasibility_runs r ON r.id=w.run_id WHERE ${eligible}
     AND ((w.status='queued' AND (w.next_attempt IS NULL OR w.next_attempt<=?)) OR (w.status='running' AND w.lease_until<?)) AND w.attempts<3

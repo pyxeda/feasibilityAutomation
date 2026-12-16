@@ -37,3 +37,11 @@ describe('feasibility deliverables',()=>{
   expect(JSON.parse(notebook).cells[2].source).toContain('\\"config\\":null');
  });
 });
+
+it('puts the evidence and student pitch ahead of the technical metrics',()=>{
+ const pdf=new TextDecoder().decode(buildFeasibilityPdf({datasetName:'Example dataset',runId:'smoke-report',createdAt:'2026-12-16T00:00:00Z',measuredAccuracy:.9,qualityThreshold:.8,publication:{status:'promising',result:{rationale:'Comparable prior measurements support this narrow angle.',pitch:'Compare on a clean holdout.',papers:[{title:'Benchmark paper',url:'https://doi.org/10.1234/test?key=secret#frag'}]}}}));
+ expect(pdf.indexOf('PUBLICATION CASE')).toBeLessThan(pdf.indexOf('TECHNICAL DECISION'));
+ expect(pdf).toContain('Compare on a clean holdout.');
+ expect(pdf).toContain('https://doi.org/10.1234/test');
+ expect(pdf).not.toContain('key=secret');
+});

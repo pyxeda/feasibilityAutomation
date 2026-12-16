@@ -726,3 +726,18 @@ it('publishes one leased current-run review, preserves technical status and bloc
  expect((await f.service.repo.dashboard()).totals.poor).toBe(1);
  expect(await f.service.preview(rule)).toMatchObject({usable:0,downloads:1});
 });
+
+it('limits ongoing reviews to new runs and closes stale projects without touching the assignment',async()=>{
+ const f=fixture();await f.interest();
+ for(const id of ['old-run','new-run-one','new-run-two']){await f.project(id);await f.markTechnicalGood(id);}
+ f.sqlite.exec("UPDATE feasibility_runs SET finished_at=CASE id WHEN 'old-run-run' THEN '2026-12-14T00:00:00Z' ELSE '2026-12-16T05:00:00Z' END");
+ const repo=new WorkshopPublicationRepository(f.env),cutoff='2026-12-16T00:00:00Z';
+ expect(await repo.enqueue('scheduled:2026-12-16',10,cutoff,1)).toBe(1);
+ expect(await repo.enqueue('scheduled:2026-12-16',10,cutoff,1)).toBe(0);
+ const queued=(await f.service.repo.first("SELECT project_id FROM workshop_publication_reviews"))!.project_id;
+ expect(queued).not.toBe('old-run');
+ await f.service.repo.assign(queued,'staff@example.com','Student');
+ expect(await repo.claim()).toBeNull();
+ expect((await repo.get(queued))?.status).toBe('needs_review');
+ expect((await f.service.repo.dataset(queued))?.assigned_to).toBe('Student');
+});
