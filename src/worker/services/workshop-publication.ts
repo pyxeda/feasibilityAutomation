@@ -20,7 +20,7 @@ export function groundWorkshopAssessment(answer:WorkshopAssessment,papers:Resear
  const sources=new Set(papers.map(p=>p.id)),exactUse=new Set(papers.filter(p=>p.basis==='use_evidence'&&p.evidence.length>10).map(p=>p.id));
  const stated=[...JSON.stringify(answer).matchAll(/\bP\d+\b/g)].map(m=>m[0]);
  const bad=stated.some(id=>!sources.has(id))||answer.evidenceIds.some(id=>!sources.has(id));
- const tracedResult=!!answer.comparableRunEvidence&&contextText.includes(answer.comparableRunEvidence);
+ const tracedResult=answer.comparableRunEvidence.length>=12&&/\d/.test(answer.comparableRunEvidence)&&contextText.includes(answer.comparableRunEvidence);
  const positive=answer.validation==='tested'&&tracedResult&&answer.evidenceIds.length>0&&!!answer.pitch&&!!answer.experiment;
  const negative=tracedResult&&answer.evidenceIds.some(id=>exactUse.has(id));
  if(!attempted||bad||answer.status==='promising'&&!positive||answer.status==='poor'&&!negative){
@@ -52,7 +52,11 @@ export class WorkshopPublicationService {
   const saved=await new ResearchRepository(this.env).get(job.project_id);
   const cache=saved?.status==='completed'?saved.report as ResearchReport|null:null;
   const fresh=cache&&cache.dataset?.runId===job.run_id&&Number.isFinite(Date.parse(cache.searchedAt))&&Date.now()-Date.parse(cache.searchedAt)<30*86400000;
-  const name=researchName(dataset.name),topic=researchTopic(dataset.name);
+  const repository=String(dataset.source_repository??'');
+  if(!/^[\w.-]{1,96}\/[\w.-]{1,96}$/.test(repository))return this.repo.finish(job,'needs_review',{rationale:'A stable public repository identifier is missing. Verify the dataset before searching.'});
+  const publicName=repository.split('/')[1].replaceAll('-',' ').replaceAll('_',' ');
+  const name=researchName(publicName),topic=researchTopic(publicName);
+  if(name.length<4)return this.repo.finish(job,'needs_review',{rationale:'A distinctive public dataset name is needed to search the literature.'});
   const search=fresh&&cache?cache:await searchPublications([...new Set([name,topic].filter(t=>t.length>=4))]);
   const papers=[...search.papers].sort((a,b)=>Number(b.basis==='use_evidence')-Number(a.basis==='use_evidence')).filter(p=>{try{return new URL(p.url).protocol==='https:';}catch{return false;}}).slice(0,14);
   if(!papers.length)return this.repo.finish(job,'needs_review',{rationale:'No usable publications were retrieved. This does not establish novelty or failure.',provider:search.provider,searchedAt:search.searchedAt,papers:[]});
