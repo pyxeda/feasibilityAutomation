@@ -78,3 +78,6 @@ In a Dashboard drilldown, the project name opens its existing source report. Sta
 In a dataset's Publication case, expand **Dataset source citation** and select **Check dataset source**. For public Kaggle datasets this checks the exact source card and a scholarly registry before relying on title or topic keywords. The result distinguishes an explicitly cited DOI or a strongly matching card/abstract from an independently verified equivalent benchmark. The check is read-only; it does not re-run training or publication review.
 
 If the public providers cannot be reached, the exact Potato Disease Leaf Dataset (PLD) can show a previously verified Kaggle v1/Crossref source citation. The result labels that verification date, provider unavailability, and split uncertainty. It is not substituted into other datasets.
+
+### A study has links or addresses in its notes
+Save the study normally. If optional detailed email would include a link, address, or possible key, the app preserves the complete study and queues the standard link-only notice instead. The preview and save confirmation say when that happens. Notices never grant access to the study or its attachments. Invalid URLs and stale detailed-email previews still receive a separate message.

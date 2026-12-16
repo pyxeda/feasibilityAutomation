@@ -343,7 +343,6 @@ describe('Permanent project registry and searchable study records',()=>{
   expect((await send('','POST',{...data,emailPreview:preview,comment:'Changed'})).status).toBe(400);
   expect((await send('','POST',{...data,emailPreview:preview,outcome:outcome==='successful'?'unsuccessful':'successful'})).status).toBe(400);
   expect((await send('','POST',{...data,emailPreview:preview.replace('Feasibility outcome: '+label+'\n','')})).status).toBe(400);
-  expect((await send('','POST',{...data,comment:'Click https://example.test',emailPreview:preview.replace(data.comment,'Click https://example.test')})).status).toBe(400);
   const created=await send('','POST',{...data,emailPreview:preview});expect(created.status).toBe(201);
   const {projectCode}=await created.json() as {projectCode:string};
   await sendPendingStudyEmails(env,new Date('2099-01-01T00:00:00Z'));
@@ -351,6 +350,23 @@ describe('Permanent project registry and searchable study records',()=>{
   expect(sqlite.prepare('SELECT state FROM feasibility_email_outbox').get()).toMatchObject({state:'accepted'});
  });
 });
+
+
+ it('saves pasted source links and key-field names while queuing only a sign-in notice',async()=>{
+  const deliveries:any[]=[];
+  const {send,env,sqlite}=scenario({send:async m=>{deliveries.push(m);return {messageId:'ok'};}});
+  const data={...base,notify:[],emailNotify:['research@pyxeda.ai'],emailMode:'details',projectCode:undefined,summary:'Primary key: study_id. Schema source: https://example.test/schema',comment:'Contact reviewer@example.test.'};
+  const result=await send('','POST',data);
+  expect(result.status).toBe(201);
+  const body=await result.json() as {id:string;detailsReplacedWithLink:boolean};
+  expect(body.detailsReplacedWithLink).toBe(true);
+  expect(sqlite.prepare('SELECT summary FROM completed_feasibilities WHERE id=?').get(body.id)).toMatchObject({summary:data.summary});
+  expect(sqlite.prepare('SELECT approved_text FROM feasibility_email_outbox WHERE project_id=?').get(body.id)).toMatchObject({approved_text:null});
+  await sendPendingStudyEmails(env,new Date('2099-01-01T00:00:00Z'));
+  expect(deliveries[0].text).toContain('existing staff sign-in');
+  expect(deliveries[0].text).not.toMatch(/study_id|reviewer@example|example.test\/schema/);
+  expect((await send('','POST',{...data,datasetUrl:'https://example.test/?access_token=private'})).status).toBe(400);
+ });
 
 describe('TIE and publication',()=>{
  it('stores new submission timestamps, leaves legacy dates unknown, and caps new estimates',async()=>{

@@ -4,7 +4,7 @@ import {basisLabels} from '../../shared/study-publication';
 import {StudyPublication} from './StudyPublication';
 import {FeasibilityPlanning} from './FeasibilityPlanning';
 import {useEffect,useState,type FormEvent} from 'react';
-import {modalities,complexities,outcomes,type OutcomeTotals,type FeasibilityOutcome,type CompletedFeasibility,type FeasibilityNotice,type StudyComment,studyEmailText} from '../../shared/feasibility-library';
+import {modalities,complexities,outcomes,type OutcomeTotals,type FeasibilityOutcome,type CompletedFeasibility,type FeasibilityNotice,type StudyComment,studyEmailText,studyEmailNeedsLinkOnly,linkOnlyStudyEmail} from '../../shared/feasibility-library';
 const outcomeOptions=Object.entries(outcomes).map(([value,label])=><option key={value} value={value}>{label}</option>);
 const root='/api/completed-feasibilities';
 async function request<T>(suffix='',init?:RequestInit):Promise<T>{
@@ -94,7 +94,7 @@ export function CompletedFeasibilities(){
  const [creating,setCreating]=useState(false),[code,setCode]=useState(''),[busy,setBusy]=useState(false);
  const [tieMin,setTieMin]=useState(''),[tieMax,setTieMax]=useState(''),[conferenceFrom,setConferenceFrom]=useState(''),[conferenceTo,setConferenceTo]=useState('');
  const [showReserve,setShowReserve]=useState(false),[reserved,setReserved]=useState<string[]>([]),[reserveError,setReserveError]=useState(''),[reserving,setReserving]=useState(false);
- const [rich,setRich]=useState(false),[preview,setPreview]=useState<{text:string;to:string}|null>(null);
+ const [rich,setRich]=useState(false),[preview,setPreview]=useState<{text:string;to:string;linkOnly:boolean}|null>(null);
  async function reserve(event:FormEvent<HTMLFormElement>){
   event.preventDefault();const count=Number(new FormData(event.currentTarget).get('count'));setReserving(true);setReserveError('');
   try{const r=await request<{codes:string[]}>('/project-ids',json('POST',{count}));setReserved(r.codes);}
@@ -142,9 +142,10 @@ export function CompletedFeasibilities(){
     const content=await file.text();if(!content.trim()||content.length>16000)throw new Error('The report must be 1–16,000 characters, or link a Google Doc.');
     uploadedReport={filename:file.name,content};
    }
-   const email=recipients(val('emailNotify')),draft=rich&&email.length?studyEmailText(previewInput(values)):undefined;
+   const email=recipients(val('emailNotify')),previewFields=previewInput(values);
+   const draft=rich&&email.length&&!studyEmailNeedsLinkOnly(previewFields)?studyEmailText(previewFields):undefined;
    if(draft&&preview&&(preview.text!==draft||preview.to!==email.join(', '))){setError('Review the email preview before saving with details.');return;}
-   const result=await request<{id:string;projectCode:string;notified:number;emailQueued:number}>('',json('POST',{
+   const result=await request<{id:string;projectCode:string;notified:number;emailQueued:number;detailsReplacedWithLink?:boolean}>('',json('POST',{
     projectCode:val('code').trim()||undefined,title:val('title'),modalities:values.getAll('modalities'),complexity:val('complexity')||null,domain:val('domain'),reportUrl:val('report').trim()||undefined,uploadedReport,
     datasetUrl:val('dataset'),outcome:val('outcome'),summary:val('summary'),performedBy:val('performedBy'),tieMonths:tie(values.get('tieMonths')),tieBasis:val('tieBasis')||undefined,tieEvidence:val('tieEvidence'),
     notify:recipients(val('notify')),emailNotify:email,emailMode:rich?'details':'link',emailPreview:preview?draft:undefined,skipEmailPreview:rich&&!preview,
@@ -152,7 +153,7 @@ export function CompletedFeasibilities(){
    }));
    setCreating(false);setIntake(null);setManual(false);setPaste(false);setPdfText('');setPdfNote('');setCode('');setRich(false);setPreview(null);resetFilters();setQ(result.projectCode);
    setFeedback([result.projectCode+' added.',result.notified?result.notified+' in-app notification(s) created.':'',
-    result.emailQueued?result.emailQueued+' email notification(s) queued. Check email status on the study.':''].filter(Boolean).join(' '));
+    result.detailsReplacedWithLink?'The study was saved in full. Email contains only the sign-in link; study details stayed in the app.':result.emailQueued?result.emailQueued+' email notification(s) queued. Check email status on the study.':''].filter(Boolean).join(' '));
    setRevision(x=>x+1);
   }catch(e){setError(message(e));}finally{setBusy(false);}
  }
@@ -249,8 +250,9 @@ export function CompletedFeasibilities(){
     <label>Email staff or a group alias<input name="emailNotify" placeholder="Staff or group addresses, separated by commas" maxLength={3100}/></label>
     <p className="muted">Email recipients do not need a Feasibility account to receive the notice. Use a Pyxeda, Schovia, or AIClub address. The group must accept mail from feasibility@schovia.work. Email never grants access to the app or files.</p>
     <label><input type="checkbox" checked={rich} onChange={e=>{setRich(e.target.checked);setPreview(null);}}/> Include study details and this comment in the email</label>
-    {rich&&<><button className="quiet" type="button" onClick={e=>{const form=e.currentTarget.form;if(form?.reportValidity()){const v=new FormData(form);setPreview({text:studyEmailText(previewInput(v)),to:recipients(value(v,'emailNotify')).join(', ')});}}}>Preview email</button>
-    {preview&&<section aria-label="Email preview"><p>To: {preview.to||'No recipients yet'}</p><p>Subject: New completed study in Feasibility</p><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{preview.text}</pre><p className="muted">Saving with email recipients queues exactly this content with the final ID. Use a link-only notice for sensitive details.</p></section>}</>}
+    {rich&&<p className="muted">If the details contain a link, email address, or possible key, the study still saves. The notice contains only the sign-in link.</p>}
+    {rich&&<><button className="quiet" type="button" onClick={e=>{const form=e.currentTarget.form;if(form?.reportValidity()){const v=new FormData(form);const fields=previewInput(v),linkOnly=studyEmailNeedsLinkOnly(fields);setPreview({text:linkOnly?linkOnlyStudyEmail:studyEmailText(fields),to:recipients(value(v,'emailNotify')).join(', '),linkOnly});}}}>Preview email</button>
+    {preview&&<section aria-label="Email preview"><p>To: {preview.to||'No recipients yet'}</p><p>Subject: New completed study in Feasibility</p><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{preview.text}</pre><p className="muted">{preview.linkOnly?'The study will be saved in full. The email only includes the sign-in link because the details contain a link, address, or possible key.':'Saving queues these details for the entered recipients, with the final ID. The automatic group notice stays link-only.'}</p></section>}</>}
    </fieldset>
    <button className="primary" disabled={busy}>{busy?'Saving…':'Save completed study'}</button>
   </form>}

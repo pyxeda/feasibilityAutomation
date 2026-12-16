@@ -6,7 +6,7 @@ import {Hono} from 'hono';
 import type {AppBindings} from '../types';
 import {canEmailStudyNotice} from '../services/study-email';
 import {listCompletedStudies,changeWithComment,decodePlan,updateOutcome,updatePlan} from '../repositories/feasibility-library';
-import {completedFeasibilityInput,completedFeasibilityAttribution,completedFeasibilityFilter,completedFeasibilityAssignment,completedFeasibilityOutcome,feasibilityPlanUpdate,completedStudyReserve,studyKeywords,studyEmailText,type StudyComment,type FeasibilityNotice} from '../../shared/feasibility-library';
+import {completedFeasibilityInput,completedFeasibilityAttribution,completedFeasibilityFilter,completedFeasibilityAssignment,completedFeasibilityOutcome,feasibilityPlanUpdate,completedStudyReserve,studyKeywords,studyEmailText,studyEmailNeedsLinkOnly,type StudyComment,type FeasibilityNotice} from '../../shared/feasibility-library';
 const pageSize=25;
 export const feasibilityLibrary=new Hono<AppBindings>();
 feasibilityLibrary.use('*',async(c,next)=>{
@@ -71,9 +71,11 @@ feasibilityLibrary.post('/',async c=>{
  const configuredUploadNotice=native?.run_id?null:c.env.COMPLETED_STUDY_UPLOAD_NOTIFY_TO?.trim().toLowerCase();
  const automaticRecipient=configuredUploadNotice&&c.env.STUDY_EMAIL&&c.env.STUDY_EMAIL_FROM&&canEmailStudyNotice(configuredUploadNotice)?configuredUploadNotice:null;
  const emailRecipients=[...new Set([...input.emailNotify,...(automaticRecipient?[automaticRecipient]:[])])];
- const approved=input.emailNotify.length&&input.emailMode==='details'?studyEmailText(input):null;
- if(approved!==null&&((input.emailPreview!==undefined?input.emailPreview!==approved:!input.skipEmailPreview)||/https?:\/\/|AIza[\w-]{20}|sk-[\w-]{12,}|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test([input.title,input.domain,input.summary,input.performedBy,input.comment].join(' '))))
-  return c.json({error:'Review the current email preview and remove links, addresses, or keys from its fields, or send a link-only notice.'},400);
+ const requestedDetails=input.emailNotify.some(email=>email!==automaticRecipient)&&input.emailMode==='details';
+ const detailsReplacedWithLink=Boolean(requestedDetails&&studyEmailNeedsLinkOnly(input));
+ const approved=requestedDetails&&!detailsReplacedWithLink?studyEmailText(input):null;
+ if(approved!==null&&(input.emailPreview!==undefined?input.emailPreview!==approved:!input.skipEmailPreview))
+  return c.json({error:'The detailed email has changed. Refresh the preview or clear it before saving.'},400);
  const statements:D1PreparedStatement[]=[];
  if(!input.projectCode)statements.push(db.prepare('INSERT INTO feasibility_project_ids(allocation,reserved_by,created_at) SELECT ?,?,? WHERE ?=0 OR NOT EXISTS (SELECT 1 FROM completed_feasibilities WHERE report_url=? AND dataset_url=?)').bind(id,actor,now,Number(isQuick),reportUrl,input.datasetUrl));
  const codeExpr=input.projectCode?'?':'(SELECT code FROM feasibility_project_ids WHERE allocation=?)';
@@ -101,7 +103,7 @@ feasibilityLibrary.post('/',async c=>{
   if(existing)return c.json({id:existing.id,projectCode:existing.project_code,notified:0,emailQueued:0,intakeReview:['These links were already saved; no duplicate study or email was created.']});
  }
  if(!saved)return c.json({error:reserved?'This reserved ID is missing or already linked to a study.':'That project ID is already in the library.'},409);
- return c.json({id,projectCode:saved.project_code,notified:notify.length,emailQueued:emailRecipients.length,intakeReview},201);
+ return c.json({id,projectCode:saved.project_code,notified:notify.length,emailQueued:emailRecipients.length,detailsReplacedWithLink,intakeReview},201);
 });
 feasibilityLibrary.get('/native-reports',async c=>{
  const parsed=completedFeasibilityFilter.safeParse(c.req.query());

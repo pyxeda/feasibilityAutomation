@@ -1,3 +1,4 @@
+import {linkOnlyStudyEmail} from '../../shared/feasibility-library';
 import type {Env} from '../types';
 
 const domains=new Set(['pyxeda.ai','schovia.work','aiclub.world']);
@@ -21,7 +22,7 @@ export async function sendPendingStudyEmails(env:Env,now=new Date()){
    if(!canEmailStudyNotice(recipient)){state='failed';}
    else await env.STUDY_EMAIL.send({
     from:env.STUDY_EMAIL_FROM,to:recipient,subject:'New completed study in Feasibility',
-    text:approved_text??'A staff member added a completed study. View the library using your existing staff sign-in: https://feasibility.schovia.work/#completed\n\nThis email does not grant access to the app or linked files.',
+    text:approved_text??linkOnlyStudyEmail,
    });
   }catch(e){
    const code=e&&typeof e==='object'&&'code' in e?e.code:null;
