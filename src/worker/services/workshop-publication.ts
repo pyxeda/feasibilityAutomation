@@ -9,7 +9,7 @@ import {researchName,researchTopic} from './research';
 import {parseJSON} from '../../shared/workspace';
 import {publicationStandard,workshopAssessment,type WorkshopAssessment} from '../../shared/workshop-publication';
 import type {ResearchPaper,ResearchReport} from '../../shared/research';
-const fieldList=['balancedAccuracy','accuracy','macroF1','macro_f1','meanAccuracy','bestAccuracy','threshold','splitProtocol','splitUnit','testSampleCount'] as const;
+const fieldList=['balancedAccuracy','accuracy','macroF1','macro_f1','meanAccuracy','bestAccuracy','threshold','splitProtocol','splitUnit','testSampleCount','total','support','precision','recall','f1'] as const;
 export function reviewMetrics(input:unknown){
  const u=z.record(z.string(),z.unknown()).safeParse(input);if(!u.success)return {};
  return Object.fromEntries(fieldList.flatMap(k=>{
@@ -65,7 +65,8 @@ export class WorkshopPublicationService {
    const obj=await this.env.ARTIFACTS.get(`runs/${job.run_id}/results.json`);
    if(obj&&obj.size<=4000000)result=parseJSON(await obj.text());
   }
-  const evidence=JSON.stringify({metrics:reviewMetrics(result),holdout:reviewMetrics(result.holdout),protocol:reviewMetrics(result.protocol),reported:reviewMetrics(result.metrics),recordedAccuracy:typeof dataset.accuracy==='number'?dataset.accuracy:null,manualTechnicalOverride:!!dataset.quality_override});
+  const measured=z.record(z.string(),z.unknown()).safeParse(result.holdoutMetrics);
+  const evidence=JSON.stringify({metrics:reviewMetrics(result),holdout:reviewMetrics(result.holdoutMetrics??result.holdout),macro:reviewMetrics(measured.success?measured.data.macro:null),protocol:reviewMetrics(result.protocol),reported:reviewMetrics(result.metrics),caveats:z.array(z.string().max(300)).max(10).safeParse(result.caveats).data??[],recordedAccuracy:typeof dataset.accuracy==='number'?dataset.accuracy:null,manualTechnicalOverride:!!dataset.quality_override});
   let timer:ReturnType<typeof setTimeout>|undefined;
   try{
    const response=await Promise.race([this.env.AI.run(discussionModel,{messages:[
