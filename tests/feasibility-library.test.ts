@@ -133,7 +133,7 @@ describe('Completed Feasibilities',()=>{
  it('queues one private email for a same-organization group without an account and does not duplicate sends',async()=>{
   const deliveries:unknown[]=[];
   const {send,env,sqlite}=scenario({send:async m=>{deliveries.push(m);return {messageId:'accepted'};}});
-  const data={...base,emailNotify:['Research-Team@pyxeda.ai','research-team@pyxeda.ai']};
+  const data={...base,outcome:'successful',emailNotify:['Research-Team@pyxeda.ai','research-team@pyxeda.ai']};
   expect((await send('','POST',{...base,emailNotify:['test@pyxeda.ai.evil.test']})).status).toBe(400);
   expect((await send('','POST',data,'service:internal')).status).toBe(403);
   const res=await send('','POST',data);expect(res.status).toBe(201);
@@ -145,7 +145,7 @@ describe('Completed Feasibilities',()=>{
   await Promise.all([sendPendingStudyEmails(env,now),sendPendingStudyEmails(env,now)]);
   expect(deliveries).toHaveLength(1);
   expect(deliveries[0]).toMatchObject({to:'research-team@pyxeda.ai',from:'feasibility@schovia.work',text:expect.stringContaining('https://feasibility.schovia.work/#completed')});
-  for(const forbidden of [base.title,base.reportUrl,base.datasetUrl,base.projectCode])expect(JSON.stringify(deliveries)).not.toContain(forbidden);
+  for(const forbidden of [base.title,base.reportUrl,base.datasetUrl,base.projectCode,'Feasibility outcome:'])expect(JSON.stringify(deliveries)).not.toContain(forbidden);
   expect(await (await send()).json()).toMatchObject({items:[{email_total:1,email_accepted:1,email_issue:0}]});
   expect(await (await send('','GET',undefined,'mentor@example.test')).json()).toMatchObject({items:[{email_total:0,email_accepted:0,email_issue:0}]});
  });
@@ -334,13 +334,15 @@ describe('Permanent project registry and searchable study records',()=>{
   expect((await send(path+'/assignment','PATCH',{studentName:'Synthetic student',revision:3,comment:'Assigned after review'})).status).toBe(200);
   expect(await (await send()).json()).toMatchObject({items:[{comment_count:5}]});
  });
- it('queues the precise approved rich text, substitutes only the generated ID, and excludes unapproved data',async()=>{
+ it.each([['successful','Successful'],['unsuccessful','Unsuccessful'],['not_assessed','Not assessed']])('queues the precise approved details and %s outcome, substituting only the generated ID',async(outcome,label)=>{
   const deliveries:unknown[]=[];
   const {send,env,sqlite}=scenario({send:async m=>{deliveries.push(m);return {messageId:'ok'};}});
-  const data={...base,projectCode:undefined,performedBy:'Sam Reviewer',comment:'Ready for second review',notify:[],emailNotify:['research@pyxeda.ai'],emailMode:'details'};
-  const preview=['Project ID: (assigned on save)','Project title: '+base.title,'Domain: '+base.domain,'Feasibility performed by: Sam Reviewer','Summary: '+base.summary,'Comment: Ready for second review','','View the study using your staff sign-in: https://feasibility.schovia.work/#completed','This email does not grant access to the app or linked files.'].join('\n');
+  const data={...base,outcome,projectCode:undefined,performedBy:'Sam Reviewer',comment:'Ready for second review',notify:[],emailNotify:['research@pyxeda.ai'],emailMode:'details'};
+  const preview=['Project ID: (assigned on save)','Project title: '+base.title,'Feasibility outcome: '+label,'Domain: '+base.domain,'Feasibility performed by: Sam Reviewer','Summary: '+base.summary,'Comment: Ready for second review','','View the study using your staff sign-in: https://feasibility.schovia.work/#completed','This email does not grant access to the app or linked files.'].join('\n');
   expect((await send('','POST',data)).status).toBe(400);
   expect((await send('','POST',{...data,emailPreview:preview,comment:'Changed'})).status).toBe(400);
+  expect((await send('','POST',{...data,emailPreview:preview,outcome:outcome==='successful'?'unsuccessful':'successful'})).status).toBe(400);
+  expect((await send('','POST',{...data,emailPreview:preview.replace('Feasibility outcome: '+label+'\n','')})).status).toBe(400);
   expect((await send('','POST',{...data,comment:'Click https://example.test',emailPreview:preview.replace(data.comment,'Click https://example.test')})).status).toBe(400);
   const created=await send('','POST',{...data,emailPreview:preview});expect(created.status).toBe(201);
   const {projectCode}=await created.json() as {projectCode:string};

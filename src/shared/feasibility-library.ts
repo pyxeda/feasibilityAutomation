@@ -137,8 +137,8 @@ export function studyKeywords(...fields:string[]){
 }
 export const studyDetailsSubject='New completed study in Feasibility';
 export const studyLibraryUrl='https://feasibility.schovia.work/#completed';
-export function studyEmailText(v:{projectCode?:string;title:string;domain:string;summary:string;performedBy:string;comment:string}){
- return ['Project ID: '+(v.projectCode||'(assigned on save)'), 'Project title: '+v.title, 'Domain: '+v.domain,
+export function studyEmailText(v:{projectCode?:string;title:string;domain:string;summary:string;performedBy:string;comment:string;outcome:FeasibilityOutcome}){
+ return ['Project ID: '+(v.projectCode||'(assigned on save)'), 'Project title: '+v.title, 'Feasibility outcome: '+outcomes[v.outcome], 'Domain: '+v.domain,
   'Feasibility performed by: '+(v.performedBy||'Not provided'), 'Summary: '+(v.summary||'Not provided'),
   'Comment: '+(v.comment||'None'), '', 'View the study using your staff sign-in: '+studyLibraryUrl,
   'This email does not grant access to the app or linked files.'].join('\n');

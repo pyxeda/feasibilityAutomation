@@ -39,7 +39,7 @@ const parseResources=(value:FormDataEntryValue|null)=>String(value??'').split('\
  return split<0?{label:'Resource',url:line.trim()}:{label:line.slice(0,split).trim(),url:line.slice(split+1).trim()};
 });
 const value=(form:FormData,key:string)=>String(form.get(key)??'').trim();
-const previewInput=(form:FormData)=>({projectCode:value(form,'code').toUpperCase()||undefined,title:value(form,'title'),domain:value(form,'domain'),summary:value(form,'summary'),performedBy:value(form,'performedBy'),comment:value(form,'comment')});
+const previewInput=(form:FormData)=>({projectCode:value(form,'code').toUpperCase()||undefined,title:value(form,'title'),domain:value(form,'domain'),summary:value(form,'summary'),performedBy:value(form,'performedBy'),comment:value(form,'comment'),outcome:(value(form,'outcome')||'not_assessed') as FeasibilityOutcome});
 function SearchMaterials({study}:{study?:CompletedFeasibility}){
  const [reportText,setReportText]=useState(''),[fileError,setFileError]=useState('');
  return <details className="panel"><summary>Search keywords and related resources</summary>
@@ -223,7 +223,7 @@ export function CompletedFeasibilities(){
     <label>Domain{intake?<select name="domain" aria-label="Domain" required defaultValue={intake.domain}><option value="">Choose a catalog domain</option>{intake.domains.map(d=><option key={d}>{d}</option>)}</select>:<input name="domain" required maxLength={80} placeholder="e.g., Edge AI"/>}</label>
    </div>
    <ClassificationFields suggested={intake?.modalities}/>
-   <label>Outcome<select name="outcome" aria-label="Outcome" defaultValue="not_assessed">{outcomeOptions}</select></label>
+   <label>Outcome<select name="outcome" aria-label="Outcome" defaultValue="not_assessed" onChange={()=>setPreview(null)}>{outcomeOptions}</select></label>
    <StudyDetailsFields performedBy={intake?.performedBy}/>
    <div className="toolbar">
     <label>Project basis for TIE<select name="tieBasis"><option value="">Needs review</option>{Object.entries(basisLabels).map(([k,l])=><option key={k} value={k}>{l}</option>)}</select></label>
