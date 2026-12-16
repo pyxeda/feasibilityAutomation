@@ -26,7 +26,9 @@ const dashboardState=`CASE
  WHEN p.stage IN ('fetch_queued','fetching','analysis_queued','analyzing') THEN 'in_progress'
  WHEN p.stage='failed' THEN 'failed'
  WHEN p.stage='completed' AND p.feasibility='good' THEN
-  CASE WHEN NULLIF(TRIM(p.assigned_to),'') IS NULL THEN 'unassigned_good' ELSE 'assigned_good' END
+  CASE WHEN NULLIF(TRIM(p.assigned_to),'') IS NOT NULL THEN 'assigned_good'
+       WHEN wr.status='promising' THEN 'unassigned_good' WHEN wr.status='poor' THEN 'poor'
+       ELSE 'needs_publication_review' END
  WHEN p.stage='completed' AND p.feasibility='poor' THEN 'poor'
  ELSE 'unprocessed' END`;
 // Use configured interest spelling as the canonical label. Do not infer a category from a title.
@@ -38,21 +40,22 @@ const dashboardInventory=`WITH inventory AS (
  SELECT ${datasetSizeFields},p.id,p.name,${category('p.subject_area')} subject_area,p.stage,p.feasibility,p.assigned_to,
  COALESCE(p.error,r.error) AS error,p.archived_at,p.current_run_id,p.dataset_key,p.quality_override,
  r.job_kind AS current_run_kind,r.status AS current_run_status,r.input_spec,r.config,${measuredAccuracy} AS accuracy,
- ${dashboardState} dashboard_state,'automator' AS source,reg.code AS project_code,reg.study_id AS library_study_id
+ ${dashboardState} dashboard_state,'automator' AS source,reg.code AS project_code,reg.study_id AS library_study_id,wr.status AS publication_review_status
  FROM dataset_projects p LEFT JOIN feasibility_runs r ON r.id=p.current_run_id
+ LEFT JOIN workshop_publication_reviews wr ON wr.project_id=p.id AND wr.run_id=p.current_run_id
  LEFT JOIN feasibility_project_ids reg ON reg.run_id=r.id WHERE ${dashboardVisible}
  UNION ALL
  SELECT NULL,NULL,c.id,c.title,${category('c.domain')},'completed',c.outcome,c.student_name,
  NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
  CASE c.outcome WHEN 'successful' THEN CASE WHEN c.student_name IS NOT NULL THEN 'assigned_good' ELSE 'unassigned_good' END
  WHEN 'unsuccessful' THEN 'poor' ELSE 'unprocessed' END,
- 'staff',c.project_code,c.id
+ 'staff',c.project_code,c.id,NULL
  FROM completed_feasibilities c
  WHERE LOWER(c.title) NOT LIKE '%release smoke%' AND LOWER(TRIM(c.domain)) NOT IN (${dashboardExcludedSubjects})
  AND NOT EXISTS (SELECT 1 FROM feasibility_project_ids linked JOIN dataset_projects p ON p.current_run_id=linked.run_id
  WHERE linked.study_id=c.id AND ${dashboardVisible})
 )`;
-const emptyCounts=():DashboardCounts=>({unassigned_good:0,in_progress:0,unprocessed:0,failed:0,poor:0,assigned_good:0,archived:0,total:0});
+const emptyCounts=():DashboardCounts=>({unassigned_good:0,needs_publication_review:0,in_progress:0,unprocessed:0,failed:0,poor:0,assigned_good:0,archived:0,total:0});
 export class WorkspaceRepository {
  constructor(readonly env:Env){}
  statement(sql:string,...args:unknown[]){return this.env.DB.prepare(sql).bind(...args);}

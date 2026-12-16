@@ -28,7 +28,7 @@ function fixture(){
 describe('shared dataset workflow',()=>{
  it('partitions dashboard records and matches every cell, row, column and grand total drill-down',async()=>{
   const f=fixture();await f.interest();
-  const states=[['completed','good',null,null,'unassigned_good'],['analyzing','good','Student',null,'in_progress'],['fetched','unknown',null,null,'unprocessed'],['failed','good',null,null,'failed'],['completed','poor',null,null,'poor'],['completed','good','Student',null,'assigned_good'],['analyzing','good','Student','2026-11-01','archived'],['discovered','unknown',null,null,'unprocessed']];
+  const states=[['completed','good',null,null,'needs_publication_review'],['analyzing','good','Student',null,'in_progress'],['fetched','unknown',null,null,'unprocessed'],['failed','good',null,null,'failed'],['completed','poor',null,null,'poor'],['completed','good','Student',null,'assigned_good'],['analyzing','good','Student','2026-11-01','archived'],['discovered','unknown',null,null,'unprocessed']];
   for(let i=0;i<states.length;i++){await f.project('matrix'+i);const [stage,quality,assigned,archived]=states[i];await f.service.repo.run('UPDATE dataset_projects SET stage=?,feasibility=?,assigned_to=?,archived_at=?,subject_area=?,dataset_key=NULL WHERE id=?',stage,quality,assigned,archived,i%2?'Legacy':'Plants','matrix'+i);}
   const matrix=await (await f.request('/dashboard')).json() as any;
   expect(matrix.totals).toEqual({unassigned_good:1,in_progress:1,unprocessed:2,failed:1,poor:1,assigned_good:1,archived:1,total:8});
