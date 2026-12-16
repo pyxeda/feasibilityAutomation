@@ -230,6 +230,31 @@ function checkCoco(content: string, imagePaths: Set<string>, imageNames: Map<str
   return result;
 }
 
+function wrappedImageClassFolders(images: Entry[]) {
+  let paths=images.map(({path})=>path.split("/"));
+  while(paths.length&&paths.every(p=>p.length>2&&p[0]===paths[0][0])) paths=paths.map(p=>p.slice(1));
+  const groups=new Map<string,string[][]>();
+  for(const path of paths){
+    const root=path[0].toLowerCase().replace(/[-_ ]+/g," ").trim();
+    if(!groups.has(root))groups.set(root,[]);
+    groups.get(root)!.push(path);
+  }
+  const pairs:[string[][],string[][]][]=[];
+  for(const [root,test] of groups){
+    const match=/^(?:(.*?) )?(?:test|testing) (?:dataset|data|set)$/.exec(root);
+    if(!match)continue;
+    const prefix=match[1]?match[1]+" ":"";
+    for(const mode of ["","train ","training "])for(const suffix of ["dataset","data","set"]){
+      const train=groups.get(prefix+mode+suffix);
+      if(train)pairs.push([train,test]);
+    }
+  }
+  if(!pairs.length)return null;
+  const [train,test]=pairs[0];
+  const a=new Set(train.map(p=>p.length>=3?p[1]:"")),b=new Set(test.map(p=>p.length>=3?p[1]:""));
+  return pairs.length!==1||groups.size!==2||a.size<2||a.size!==b.size||[...a].some(x=>!x||!b.has(x)||RESERVED.has(x.toLowerCase())||SPLITS.has(x.toLowerCase()))
+    ?{classes:0,images:0,excluded:0}:{classes:a.size,images:train.length,excluded:test.length};
+}
 function imageClassFolders(images: Entry[]): { classes: number; images: number } | undefined {
   const layouts = new Map<string, Map<string, number>>();
   for (const { path } of images) {
@@ -338,6 +363,9 @@ export async function inspectDatasetProfile(input: File | readonly File[]): Prom
     }
     if (labels.length || coco.linked || entries.some(e => /(?:^|\/)(?:labels|masks|annotations)\//i.test(e.path)))
       return profile("unknown", evidence, [...warnings, "Annotation paths were detected, but usable box or mask labels could not be verified."]);
+    const wrapped=wrappedImageClassFolders(images);
+    if(wrapped?.classes===0)return profile("unknown",evidence,[...warnings,"Source train/test wrappers disagree on the children that represent classes. Review the labels before training."]);
+    if(wrapped)return profile("class-folders",[...evidence,count(wrapped.classes)+" matching class folders under separate source train and test wrappers."],[...warnings,"The "+count(wrapped.excluded)+" source test images are excluded; scores use an internal holdout only."]);
     const folders = imageClassFolders(images);
     if (folders) {
       evidence.push(count(folders.images) + " images are in " + count(folders.classes) + " probable class folders, with no verified box or mask annotations.");

@@ -2,7 +2,7 @@
 from __future__ import annotations
 import hashlib, json, math, multiprocessing as mp, os, random, re, shutil, stat, time, zipfile
 from multiprocessing.connection import wait
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 
 IMAGE_EXTENSIONS = {'.jpg','.jpeg','.png','.webp','.bmp','.tif','.tiff','.gif','.ppm','.pgm'}
@@ -10,6 +10,38 @@ SPLIT = re.compile(r'^(train(ing)?|test(ing)?|val(id(ation)?)?|holdout|fold[-_ ]
 MAX_BYTES = 100 * 1024**2
 MAX_EXTRACTED_BYTES = 1024**3
 MAX_FILES = 100000
+
+
+def wrapped_source_split(paths):
+    """Recognize paired provider wrapper names; require matching class directories."""
+    parts=[Path(path).parts for path in paths]
+    while parts and all(len(p)>2 for p in parts) and len({p[0] for p in parts})==1:
+        parts=[p[1:] for p in parts]
+    roots=defaultdict(list)
+    for i,p in enumerate(parts):
+        roots[p[0]].append((i,p))
+    normalized={re.sub(r'[-_ ]+',' ',n.casefold()).strip():n for n in roots}
+    marker=re.compile(r'^(?:(.*?) )?(?:test|testing) (dataset|data|set)$')
+    pairs=[]
+    for n,test in normalized.items():
+        hit=marker.fullmatch(n)
+        if not hit:continue
+        prefix=(hit[1]+' ') if hit[1] else ''
+        for candidate in (prefix+mode+suffix for mode in ('','train ','training ') for suffix in ('dataset','data','set')):
+            if candidate in normalized:pairs.append((normalized[candidate],test))
+    if not pairs:return None
+    if len(pairs)!=1 or len(roots)!=2:
+        raise ValueError('Ambiguous source dataset partitions; provide an explicit classification label manifest')
+    training,test=pairs[0]
+    def class_set(root):
+        entries=roots[root]
+        if any(len(p)<3 for _,p in entries):return set()
+        return {p[1] for _,p in entries}
+    labels=class_set(training)
+    if len(labels)<2 or labels!=class_set(test) or any(label.casefold() in {'images','image','masks','labels','annotations','test','train'} for label in labels):
+        raise ValueError('Source dataset partitions do not have the same class directories; provide an explicit classification label manifest')
+    return {'training':training,'excludedTest':test,'excludedTestImages':len(roots[test]),
+            'trainingLabels':{paths[i]:p[1] for i,p in roots[training]}}
 
 
 def validate_data_limits(limits=None):
@@ -55,6 +87,10 @@ def inspect_dataset(root: Path, limits=None):
     if len(paths) > limits['maxFiles']: raise ValueError('Dataset has too many images')
     if not paths: raise ValueError('No supported images found')
     if any(p.is_symlink() or not p.resolve().is_relative_to(root) for p in paths): raise ValueError('Dataset symlinks are not allowed')
+    names=[p.relative_to(root).as_posix() for p in paths]
+    source=wrapped_source_split(names)
+    trusted=source.pop('trainingLabels') if source else {}
+    if source:paths=[p for p in paths if p.relative_to(root).as_posix() in trusted]
     # Remove only a shared wrapper directory, then split/fold directory names.
     relatives = [list(p.relative_to(root).parts) for p in paths]
     splits = sorted({x for rel in relatives for x in rel[:-1] if SPLIT.fullmatch(x)})
@@ -64,7 +100,7 @@ def inspect_dataset(root: Path, limits=None):
     for path, rel in zip(paths, relatives):
         labels = [x for x in rel[:-1] if not SPLIT.fullmatch(x)]
         if not labels: raise ValueError(f'Cannot infer category from {path.relative_to(root)}; use category folders')
-        category = labels[0]
+        category = trusted.get(path.relative_to(root).as_posix(), labels[0])
         try:
             if path.stat().st_size > 100 * 1024**2: raise ValueError('image exceeds 100 MiB')
             with Image.open(path) as img:
@@ -84,7 +120,7 @@ def inspect_dataset(root: Path, limits=None):
     if len(counts) < 2: raise ValueError('At least two image categories are required')
     if min(counts.values()) < 10: raise ValueError(f'Each category needs at least 10 unique decodable images; found {dict(counts)}')
     return rows, {'originalCounts':dict(counts), 'existingSplits':splits, 'duplicateCount':len(duplicates),
-                  'rejectedImages': rejected, 'warnings':(['WARNING: Existing splits/folds will be ignored: '+', '.join(splits)] if splits else [])}
+                  'rejectedImages': rejected, **({'sourcePartition':source} if source else {}), 'warnings':(['Source test partition excluded; only the internal holdout is scored.'] if source else [])+(['WARNING: Existing splits/folds will be ignored: '+', '.join(splits)] if splits else [])}
 
 
 def partition(rows, seed):
@@ -373,6 +409,9 @@ def run_experiment(root: Path, output: Path, config: dict, event=None, model_fac
     source_file=root/'_feasibility_source.json'
     if source_file.is_file() and source_file.stat().st_size<1024**2:
         provenance=json.loads(source_file.read_text())
+        if provenance.get('sourcePartition'):
+            inspection['sourcePartition']=provenance['sourcePartition']
+            inspection['warnings'].append('Source test partition excluded; only the internal holdout is scored.')
         if provenance.get('originalSplits'):
             inspection['warnings'].append('WARNING: Original source splits/folds will be ignored: '+', '.join(provenance['originalSplits']))
         inspection['sourceProvenance']=provenance

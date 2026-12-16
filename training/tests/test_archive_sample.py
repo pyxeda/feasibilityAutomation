@@ -82,3 +82,31 @@ class ArchiveSamplingTests(unittest.TestCase):
             rows,_=parquet_rows([src],raw,{}, {'maxImages':20,'maxFiles':20,'maxExtractedBytes':4096},p)
             self.assertEqual(len(rows),20);self.assertEqual(p['parquetSampling']['sourceRows'],80)
             self.assertLess(sum(Path(r['path']).stat().st_size for r in rows),4096)
+
+class WrappedPartitionRegressionTests(unittest.TestCase):
+    def test_kaggle_wrappers_are_not_labels_and_sources_test_images_stay_out(self):
+        from engine import inspect_dataset
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); source=root/'source.zip'
+            with zipfile.ZipFile(source,'w') as z:
+                for partition,base in [('RESIZED_DATASET',0),('RESIZED_TESTING_DATA',500)]:
+                    for label in range(10):
+                        for j in range(10):
+                            z.writestr(f'provider/{partition}/Class {label}/{j}.png',png(base+label*10+j))
+            with zipfile.ZipFile(source) as z: z.extractall(root/'local')
+            provenance={}
+            rows,_=sample_zip(source,root/'sample',{'maxImages':100},provenance,lambda *a,**k:None)
+            local_rows,inspection=inspect_dataset(root/'local')
+            self.assertEqual({row['category'] for row in rows},{f'Class {i}' for i in range(10)})
+            self.assertEqual({row['category'] for row in local_rows},{f'Class {i}' for i in range(10)})
+            self.assertEqual(provenance['sourcePartition']['excludedTestImages'],100)
+            self.assertEqual(inspection['sourcePartition']['excludedTestImages'],100)
+            self.assertEqual(len(rows),100)
+            self.assertEqual(len(local_rows),100)
+            self.assertTrue(all(Path(row['path']).read_bytes() in {png(i) for i in range(100)} for row in rows))
+
+    def test_mismatched_wrapped_partitions_fail_closed(self):
+        from engine import wrapped_source_split
+        with self.assertRaisesRegex(ValueError,'same class directories'):
+            wrapped_source_split(['Resized Dataset/a/a.png','Resized Dataset/b/b.png','Resized Testing Dataset/a/a.png','Resized Testing Dataset/c/c.png'])
+        self.assertIsNone(wrapped_source_split(['cats/day/a.png','dogs/day/b.png']))

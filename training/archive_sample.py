@@ -2,7 +2,7 @@
 import csv, hashlib, io, random, shutil, stat, zipfile
 from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
-from engine import IMAGE_EXTENSIONS, SPLIT, validate_data_limits
+from engine import IMAGE_EXTENSIONS, SPLIT, validate_data_limits, wrapped_source_split
 
 MANIFEST_BYTES=8*1024**2
 PATH_FIELDS=('filename','file_name','filepath','file_path','path','image','image_path')
@@ -79,8 +79,13 @@ def sample_zip(source, target, limits, provenance, emit):
         if not manifests:
             if any(n.lower().endswith(('.yaml','.yml')) for n in members) and any('/labels/' in '/'+n.lower() for n in members):
                 raise ValueError('Object-detection annotations require a classification label manifest')
-            labels=folder_labels(images)
-            if len(labels)!=len(images):raise ValueError('Images need class folders or a CSV filename,label manifest')
+            partition=wrapped_source_split(images)
+            if partition:
+                labels=partition.pop('trainingLabels')
+                provenance['sourcePartition']={**partition,'evaluation':'Source test excluded from sampled snapshot and not scored; internal holdout only'}
+                emit('warning',message='Source test partition excluded and not scored; internal holdout only',**partition)
+            else:labels=folder_labels(images)
+            if partition is None and len(labels)!=len(images):raise ValueError('Images need class folders or a CSV filename,label manifest')
         # Explicit manifests may deliberately omit unlabeled test images or report graphics.
         groups=defaultdict(list)
         for name,label in labels.items():groups[label].append(name)

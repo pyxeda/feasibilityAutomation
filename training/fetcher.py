@@ -127,7 +127,7 @@ def normalize_rows(rows,output,limits,provenance,emit):
     digest=hashlib.sha256()
     with archive.open('rb') as stream:
         for chunk in iter(lambda:stream.read(1024**2),b''):digest.update(chunk)
-    return {'sha256':digest.hexdigest(),'kind':'fetch','imageCount':len(selected),'categoryCount':len(groups),'zipBytes':archive.stat().st_size,'provenance':provenance,'warnings':(['Image limit applied; see sampling details'] if sampling else [])+(['Existing source splits/folds will be ignored by training'] if provenance.get('originalSplits') else [])}
+    return {'sha256':digest.hexdigest(),'kind':'fetch','imageCount':len(selected),'categoryCount':len(groups),'zipBytes':archive.stat().st_size,'provenance':provenance,'warnings':(['Image limit applied; see sampling details'] if sampling else [])+(['Source test partition excluded and not scored; internal holdout only'] if provenance.get('sourcePartition') else [])+(['Existing source splits/folds will be ignored by training'] if provenance.get('originalSplits') else [])}
 
 
 def folder_rows(root,limits=None):
