@@ -7,6 +7,7 @@ import {FailureRecoveryEditor,recoveryAction} from './FailureRecovery';
 import {Header,Notice} from './common';
 import {percentage} from './selection';
 import {QualityOverride} from './QualityOverride';
+import {parseJSON} from '../../shared/workspace';
 import {datasetType,PrimaryMetric,DatasetSize} from './DatasetMetadata';
 
 type Selection={subject?:string;state?:DashboardState};
@@ -29,14 +30,32 @@ function DatasetList({selection,onClose,onChanged}:{selection:Selection;onClose:
  </dialog>;
 }
 
+function dashboardReport(row:any):string|null {
+ if(row.invalid_result||row.stage!=='completed')return null;
+ const report=typeof row.report_url==='string'?row.report_url:'';
+ // Keep source permissions intact and permit only known document/artifact forms.
+ if(/^https:\/\/(docs\.google\.com\/document\/|drive\.google\.com\/file\/)/i.test(report))return report;
+ if(/^\/api\/completed-feasibilities\/[a-z0-9_-]+\/report$/i.test(report))return report;
+ if(row.source==='staff'){
+  return /^\/api\/feasibility\/runs\/[a-z0-9_-]+\/deliverables\/feasibility-report\.pdf$/i.test(report)?report+'?view=inline':null;
+ }
+ const input=typeof row.input_spec==='string'?parseJSON<Record<string,unknown>>(row.input_spec):row.input_spec;
+ const threshold=input?.qualityThreshold;
+ if(row.current_run_status!=='completed'||row.current_run_kind!=='analysis'||!row.current_run_id||
+   typeof row.accuracy!=='number'||row.accuracy<0||row.accuracy>1||
+   (threshold!==undefined&&(typeof threshold!=='number'||threshold<0||threshold>1)))return null;
+ return '/api/feasibility/runs/'+encodeURIComponent(row.current_run_id)+'/deliverables/feasibility-report.pdf?view=inline';
+}
+
 export function DashboardDatasetTable({datasets,state,onClose,onSaved}:{datasets:any[];state?:DashboardState;onClose:()=>void;onSaved:()=>void}){
  const [recovering,setRecovering]=useState<any>(null);
  const failed=state==='failed',running=state==='in_progress';
  const studyLink=(dataset:any)=>'#completed?study='+encodeURIComponent(dataset.project_code);
- const columns=failed?['Dataset','Type','Stored sample','Category','Primary metric','Failure reason','Recovery']:running?['Dataset','Type','Stored sample','Category','Primary metric','Status','ETA remaining','Last step completed']:['Dataset','Type','Stored sample','Category','Primary metric','Status','Student',''];
+ const columns=failed?['Dataset','Type','Stored sample','Category','Primary metric','Failure reason','Recovery']:running?['Dataset','Type','Stored sample','Category','Primary metric','Status','ETA remaining','Last step completed']:['Project','Category','Status','Student','Manage'];
  return <>{recovering&&<FailureRecoveryEditor key={recovering.current_run_id} dataset={recovering} onCancel={()=>setRecovering(null)} onSaved={()=>{setRecovering(null);onSaved();}}/>}<div className="table-wrap"><table><thead><tr>{columns.map((label,i)=><th key={i}>{label}</th>)}</tr></thead><tbody>{datasets.map(p=><tr key={(p.source??'automator')+':'+p.id}>
- <td><a onClick={onClose} href={p.source==='staff'?studyLink(p):'#datasets/'+encodeURIComponent(p.id)}>{p.name}</a>{p.source==='staff'?<small>Staff study · {p.project_code}</small>:p.library_study_id&&<small><a onClick={onClose} href={studyLink(p)}>Open linked study</a></small>}{p.report_url&&<small><a href={p.report_url} target="_blank" rel="noopener noreferrer">Open feasibility report</a></small>}</td><td>{p.source==='staff'?'—':datasetType(p)}</td><td>{p.source==='staff'?'—':<DatasetSize dataset={p}/>}</td><td>{p.subject_area}</td><td>{p.source==='staff'?'—':<PrimaryMetric dataset={p} onClick={onClose}/>}</td>
- {failed?<><td className="failure-reason">{p.error||'Failure details unavailable'}</td><td>{recoveryAction(p)?<button className="secondary" onClick={()=>setRecovering(p)}>{recoveryAction(p)}</button>:<a onClick={onClose} href={'#datasets/'+encodeURIComponent(p.id)+'?tab=settings'}>Inspect dataset</a>}</td></>:<><td>{p.source==='staff'?title(p.feasibility):title(p.stage)}{p.publication_review_status&&<small>{publicationReviewLabel[p.publication_review_status]}</small>}{p.source==='automator'&&p.dashboard_state==='unassigned_good'&&!p.publication_review_status&&<small>Workshop review not started</small>}{p.quality_override&&<small>Manual override</small>}</td>{running?<><td title={p.progress?.eta?.basis}>{etaLabel(p.progress?.eta)}</td><td>{lastCompletedStep(p.progress?.lastCompletedEvent)}</td></>:<><td>{p.assigned_to??'—'}{p.dashboard_state==='unassigned_good'&&<PitchStatus id={p.id} source={p.source==='staff'?'staff':'automator'} value={p.pitch_status??null} onSaved={onSaved}/>}</td><td>{p.source==='staff'?<a onClick={onClose} href={studyLink(p)}>{p.assigned_to?'Manage assignment':'Review study'}</a>:<QualityOverride dataset={p} onSaved={onSaved}/>}</td></>}</>}
+ <td>{dashboardReport(p)?<a href={dashboardReport(p)!} target="_blank" rel="noopener noreferrer" aria-label={'Open feasibility report for '+p.name}>{p.name}</a>:<><strong>{p.name}</strong>{!failed&&!running&&<small>{p.invalid_result?'Report withdrawn':'Report not available'}</small>}</>}{p.source==='staff'&&<small>Staff study · {p.project_code}</small>}</td>
+ {(failed||running)&&<><td>{datasetType(p)}</td><td><DatasetSize dataset={p}/></td></>}<td>{p.subject_area}</td>{(failed||running)&&<td><PrimaryMetric dataset={p} onClick={onClose}/></td>}
+ {failed?<><td className="failure-reason">{p.error||'Failure details unavailable'}</td><td>{recoveryAction(p)?<button className="secondary" onClick={()=>setRecovering(p)}>{recoveryAction(p)}</button>:<a onClick={onClose} href={'#datasets/'+encodeURIComponent(p.id)+'?tab=settings'}>Inspect dataset</a>}</td></>:<><td>{p.source==='staff'?title(p.feasibility):title(p.stage)}{!running&&p.source!=='staff'&&typeof p.accuracy==='number'&&<small>Holdout accuracy: {(100*p.accuracy).toFixed(1)}%</small>}{p.publication_review_status&&<small>{publicationReviewLabel[p.publication_review_status]}</small>}{p.source==='automator'&&p.dashboard_state==='unassigned_good'&&!p.publication_review_status&&<small>Workshop review not started</small>}{p.quality_override&&<small>Manual override</small>}</td>{running?<><td title={p.progress?.eta?.basis}>{etaLabel(p.progress?.eta)}</td><td>{lastCompletedStep(p.progress?.lastCompletedEvent)}<small><a onClick={onClose} href={'#datasets/'+encodeURIComponent(p.id)}>View progress</a></small></td></>:<><td>{p.assigned_to??'—'}{p.dashboard_state==='unassigned_good'&&<PitchStatus id={p.id} source={p.source==='staff'?'staff':'automator'} value={p.pitch_status??null} onSaved={onSaved}/>}</td><td>{p.source==='staff'?<a onClick={onClose} href={studyLink(p)}>Manage study</a>:<><a onClick={onClose} href={'#datasets/'+encodeURIComponent(p.id)}>Manage dataset</a>{p.library_study_id&&<small><a onClick={onClose} href={studyLink(p)}>Manage linked study</a></small>}<QualityOverride dataset={p} onSaved={onSaved}/></>}</td></>}</>}
  </tr>)}{!datasets.length&&<tr><td colSpan={columns.length}>No datasets</td></tr>}</tbody></table></div></>;
 }
 

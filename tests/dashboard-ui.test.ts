@@ -26,8 +26,16 @@ describe('dashboard drill-down actions',()=>{
  const p={id:'p',name:'Images',subject_area:'Space',stage:'completed',feasibility:'poor',accuracy:.78947,dataset_key:'snapshot',current_run_id:'r',current_run_kind:'analysis',current_run_status:'completed'};
  const render=(state:any,dataset:any)=>renderToStaticMarkup(createElement(DashboardDatasetTable,{datasets:[dataset],state,onClose:()=>{},onSaved:()=>{}}));
  it('links staff assessments to their own assignment workflow without fabricating metrics',()=>{
-  const html=render('unassigned_good',{id:'manual',source:'staff',name:'Staff report',subject_area:'Plants',project_code:'PRJ-123456',feasibility:'successful'});
-  expect(html).toContain('#completed?study=PRJ-123456');expect(html).toContain('Staff study');expect(html).toContain('Review study');expect(html).not.toContain('Mark Good');expect(html).not.toContain('NaN');
+  const html=render('unassigned_good',{id:'manual',source:'staff',name:'Staff report',subject_area:'Plants',project_code:'PRJ-123456',stage:'completed',report_url:'https://docs.google.com/document/d/fixture/edit',feasibility:'successful'});
+  expect(html).toContain('#completed?study=PRJ-123456');expect(html).toContain('Staff study');expect(html).toContain('Manage study');expect(html).toContain('aria-label="Open feasibility report for Staff report"');expect(html).not.toContain('Mark Good');expect(html).not.toContain('NaN');
+ });
+ it('opens the current verified PDF inline and keeps pending and withdrawn reports out of the primary path',()=>{
+  const ready=render('poor',p);
+  expect(ready).toContain('/api/feasibility/runs/r/deliverables/feasibility-report.pdf?view=inline');
+  expect(ready).toContain('Manage dataset');
+  for(const row of [{...p,accuracy:null},{...p,invalid_result:1},{...p,stage:'analyzing'},{...p,input_spec:'{"qualityThreshold":null}'}]){
+   const html=render(undefined,row);expect(html).not.toContain('feasibility-report.pdf');expect(html).toContain('Manage dataset');
+  }
  });
  it('shows original accuracy and reversible acceptance for Poor',()=>{const html=render('poor',p);expect(html).toContain('78.9%');expect(html).toContain('Mark Good');const accepted=render('unassigned_good',{...p,feasibility:'good',quality_override:JSON.stringify({runId:'r'})});expect(accepted).toContain('78.9%');expect(accepted).toContain('Undo override');});
  it('shows failure causes and supported recovery without Student or Status',()=>{const html=render('failed',{...p,stage:'failed',current_run_status:'failed',current_run_kind:'fetch',error:'Download byte budget exceeded'});expect(html).toContain('Download byte budget exceeded');expect(html).toContain('Adjust limits &amp; retry');expect(html).not.toContain('<th>Student');expect(html).not.toContain('<th>Status');expect(html).not.toContain('Mark Good');const invalid=render('failed',{...p,stage:'failed',current_run_kind:'fetch',error:'Missing labels'});expect(invalid).toContain('Inspect dataset');expect(invalid).not.toContain('Adjust limits');});

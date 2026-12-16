@@ -137,10 +137,17 @@ it('offers image PDFs for measured runs and notebooks only at the recorded passi
  expect((await f.request(root+'/feasibility-notebook.ipynb')).status).toBe(404);
  const pdf=await f.request(root+'/feasibility-report.pdf');
  expect(pdf.headers.get('content-type')).toBe('application/pdf');expect(await pdf.text()).toMatch(/^%PDF-/);
+ expect(pdf.headers.get('content-disposition')).toBe('attachment; filename="feasibility-report.pdf"');
+ const view=await f.request(root+'/feasibility-report.pdf?view=inline');
+ expect(view.headers.get('content-disposition')).toBe('inline; filename="feasibility-report.pdf"');
+ expect(view.headers.get('cache-control')).toBe('no-store');
+ expect(await view.text()).toMatch(/^%PDF-/);
+ expect((await f.request(root+'/feasibility-report.pdf?view=inline',{},'another@example.com')).status).toBe(404);
  save.run('completed',JSON.stringify({qualityThreshold:.85}),results(.85),id);
  f.objects.set('runs/'+id+'/dataset.zip',new TextEncoder().encode('snapshot'));
  expect(await (await f.request(root)).json()).toMatchObject({report:true,notebook:true,snapshotAvailable:true});
- const docx=await f.request(root+'/feasibility-report.docx');
+ const docx=await f.request(root+'/feasibility-report.docx?view=inline');
+ expect(docx.headers.get('content-disposition')).toBe('attachment; filename="feasibility-report.docx"');
  expect(docx.status).toBe(200);
  expect(docx.headers.get('content-type')).toBe('application/vnd.openxmlformats-officedocument.wordprocessingml.document');
  const editable=unzipSync(new Uint8Array(await docx.arrayBuffer()));

@@ -58,6 +58,6 @@ feasibility.get('/runs/:id/deliverables/:name',async c=>{
  if(!run)return c.json({error:'Run not found'},404);
  if(await invalidAnalysisRun(c.env,run.id))return c.json({error:'This analysis used the wrong class labels. Its report, notebook and training kit have been withdrawn.'},409);
  const body=await getDeliverable(c.env,run as DeliverableRun,name);
- return body?new Response(body,{headers:{'Content-Type':contentType(name),'Content-Disposition':'attachment; filename="'+name+'"','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}})
+ return body?new Response(body,{headers:{'Content-Type':contentType(name),'Content-Disposition':(name==='feasibility-report.pdf'&&c.req.query('view')==='inline'?'inline':'attachment')+'; filename="'+name+'"','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}})
   :c.json({error:'Export is not available for this run'},404);
 });
