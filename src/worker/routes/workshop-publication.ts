@@ -14,25 +14,50 @@ import {WorkshopSourcing} from '../repositories/workshop-sourcing';
 const reviewId=z.string().regex(/^[a-zA-Z0-9_-]{1,160}$/);
 const reviewPair=z.strictObject({projectId:reviewId,runId:reviewId});
 const reviewActor={email:z.email(),expiresAt:z.iso.datetime({offset:true})};
-const reviewScope=z.union([
- reviewPair.extend(reviewActor),
- z.strictObject({...reviewActor,cases:z.array(reviewPair).min(1).max(64)})
-  .refine(({cases})=>new Set(cases.map(({projectId})=>projectId)).size===cases.length),
-]);
-const MAX_SCOPE_BYTES=23*1024;
+const singleScope=reviewPair.extend(reviewActor);
+const batchShard=z.strictObject({...reviewActor,batchId:z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),cases:z.array(reviewPair).min(1).max(96)});
+const MAX_SCOPE_BYTES=5*1024;
+function decodeScope(config:string|undefined){
+ if(!config||new TextEncoder().encode(config).byteLength>MAX_SCOPE_BYTES)throw new Error('Invalid review scope');
+ return JSON.parse(config) as unknown;
+}
+function actorAllowed(identity:Identity,scope:{email:string;expiresAt:string},ceiling:number){
+ const remaining=Date.parse(scope.expiresAt)-Date.now();
+ return remaining>0&&remaining<=ceiling&&curatorAllowed(identity,[scope.email]);
+}
 export function targetedReviewAllowed(config:string|undefined,identity:Identity,id:string,runId:string){
  try{
-  if(!config||new TextEncoder().encode(config).byteLength>MAX_SCOPE_BYTES)return false;
-  const scope=reviewScope.parse(JSON.parse(config));
-  const {email,expiresAt}=scope;
-  const remaining=Date.parse(expiresAt)-Date.now();
-  return Number.isFinite(remaining)&&remaining>0&&remaining<=3600000&&curatorAllowed(identity,[email])&&
-   ('cases' in scope?scope.cases:[scope]).some(({projectId,runId:scopedRun})=>projectId===id&&scopedRun===runId);
+  const scope=singleScope.parse(decodeScope(config));
+  return actorAllowed(identity,scope,3600000)&&scope.projectId===id&&scope.runId===runId;
  }catch{return false;}
 }
+export function readBatchScope(configs:(string|undefined)[],identity:Identity){
+ try{
+  const parts=configs.filter((part)=>part!=null&&part!=='').map(part=>batchShard.parse(decodeScope(part)));
+  const leader=parts[0];
+  if(!leader||!actorAllowed(identity,leader,7200000)||parts.length>4||
+     parts.some(p=>p.batchId!==leader.batchId||p.email!==leader.email||p.expiresAt!==leader.expiresAt))return null;
+  const cases=parts.flatMap(p=>p.cases);
+  if(cases.length>96||new Set(cases.map(x=>x.projectId)).size!==cases.length)return null;
+  return {batchId:leader.batchId,expiresAt:leader.expiresAt,cases};
+ }catch{return null;}
+}
+const batchFor=(env:AppBindings['Bindings'],identity:Identity)=>readBatchScope([
+ env.WORKSHOP_REVIEW_BATCH_SCOPE_1,env.WORKSHOP_REVIEW_BATCH_SCOPE_2,
+ env.WORKSHOP_REVIEW_BATCH_SCOPE_3,env.WORKSHOP_REVIEW_BATCH_SCOPE_4,
+],identity);
 export const workshopPublication=new Hono<AppBindings>();
 workshopPublication.route('/',workshopCuration);
 workshopPublication.get('/',async c=>c.json({enabled:c.env.WORKSHOP_REVIEW_ENABLED==='true',counts:await new WorkshopPublicationRepository(c.env).counts()}));
+workshopPublication.get('/batch-scope',async c=>{
+ const origin=c.req.header('Origin'),scope=batchFor(c.env,c.get('identity'));
+ c.header('Cache-Control','no-store');
+ if(!scope||c.env.ENVIRONMENT!=='production'||c.env.WORKSHOP_REVIEW_ENABLED!=='true'||(origin&&origin!==c.env.APP_URL))
+  return c.json({error:'API route not found'},404);
+ const used=await new WorkshopPublicationRepository(c.env).batchUsed(scope.batchId);
+ const attempted=new Set(used.map(({projectId,runId})=>JSON.stringify([projectId,runId])));
+ return c.json({...scope,cases:scope.cases.map(item=>({...item,attempted:attempted.has(JSON.stringify([item.projectId,item.runId]))}))});
+});
 workshopPublication.get('/sourcing-targets',async c=>{
  if(c.env.WORKSHOP_SOURCING_UI!=='true')return c.json({error:'Repository sourcing is not enabled.'},404);
  const repo=new WorkshopSourcing(c.env),interest=c.req.query('interest');
@@ -71,19 +96,28 @@ workshopPublication.post('/:id/review-run/:runId',async c=>{
  const identity=c.get('identity'),origin=c.req.header('Origin');
  const {id,runId}=c.req.param();
  const scoped=targetedReviewAllowed(c.env.WORKSHOP_TARGETED_REVIEW_SCOPE,identity,id,runId);
+ const requestedBatch=c.req.header('X-Workshop-Review-Batch');
+ const batch=requestedBatch?batchFor(c.env,identity):null;
+ const batchId=batch&&batch.batchId===requestedBatch&&batch.cases.some(x=>x.projectId===id&&x.runId===runId)?batch.batchId:null;
  const curators=(c.env.WORKSHOP_CURATOR_EMAILS??'').split(',').map(x=>x.trim()).filter(Boolean);
- if(c.env.ENVIRONMENT!=='production'||c.env.WORKSHOP_REVIEW_ENABLED!=='true'||(!scoped&&!curatorAllowed(identity,curators))||
+ if(c.env.ENVIRONMENT!=='production'||c.env.WORKSHOP_REVIEW_ENABLED!=='true'||(requestedBatch!==undefined?!batchId:!scoped&&!curatorAllowed(identity,curators))||
    origin&&origin!==c.env.APP_URL)return c.json({error:'API route not found'},404);
  if(!/^[a-zA-Z0-9_-]{1,160}$/.test(id)||!/^[a-zA-Z0-9_-]{1,160}$/.test(runId))return c.json({error:'Invalid project or run ID.'},400);
  const repo=new WorkshopPublicationRepository(c.env);
- const item=await repo.claimCurrent(id,runId,identity.email,scoped);
+ const item=await repo.claimCurrent(id,runId,identity.email,scoped,batchId);
  if(!item)return c.json({error:'The requested run is no longer eligible or another review is active.'},409);
  try {await new WorkshopPublicationService(c.env).evaluate(item);}
  catch(error){
   console.warn(JSON.stringify({event:'manual_publication_review_incomplete',requestId:c.get('requestId')}));
   await repo.finish(item,'needs_review',publicationFailure(error));
  }
- return c.json(await repo.forRun(id,runId));
+ c.header('Cache-Control','no-store');
+ const current=await repo.forRun(id,runId);
+ if(batchId){
+  if(!current||current.status==='running')return c.json({error:'Review did not persist a final state.'},503);
+  return c.json({batchId,projectId:id,runId,...current});
+ }
+ return c.json(current);
 });
 workshopPublication.get('/:id/experiment-report',async c=>{
  if(c.env.WORKSHOP_EXPERIMENT_UI!=='true')return c.json({error:'Hosted research experiments are not enabled.'},404);

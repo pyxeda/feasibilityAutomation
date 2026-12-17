@@ -3,6 +3,7 @@ import {parseJSON} from '../../shared/workspace';
 export type ReviewJob={project_id:string;run_id:string;attempts:number;lease_token:string};
 const activeGood=`p.current_run_id=r.id AND p.stage='completed' AND p.feasibility='good' AND r.job_kind='analysis' AND r.status='completed'
  AND p.archived_at IS NULL`;
+const batchEligible=`${activeGood} AND LOWER(COALESCE(p.name,'')) NOT LIKE '%release smoke%' AND LOWER(TRIM(COALESCE(p.subject_area,'')))!='release verification'`;
 const eligible=`${activeGood} AND NULLIF(TRIM(p.assigned_to),'') IS NULL AND LOWER(COALESCE(p.name,'')) NOT LIKE '%release smoke%' AND LOWER(TRIM(COALESCE(p.subject_area,''))) NOT IN ('release verification','agriculture','animals')`;
 export class WorkshopPublicationRepository {
  constructor(readonly env:Env){}
@@ -30,21 +31,27 @@ export class WorkshopPublicationRepository {
     AND NOT EXISTS(SELECT 1 FROM workshop_publication_reviews active WHERE active.status='running' AND active.lease_until>=?)
     ORDER BY w.updated_at,w.project_id LIMIT 1) RETURNING project_id,run_id,attempts,lease_token`).bind(token,until,now,now,now,now).first<ReviewJob>();
  }
- async claimCurrent(projectId:string,runId:string,actor:string,oneTime=false):Promise<ReviewJob|null>{
+ async claimCurrent(projectId:string,runId:string,actor:string,oneTime=false,batchId:string|null=null):Promise<ReviewJob|null>{
   const at=new Date().toISOString(),token=crypto.randomUUID(),until=new Date(Date.now()+4*60000).toISOString();
   const claim=this.env.DB.prepare(`INSERT INTO workshop_publication_reviews(project_id,run_id,status,attempts,lease_token,lease_until,next_attempt,requested_by,updated_at)
    SELECT p.id,r.id,'running',1,?,?,NULL,?,? FROM dataset_projects p JOIN feasibility_runs r ON r.id=p.current_run_id
-   WHERE p.id=? AND r.id=? AND ${eligible} AND NOT EXISTS(
+   WHERE p.id=? AND r.id=? AND ${batchId?batchEligible:eligible} AND NOT EXISTS(
     SELECT 1 FROM workshop_publication_reviews active WHERE active.status='running' AND active.lease_until>=?)
    AND (?=0 OR NOT EXISTS(SELECT 1 FROM project_audit a WHERE a.project_id=p.id AND a.action='scoped_publication_review_requested' AND json_extract(a.details,'$.runId')=r.id))
+   AND (? IS NULL OR NOT EXISTS(SELECT 1 FROM project_audit a WHERE a.project_id=p.id AND a.action='batch_publication_review_requested' AND json_extract(a.details,'$.runId')=r.id AND json_extract(a.details,'$.batchId')=?))
    ON CONFLICT(project_id,run_id) DO UPDATE SET status='running',attempts=1,lease_token=excluded.lease_token,
     lease_until=excluded.lease_until,next_attempt=NULL,requested_by=excluded.requested_by,updated_at=excluded.updated_at
-   RETURNING project_id,run_id,attempts,lease_token`).bind(token,until,'manual:'+actor,at,projectId,runId,at,Number(oneTime));
+   RETURNING project_id,run_id,attempts,lease_token`).bind(token,until,'manual:'+actor,at,projectId,runId,at,Number(oneTime&&!batchId),batchId,batchId);
   const audit=this.env.DB.prepare(`INSERT INTO project_audit(id,project_id,actor,action,details,created_at)
-   SELECT ?,project_id,?,?,json_object('runId',run_id),? FROM workshop_publication_reviews
-   WHERE project_id=? AND run_id=? AND lease_token=? AND status='running'`).bind(crypto.randomUUID(),actor,oneTime?'scoped_publication_review_requested':'publication_review_requested',at,projectId,runId,token);
+   SELECT ?,project_id,?,?,json_object('runId',run_id,'batchId',?),? FROM workshop_publication_reviews
+   WHERE project_id=? AND run_id=? AND lease_token=? AND status='running'`).bind(crypto.randomUUID(),actor,batchId?'batch_publication_review_requested':oneTime?'scoped_publication_review_requested':'publication_review_requested',batchId,at,projectId,runId,token);
   const [claimed]=await this.env.DB.batch<ReviewJob>([claim,audit]);
   return claimed?.results[0]??null;
+ }
+ async batchUsed(batchId:string){
+  return (await this.env.DB.prepare(`SELECT project_id AS projectId,json_extract(details,'$.runId') AS runId
+   FROM project_audit WHERE action='batch_publication_review_requested' AND json_extract(details,'$.batchId')=? LIMIT 96`)
+   .bind(batchId).all<{projectId:string;runId:string}>()).results;
  }
  async scopedUsed(projectId:string,runId:string){
   return !!await this.env.DB.prepare("SELECT 1 FROM project_audit WHERE project_id=? AND action='scoped_publication_review_requested' AND json_extract(details,'$.runId')=? LIMIT 1").bind(projectId,runId).first();

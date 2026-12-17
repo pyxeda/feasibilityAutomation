@@ -1,4 +1,4 @@
-import {targetedReviewAllowed} from '../src/worker/routes/workshop-publication';
+import {targetedReviewAllowed,readBatchScope} from '../src/worker/routes/workshop-publication';
 
 import {expect,it} from 'vitest';
 import {DatabaseSync} from 'node:sqlite';
@@ -39,27 +39,26 @@ it('authorizes exact independently named cases, with no project/run cross produc
  const identity={email:'staff@example.com',subject:'verified-access',displayName:'Staff'} as const;
  const expiresAt=new Date(Date.now()+60_000).toISOString();
  const cases=[{projectId:'a',runId:'r'},{projectId:'b',runId:'s'}];
- const scope={email:identity.email,expiresAt,cases};
- const check=(override?:object)=>targetedReviewAllowed(JSON.stringify({...scope,...override}),identity,'a','r');
- expect(check()).toBe(true);
- expect(targetedReviewAllowed(JSON.stringify(scope),identity,'b','s')).toBe(true);
- expect(targetedReviewAllowed(JSON.stringify(scope),identity,'a','s')).toBe(false);
- expect(check({cases:[]})).toBe(false);
- expect(check({cases:[...cases,{projectId:'a',runId:'other'}]})).toBe(false);
- expect(check({cases:[...cases,{projectId:'*',runId:'r'}]})).toBe(false);
- expect(check({cases:Array.from({length:65},(_,i)=>({projectId:i===0?'a':`p${i}`,runId:'r'}))})).toBe(false);
- expect(check({email:'other@example.com'})).toBe(false);
- expect(check({expiresAt:new Date(Date.now()-1_000).toISOString()})).toBe(false);
- expect(check({projectId:'a',runId:'r'})).toBe(false);
+ const scope={email:identity.email,expiresAt,cases,batchId:'review-dec17'};
+ const check=(override?:object)=>readBatchScope([JSON.stringify({...scope,...override})],identity);
+ expect(check()?.cases).toEqual(cases);
+ expect(readBatchScope([JSON.stringify({...scope,cases:[cases[0]]}),JSON.stringify({...scope,cases:[cases[1]]})],identity)?.cases).toEqual(cases);
+ expect(check({cases:[]})).toBeNull();
+ expect(check({cases:[...cases,{projectId:'a',runId:'other'}]})).toBeNull();
+ expect(check({cases:[...cases,{projectId:'*',runId:'r'}]})).toBeNull();
+ expect(check({cases:Array.from({length:97},(_,i)=>({projectId:`p${i}`,runId:'r'}))})).toBeNull();
+ expect(check({email:'other@example.com'})).toBeNull();
+ expect(check({expiresAt:new Date(Date.now()-1_000).toISOString()})).toBeNull();
+ expect(check({projectId:'a',runId:'r'})).toBeNull();
  const {Hono}=await import('hono');
  const {workshopPublication}=await import('../src/worker/routes/workshop-publication');
  const app=new Hono<import('../src/worker/types').AppBindings>();
  app.use('*',async(c,next)=>{c.set('identity',identity);await next();});
  app.route('/',workshopPublication);
  const env={ENVIRONMENT:'production',APP_URL:'https://feasibility.example',WORKSHOP_REVIEW_ENABLED:'true',
- WORKSHOP_TARGETED_REVIEW_SCOPE:JSON.stringify(scope),WORKSHOP_AUTO_ENQUEUE:'false',WORKSHOP_EXPERIMENTS_ENABLED:'false',
+ WORKSHOP_REVIEW_BATCH_SCOPE_1:JSON.stringify(scope),WORKSHOP_AUTO_ENQUEUE:'false',WORKSHOP_EXPERIMENTS_ENABLED:'false',
  DB:{prepare(){throw new Error('unauthorized route must not reach DB');}}} as unknown as Env;
- expect((await app.request('/a/review-run/s',{method:'POST'},env)).status).toBe(404);
- expect((await app.request('/a/review-run/r',{method:'POST',headers:{Origin:'https://other.example'}},env)).status).toBe(404);
+ expect((await app.request('/a/review-run/s',{method:'POST',headers:{'X-Workshop-Review-Batch':scope.batchId}},env)).status).toBe(404);
+ expect((await app.request('/a/review-run/r',{method:'POST',headers:{Origin:'https://other.example','X-Workshop-Review-Batch':scope.batchId}},env)).status).toBe(404);
  expect((await app.request('/a/review-run/r',{method:'POST'},{...env,WORKSHOP_REVIEW_ENABLED:'false'})).status).toBe(404);
 });
