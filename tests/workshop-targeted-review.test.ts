@@ -33,7 +33,7 @@ it('claims and audits only the explicitly selected current run',async()=>{
  expect(await r.batchUsed('batch-2')).toEqual([]);
  expect(await r.batchDisplay([{projectId:'c',runId:'t'},{projectId:'d',runId:'u'},{projectId:'b',runId:'t'}])).toEqual([{projectId:'c',runId:'t',name:'Field crop',status:'needs_review'}]);
  expect(await r.claimCurrent('c','t','staff@example.com',false,'batch-2')).not.toBeNull();
- 
+
 });
 it('temporary scope denies another project, run, email, service and dev identities',()=>{
  const scope=JSON.stringify({projectId:'a',runId:'r',email:'staff@example.com',expiresAt:new Date(Date.now()+60_000).toISOString()});
