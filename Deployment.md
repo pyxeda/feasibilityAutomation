@@ -96,3 +96,7 @@ writer ability with a synthetic document; use inherited Pyxeda-only reader acces
 and never add a public grant. Confirm domain access and external denial as a
 separate deployment gate. Use a stable run-to-document identifier to make retries
 idempotent and keep publishing failures separate from training completion.
+
+### Publication review while processing is paused
+
+Do not restore the minute schedule or resume queue delivery as part of a source-paper or publication-policy release. Production is deliberately configured with an empty cron list until bulk processing is explicitly resumed. Verify both the schedule and the queue after rollout. A scoped one-project review must never dispatch the general queue, change the existing technical run, or publish a permissive decision from an unverified result. A verified original publication does not clear third-party input rights.

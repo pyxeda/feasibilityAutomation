@@ -131,7 +131,7 @@
   },
   "vars": {
     "APP_URL": "https://feasibility.schovia.work",
-    "APP_RELEASE_VERSION": "0.4.35",
+    "APP_RELEASE_VERSION": "0.4.36",
     "WORKSHOP_SOURCING_UI": "true",
     "WORKSHOP_EXPERIMENT_UI": "true",
     "WORKSHOP_REVIEW_ENABLED": "true",
@@ -162,9 +162,7 @@
     }
   ],
   "triggers": {
-    "crons": [
-      "* * * * *"
-    ]
+    "crons": []
   },
   "ai": {
     "binding": "AI"
