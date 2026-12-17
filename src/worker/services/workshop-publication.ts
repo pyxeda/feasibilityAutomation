@@ -4,6 +4,7 @@ import {WorkshopPublicationRepository,type ReviewJob} from '../repositories/work
 import {ResearchRepository} from '../repositories/research';
 import {WorkspaceRepository} from '../repositories/workspace';
 import {discussionModel} from '../adapters/project-ai';
+import {reviewedWorkshopIdeas} from './workshop-reviewed-seeds';
 import {sourceCitations,type SourceCitations} from '../adapters/dataset-citations';
 import {searchWithDatasetCitation} from '../adapters/research';
 import {researchName,researchTopic} from './research';
@@ -233,7 +234,7 @@ export class WorkshopPublicationService {
    if(error instanceof PublicationStageError)throw error;
    throw new PublicationStageError('assessment',{provider:search.provider,searchedAt:search.searchedAt,papers},verifiedMetadata);
   }finally{if(timer)clearTimeout(timer);}
-   const workshopIdeas=qualifiedWorkshopIdeas(review.workshopIdeas,papers,true);
+   const workshopIdeas=qualifiedWorkshopIdeas([...reviewedWorkshopIdeas(source.sourceUrl,papers),...(review.workshopIdeas??[])],papers,true).slice(0,3);
    const criterion=review.status==='needs_review'?reviewCriterion(literatureIncomplete||!papers.some(p=>p.basis==='source_citation'||p.basis==='use_evidence')?'literature':comparison?'interpretation':'experiment'):undefined;
    await this.repo.finish(job,review.status,{...review,...metadata,...(criterion?{reviewCriterion:criterion}:{}),workshopIdeas,venue:publicationStandard,targetUrl:null,provider:search.provider,searchedAt:search.searchedAt,papers:papers.filter(p=>p.basis==='source_citation'||(p.basis==='use_evidence'&&!!p.sourceUrl)||review.evidenceIds.includes(p.id)||workshopIdeas.some(idea=>idea.closestPriorIds.includes(p.id))).map(({id,title,year,url,basis,sourceUrl})=>({id,title,year,url,basis,sourceUrl}))});
  }
