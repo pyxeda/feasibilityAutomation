@@ -13,7 +13,7 @@ export function groundResearch(report:ResearchSynthesis,papers:ResearchPaper[],d
  const future=papers.filter(p=>/\b(future work|future research|further research|we plan|will investigate|warrants further|further investigation)\b/i.test(p.abstract));
  const futureWork=future.length?future.slice(0,4).map(p=>`[${p.id}] flags further work in its metadata; inspect the linked paper for the exact scope.`).join(' '):'No explicit future-work statement found in the retrieved metadata.';
  const unsupported=/\b(surgery|surgical|clinical trial|clinical diagnosis|diagnos\w*|patient[- ](?:outcomes?|prediction|inference)|laboratory|wet[- ]?lab|recruit\w*|experimental and computational|hardware|collect(?:ing)? (?:new |blood|tissue|patient)|pathogens?|viral engineering|virulence|gain[- ]of[- ]function|bio(?:weapon|safety bypass)|exploit(?:s|ation|ing)?|intrusion|malware|phishing|offensive (?:security|cyber\w*|workflow))\b/i;
- const measurable=/\b(baselines?|comparison|compare[sd]?|match(?:ed|ing)|rates?|counts?|precision|recall|agreement|disagreement|metrics?|accuracy|F1|holdout|split|leakage|ablation)\b/i;
+ const measurable=/\b(baselines?|comparison|compare[sd]?|match(?:ed|ing)|rates?|counts?|precision|recall|agreement|disagreement|metrics?|accuracy|F1|holdouts?|splits?|leakage|ablations?|calibration)\b/i;
  const retained=report.ideas.filter(i=>!unsupported.test(Object.values(i).flat().join(' '))&&measurable.test(i.experiment));
  const audits=[
   {title:'Audit split independence',method:'Freeze the existing split, then compare it with a seeded group-disjoint split at matched sample counts. Report shared group IDs, exact duplicate overlap and affected case counts for both; if natural group IDs are missing, report that limitation and do not claim independence.'},
