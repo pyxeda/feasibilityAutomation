@@ -1,0 +1,26 @@
+name: Verify isolated research image
+on:
+  push:
+    branches: [codex/workshop-executor-pilot-dec16]
+    paths: ['training/research-container/**', '.github/workflows/workshop-research-image-pilot.yml']
+permissions:
+  contents: read
+concurrency:
+  group: workshop-research-image-pilot
+  cancel-in-progress: true
+jobs:
+  linux-amd64-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build offline research image
+        run: docker build --platform linux/amd64 --tag workshop-research-smoke training/research-container
+      - name: Run actual HTTP and experiment tests as the image user
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --memory 1g --cpus 2 --tmpfs /tmp:rw,size=512m,mode=1777 --entrypoint python \
+            -v "$PWD/training/research-container/test_server.py:/opt/research/test_server.py:ro" \
+            -v "$PWD/training/research-container/test_research_probe.py:/opt/research/test_research_probe.py:ro" \
+            workshop-research-smoke -m unittest -v

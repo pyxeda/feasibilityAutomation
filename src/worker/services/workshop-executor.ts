@@ -25,8 +25,14 @@ export class WorkshopExecutor extends DurableObject<Env>{
  private repo(){return new WorkshopJobs(this.env);}
  private port(){return this.ctx.container!.getTcpPort(8080);}
  private async sendObject(obj:R2ObjectBody,path:string,job:WorkshopExperimentJob,checksum:string){
-  const r=await this.port().fetch('http://container/input/'+path,{method:'PUT',headers:{'content-length':String(obj.size),'content-type':'application/octet-stream',authorization:'Bearer '+job.lease_token,'X-Job-Id':job.id,'X-Content-SHA256':checksum},body:obj.body,signal:AbortSignal.timeout(120_000)});
-  await r.body?.cancel();if(!r.ok)throw Error('Input staging rejected.');
+  // A FixedLengthStream is required for the TCP bridge to reliably send Content-Length.
+  const stream=new FixedLengthStream(obj.size), controller=new AbortController(), timeout=setTimeout(()=>controller.abort(),120_000);
+  const pumping=obj.body.pipeTo(stream.writable,{signal:controller.signal});
+  try{
+   const sending=this.port().fetch('http://container/input/'+path,{method:'PUT',headers:{'content-type':'application/octet-stream',authorization:'Bearer '+job.lease_token,'X-Job-Id':job.id,'X-Content-SHA256':checksum},body:stream.readable,signal:controller.signal});
+   const r=await sending;await r.body?.cancel();if(!r.ok)throw Error('Input staging rejected.');
+   await pumping;
+  }finally{clearTimeout(timeout);controller.abort();await pumping.catch(()=>{});}
  }
  private async stop(){
   try{if(this.ctx.container?.running)await this.ctx.container.destroy();}
