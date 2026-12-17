@@ -1,10 +1,17 @@
 import type {Env} from '../types';
 // Current evidence only. Timestamps are ISO UTC. A new technical run immediately fences old evidence.
+const finalNewEvidence=`(e.source_workshop_job_id IS NULL OR EXISTS (
+ SELECT 1 FROM workshop_experiment_jobs j JOIN workshop_experiment_plans q ON q.job_id=j.id
+ WHERE j.id=e.source_workshop_job_id AND j.status='completed' AND j.project_id=p.id
+ AND j.source_run_id=e.run_id AND j.snapshot_key=e.dataset_key AND j.result_sha256=e.source_workshop_result_sha256
+ AND q.plan_sha256=e.source_workshop_plan_sha256 AND q.archive_sha256=j.archive_sha256 AND q.manifest_sha256=j.manifest_sha256
+ AND q.source_provider=p.source_provider AND q.source_repository=p.source_repository
+))`;
 export const currentExperiment=`(SELECT e.evidence_json FROM workshop_experiment_evidence e
- WHERE e.project_id=p.id AND e.run_id=p.current_run_id AND e.dataset_key=p.dataset_key
+ WHERE e.project_id=p.id AND e.run_id=p.current_run_id AND e.dataset_key=p.dataset_key AND ${finalNewEvidence}
  ORDER BY e.created_at DESC,e.evidence_sha256 DESC LIMIT 1)`;
 const newest=`(SELECT e.state FROM workshop_experiment_evidence e
- WHERE e.project_id=p.id AND e.run_id=p.current_run_id AND e.dataset_key=p.dataset_key
+ WHERE e.project_id=p.id AND e.run_id=p.current_run_id AND e.dataset_key=p.dataset_key AND ${finalNewEvidence}
  ORDER BY e.created_at DESC,e.evidence_sha256 DESC LIMIT 1)`;
 export const eligibleTechnical=`p.archived_at IS NULL AND p.stage='completed' AND p.feasibility='good'
  AND p.dataset_key IS NOT NULL AND EXISTS(SELECT 1 FROM feasibility_runs er WHERE er.id=p.current_run_id AND er.project_id=p.id AND er.status='completed' AND er.job_kind='analysis')
