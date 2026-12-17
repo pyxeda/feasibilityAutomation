@@ -813,3 +813,17 @@ it('lets staff request an alternate experiment once without starting unverified 
  await f.service.repo.run("UPDATE dataset_projects SET dataset_key='changed' WHERE id='staff-request'");
  expect(await repo.requestFor('staff-request')).toBeNull();
 });
+
+it('offers a reviewed staff handoff only while its source is current, eligible and unassigned',async()=>{
+ const {AssignmentReadinessRepository}=await import('../src/worker/repositories/assignment-readiness');
+ const f=fixture(),now=new Date().toISOString();
+ await f.service.repo.run("INSERT INTO completed_feasibilities(id,project_code,title,modality,domain,report_url,dataset_url,summary,owner,created_at,updated_at,outcome) VALUES ('s-verified','PRJ-STUDY','Staff evidence','Image','Test','https://example.com/r','https://example.com/d','Study notes','staff@example.com',?,?,'successful')",now,now);
+ await f.service.repo.run("INSERT INTO workshop_staff_handoffs VALUES ('s-verified','Staff evidence','https://example.com/r','Question','First experiment','Bench result','https://example.com/d','IEEE Workshop','https://example.com/cfp','2027-04-15',?)",now);
+ const repo=new AssignmentReadinessRepository(f.env);
+ expect(await repo.staffHandoffs('2026-12-17')).toEqual([expect.objectContaining({code:'PRJ-STUDY',firstStep:'First experiment'})]);
+ expect(await repo.staffHandoffs('2027-04-16')).toEqual([]);
+ await f.service.repo.run("UPDATE completed_feasibilities SET student_name='An existing student', assigned_by='staff@example.com', assigned_at='2026-12-16' WHERE id='s-verified'");
+ expect(await repo.staffHandoffs('2026-12-17')).toEqual([]);
+ await f.service.repo.run("UPDATE completed_feasibilities SET student_name=NULL,assigned_by=NULL,assigned_at=NULL,report_url='https://example.com/changed' WHERE id='s-verified'");
+ expect(await repo.staffHandoffs('2026-12-17')).toEqual([]);
+});

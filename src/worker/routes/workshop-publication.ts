@@ -18,7 +18,8 @@ workshopPublication.get('/assignment-ready',async c=>{
   }
   counts[decision.state]=(counts[decision.state]??0)+1;
  }
- return c.json({counts,items});
+ const staffHandoffs=await new AssignmentReadinessRepository(c.env).staffHandoffs(new Date().toISOString().slice(0,10));
+ return c.json({counts,items,staffHandoffs});
 });
 workshopPublication.post('/:id/experiment-request',async c=>{
  if(c.env.WORKSHOP_EXPERIMENT_UI!=='true')return c.json({error:'Research requests are not enabled.'},404);

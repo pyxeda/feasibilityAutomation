@@ -27,6 +27,14 @@ export class AssignmentReadinessRepository {
  async current(projectId:string){
   return this.env.DB.prepare(readinessBase+' AND p.id=?').bind(projectId).first<ReadinessRow>();
  }
+ async staffHandoffs(today:string){
+  return (await this.env.DB.prepare(`SELECT c.project_code code,c.title,h.question,h.first_step firstStep,h.evidence,h.dataset_url datasetUrl,
+    h.workshop_name workshop,h.workshop_cfp cfp,h.workshop_deadline deadline,fp.effective_expiry expiry
+   FROM workshop_staff_handoffs h JOIN completed_feasibilities c ON c.id=h.study_id AND c.report_url=h.reviewed_report_url AND c.title=h.reviewed_title
+   LEFT JOIN feasibility_publication fp ON fp.project_id=c.id
+   WHERE c.outcome='successful' AND NULLIF(TRIM(c.student_name),'') IS NULL AND h.workshop_deadline>=? AND (fp.effective_expiry IS NULL OR fp.effective_expiry>=?)
+   ORDER BY h.workshop_deadline,c.project_code LIMIT 20`).bind(today,today).all<{code:string;title:string;question:string;firstStep:string;evidence:string;datasetUrl:string;workshop:string;cfp:string;deadline:string;expiry:string|null}>()).results;
+ }
  async unassigned(){
   const rows=await this.env.DB.prepare(readinessBase+` AND NULLIF(TRIM(p.assigned_to),'') IS NULL ORDER BY p.subject_area,p.name,p.id`).all<ReadinessRow>();
   return rows.results;

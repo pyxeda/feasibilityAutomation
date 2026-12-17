@@ -74,7 +74,13 @@ function AssignmentInventory({revision}:{revision:number}){
  const {data,error}=useData('/workshop-publication/assignment-ready',revision);
  if(!data)return error?<p className="muted">Assignment readiness is temporarily unavailable; technical results are still shown below.</p>:null;
  const counts=data.counts??{};
- return <section className="panel" aria-label="Assignment-ready projects"><h2>Ready to assign · {counts.ready??0}</h2>
+ return <section className="panel" aria-label="Assignment-ready projects">
+ {Boolean(data.staffHandoffs?.length)&&<div className="spaced"><h2>Staff-validated projects to start · {data.staffHandoffs.length}</h2>
+ {data.staffHandoffs.map((x:{code:string;title:string;question:string;firstStep:string;evidence:string;datasetUrl:string;workshop:string;cfp:string;deadline:string;expiry:string|null})=><article className="notice" key={x.code}>
+ <strong><a href={'#completed?study='+encodeURIComponent(x.code)}>{x.title}</a></strong><p>{x.question}</p><p>{x.evidence}</p><p><strong>First student task:</strong> {x.firstStep}</p>
+ <p><a href={x.datasetUrl} target="_blank" rel="noreferrer">Source dataset</a> · <a href={x.cfp} target="_blank" rel="noreferrer">{x.workshop}</a> (paper deadline {x.deadline})</p>
+ <small>Ready to start the research, not ready to submit a paper. {x.expiry?'Internal expiry: '+x.expiry+'.':'No internal expiry recorded.'}</small></article>)}</div>}
+ <h2>Automator projects ready to assign · {counts.ready??0}</h2>
  <p>Technically Good is not enough. A project needs a measured alternate angle, a distinct contribution, and a verified open workshop.</p>
  {data.items?.length?<ul>{data.items.map((x:{id:string;title:string;venue:string;deadline:string})=><li key={x.id}><a href={'#datasets/'+encodeURIComponent(x.id)}>{x.title}</a> · {x.venue} · {x.deadline}</li>)}</ul>:<p>No unassigned Automator project has verified evidence that meets this standard yet.</p>}
  <p className="muted">{counts.failed??0} failed publication feasibility · {(counts.inconclusive??0)+(counts.needs_evidence??0)+(counts.not_screened??0)} still need evidence or testing. Staff submissions and existing assignments are unchanged.</p></section>;
