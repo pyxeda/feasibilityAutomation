@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {groundWorkshopAssessment,incompletePublication,recordedWorkshopComparison,reviewMetrics,workshopCitationTarget} from '../src/worker/services/workshop-publication';
+import {groundWorkshopAssessment,checkedWorkshopReceipt,incompletePublication,recordedWorkshopComparison,reviewMetrics,workshopCitationTarget} from '../src/worker/services/workshop-publication';
 import type {WorkshopAssessment} from '../src/shared/workshop-publication';
 import type {ResearchPaper} from '../src/shared/research';
 const paper:ResearchPaper={id:'P1',title:'Study',year:2026,url:'https://doi.org/10.1000/test',abstract:'Abstract',venue:'Workshop',basis:'use_evidence',evidence:'We report experiments with the exact dataset.'};
@@ -47,4 +47,27 @@ it('accepts non-classifier comparisons but not snapshot scores or ungrouped comp
  expect(recordedWorkshopComparison({accuracy:.9})).toBe('');
  expect(groundWorkshopAssessment(base,[paper],true,comparison).status).toBe('needs_review');
  expect(assess(base,[{...paper,basis:'source_citation'}],true,comparison).status).toBe('needs_review');
+});
+
+it('requires current authenticated paired receipts and rejects changed or legacy artifacts',async()=>{
+ const hash=async(s:string)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))),x=>x.toString(16).padStart(2,'0')).join('');
+ const h='a'.repeat(64), snapshot='runs/f/dataset.zip', required={schemaVersion:1,projectId:'p1',sourceRunId:'r1',snapshotKey:snapshot};
+ const receiptFields={protocol:'paired-image-robustness-v1',splitSha256:h,holdoutSize:100,independentUnits:10,samePairs:true,groupLeakageChecked:true,benefitInterval:[.06,.13]};
+ const artifact=JSON.stringify({...required,...receiptFields,snapshotSha256:h,manifestSha256:h,resultSha256:h,planSha256:h,registeredAt:'2026-12-16T04:00:00Z',metric:'macro F1',baseline:.7,alternative:.8});
+ const fingerprint=await hash(artifact);
+ const evidence=JSON.stringify({...required,title:'Fixture',pitch:'Pitch',question:'Question',hypothesis:'Hypothesis',methodology:'Protocol',knowledgeShare:'Knowledge',
+  dataset:{identity:'Synthetic',url:'https://example.com/data',reference:'https://example.com/paper',license:'CC0',snapshotSha256:h,licenseVerified:true},
+  priorWork:{citations:[{title:'Prior',url:'https://example.com/paper',overlap:'Same dataset'}],difference:'Distinct scope',review:'distinct',assessment:'Review'},
+  experiment:{...receiptFields,status:'completed',split:'Independent sites',comparisonUnit:'site',baseline:{name:'macro F1',value:.7},alternative:{name:'macro F1',value:.8},preregisteredGate:'Five points',gatePassed:true,direction:'higher',minImportantBenefit:.05,metricsArtifact:'workshop/evidence/p1/'+fingerprint+'.json',metricsSha256:fingerprint,limitations:'Fixed condition only'},
+  venue:null,exploration:{attempted:1,alternativesExhausted:false,scope:'Single trial'},application:'Application',nextSteps:'Next steps',tie:{basis:'public_ml',submittedAt:null}});
+ const scope={projectId:'p1',runId:'r1'};
+ const row={state:'ready',snapshot_key:snapshot,archive_sha256:h,manifest_sha256:h,result_sha256:h,plan_sha256:h,registered_at:'2026-12-16T04:00:00Z',evidence_json:evidence,evidence_sha256:await hash(evidence)};
+ const trusted=await checkedWorkshopReceipt(row,artifact,scope);
+ expect(trusted).toMatchObject({comparison:expect.stringContaining('"baseline":0.7,"alternative":0.8'),mayRecommend:false,mayReject:false});
+ expect(await checkedWorkshopReceipt(row,artifact.replace('0.8','0.9'),scope)).toBeNull();
+ expect(await checkedWorkshopReceipt({...row,plan_sha256:'b'.repeat(64)},artifact,scope)).toBeNull();
+ expect(await checkedWorkshopReceipt({...row,evidence_json:evidence+' '},artifact,scope)).toBeNull();
+ expect(await checkedWorkshopReceipt(row,artifact,{...scope,runId:'new-run'})).toBeNull();
+ const legacy=evidence.replace('paired-image-robustness-v1','unknown-recipe');
+ expect(await checkedWorkshopReceipt({...row,evidence_json:legacy,evidence_sha256:await hash(legacy)},artifact,scope)).toBeNull();
 });
