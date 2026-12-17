@@ -110,8 +110,13 @@ export function incompletePublication(phase:FailurePhase,literature?:Literature)
   .filter(p=>p.basis==='source_citation'||p.basis==='use_evidence').slice(0,6)
   .map(({id,title,year,url,basis,sourceUrl})=>({id,title,year,url,basis,sourceUrl}))}:{})};
 }
+type VerifiedSourceMetadata={provenance:'verified';sourceUrl:SourceCitations['sourceUrl'];organization:string|null};
 class PublicationStageError extends Error{
- constructor(readonly phase:FailurePhase,readonly literature?:Literature){super(phase);}
+ constructor(readonly phase:FailurePhase,readonly literature?:Literature,readonly metadata?:VerifiedSourceMetadata){super(phase);}
+}
+export function publicationFailure(error:unknown){
+ const cause=error instanceof PublicationStageError?error:new PublicationStageError('worker');
+ return {...cause.metadata,...incompletePublication(cause.phase,cause.literature)};
 }
 export function provenanceDecision(source:SourceCitations&{verifiedOrganization?:string}){
  const organization=(source as SourceCitations&{verifiedOrganization?:string}).verifiedOrganization;
@@ -148,7 +153,7 @@ export class WorkshopPublicationService {
   catch(error){
    const cause=error instanceof PublicationStageError?error:new PublicationStageError('worker');
    console.warn(JSON.stringify({event:'publication_review_incomplete',phase:cause.phase,attempt:job.attempts}));
-   await this.repo.finish(job,job.attempts<3?'queued':'needs_review',incompletePublication(cause.phase,cause.literature));
+   await this.repo.finish(job,job.attempts<3?'queued':'needs_review',publicationFailure(error));
   }
  }
  async evaluate(job:ReviewJob){
@@ -167,8 +172,10 @@ export class WorkshopPublicationService {
   const saved=await new ResearchRepository(this.env).get(job.project_id);
   const cache=saved?.status==='completed'?saved.report as ResearchReport|null:null;
   const fresh=target.provider!=='zenodo'&&cache&&cache.dataset?.runId===job.run_id&&Number.isFinite(Date.parse(cache.searchedAt))&&Date.now()-Date.parse(cache.searchedAt)<30*86400000;
-  const search=await searchWithDatasetCitation([...new Set([name,topic].filter(t=>t.length>=4))],target.provider,target.repository,fresh?cache:null,source).catch(()=>{throw new PublicationStageError('literature');});
-  if(search.provider.startsWith('Dataset citation evidence only'))throw new PublicationStageError('literature',search);
+  const verifiedMetadata:VerifiedSourceMetadata={...metadata,provenance:'verified'};
+  const citationEvidence:Literature={provider:'Dataset citation evidence only',searchedAt:new Date().toISOString(),papers:source.papers};
+  const search=await searchWithDatasetCitation([...new Set([name,topic].filter(t=>t.length>=4))],target.provider,target.repository,fresh?cache:null,source).catch(()=>{throw new PublicationStageError('literature',citationEvidence,verifiedMetadata);});
+  if(search.provider.startsWith('Dataset citation evidence only'))throw new PublicationStageError('literature',{...search,papers:[...source.papers,...search.papers.filter(p=>!source.papers.some(sourcePaper=>sourcePaper.url===p.url))]},verifiedMetadata);
   const papers=[...search.papers].sort((a,b)=>(b.basis==='source_citation'?2:Number(b.basis==='use_evidence'))-(a.basis==='source_citation'?2:Number(a.basis==='use_evidence'))).filter(p=>{try{return new URL(p.url).protocol==='https:';}catch{return false;}}).slice(0,14);
   if(!papers.length)return this.repo.finish(job,'needs_review',{...metadata,rationale:'No usable publications were retrieved. This does not establish novelty or failure.',provider:search.provider,searchedAt:search.searchedAt,papers:[]});
   let result=parseJSON<Record<string,unknown>>(run?.result);
@@ -194,7 +201,7 @@ export class WorkshopPublicationService {
     rationale:('The verified evidence does not authorize this study-level conclusion. '+answer.rationale).slice(0,1300)}:answer,papers,true,evidence+comparison,comparison);
   }catch(error){
    if(error instanceof PublicationStageError)throw error;
-   throw new PublicationStageError('assessment',{provider:search.provider,searchedAt:search.searchedAt,papers});
+   throw new PublicationStageError('assessment',{provider:search.provider,searchedAt:search.searchedAt,papers},verifiedMetadata);
   }finally{if(timer)clearTimeout(timer);}
    await this.repo.finish(job,review.status,{...review,...metadata,venue:publicationStandard,targetUrl:null,provider:search.provider,searchedAt:search.searchedAt,papers:papers.filter(p=>p.basis==='source_citation'||(p.basis==='use_evidence'&&!!p.sourceUrl)||review.evidenceIds.includes(p.id)).map(({id,title,year,url,basis,sourceUrl})=>({id,title,year,url,basis,sourceUrl}))});
  }

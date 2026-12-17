@@ -1,7 +1,7 @@
 import {z} from 'zod';
 import type {Identity} from '../../shared/contracts';
 import {curatorAllowed} from '../repositories/workshop-evidence';
-import {WorkshopPublicationService} from '../services/workshop-publication';
+import {publicationFailure,WorkshopPublicationService} from '../services/workshop-publication';
 import {workshopCuration} from './workshop-curation';
 import {Hono} from 'hono';
 import type {AppBindings} from '../types';
@@ -69,9 +69,9 @@ workshopPublication.post('/:id/review-run/:runId',async c=>{
  const item=await repo.claimCurrent(id,runId,identity.email,scoped);
  if(!item)return c.json({error:'The requested run is no longer eligible or another review is active.'},409);
  try {await new WorkshopPublicationService(c.env).evaluate(item);}
- catch {
+ catch(error){
   console.warn(JSON.stringify({event:'manual_publication_review_incomplete',requestId:c.get('requestId')}));
-  await repo.finish(item,'needs_review',{failurePhase:'worker',rationale:'The targeted review could not finish. No publication conclusion was drawn.'});
+  await repo.finish(item,'needs_review',publicationFailure(error));
  }
  return c.json(await repo.forRun(id,runId));
 });
