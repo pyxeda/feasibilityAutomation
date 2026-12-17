@@ -31,6 +31,7 @@ it('claims and audits only the explicitly selected current run',async()=>{
  expect(await r.claimCurrent('c','t','staff@example.com',false,'batch-1')).toBeNull();
  expect(await r.batchUsed('batch-1')).toEqual([{projectId:'c',runId:'t'}]);
  expect(await r.batchUsed('batch-2')).toEqual([]);
+ expect(await r.batchDisplay([{projectId:'c',runId:'t'},{projectId:'d',runId:'u'},{projectId:'b',runId:'t'}])).toEqual([{projectId:'c',runId:'t',name:'Field crop',status:'needs_review'}]);
  expect(await r.claimCurrent('c','t','staff@example.com',false,'batch-2')).not.toBeNull();
  
 });
@@ -66,14 +67,14 @@ it('authorizes exact independently named cases, with no project/run cross produc
  const app=new Hono<import('../src/worker/types').AppBindings>();
  app.use('*',async(c,next)=>{c.set('identity',identity);await next();});
  app.route('/',workshopPublication);
- const getEnv={DB:{prepare:(_sql:string)=>({bind:(_batchId:string)=>({all:async()=>({results:[{projectId:'a',runId:'r'}]})})})}} as unknown as Env;
+ const getEnv={DB:{prepare:(sql:string)=>({bind:()=>({all:async()=>({results:sql.includes('json_each')?[{projectId:'a',runId:'r',name:'A',status:'needs_review'},{projectId:'b',runId:'s',name:'B',status:'old_result'}]:[{projectId:'a',runId:'r'}]})})})}} as unknown as Env;
  const env={ENVIRONMENT:'production',APP_URL:'https://feasibility.example',WORKSHOP_REVIEW_ENABLED:'true',
  WORKSHOP_REVIEW_BATCH_SCOPE_1:JSON.stringify(scope),WORKSHOP_AUTO_ENQUEUE:'false',WORKSHOP_EXPERIMENTS_ENABLED:'false',
  DB:{prepare(){throw new Error('unauthorized route must not reach DB');}}} as unknown as Env;
  const recovered=await app.request('/batch-scope',undefined,{...env,...getEnv});
  expect(recovered.status).toBe(200);
  expect(recovered.headers.get('Cache-Control')).toBe('no-store');
- expect(await recovered.json()).toEqual({batchId:scope.batchId,expiresAt,cases:[{...cases[0],attempted:true},{...cases[1],attempted:false}]});
+ expect(await recovered.json()).toEqual({batchId:scope.batchId,expiresAt,cases:[{...cases[0],attempted:true,name:'A',status:'needs_review'},{...cases[1],attempted:false,name:'B',status:null}]});
  expect((await app.request('/a/review-run/s',{method:'POST',headers:{'X-Workshop-Review-Batch':scope.batchId}},env)).status).toBe(404);
  expect((await app.request('/a/review-run/r',{method:'POST',headers:{Origin:'https://other.example','X-Workshop-Review-Batch':scope.batchId}},env)).status).toBe(404);
  expect((await app.request('/a/review-run/r',{method:'POST'},{...env,WORKSHOP_REVIEW_ENABLED:'false'})).status).toBe(404);

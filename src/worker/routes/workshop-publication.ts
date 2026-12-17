@@ -54,9 +54,14 @@ workshopPublication.get('/batch-scope',async c=>{
  c.header('Cache-Control','no-store');
  if(!scope||c.env.ENVIRONMENT!=='production'||c.env.WORKSHOP_REVIEW_ENABLED!=='true'||(origin&&origin!==c.env.APP_URL))
   return c.json({error:'API route not found'},404);
- const used=await new WorkshopPublicationRepository(c.env).batchUsed(scope.batchId);
+ const repo=new WorkshopPublicationRepository(c.env);
+ const [used,display]=await Promise.all([repo.batchUsed(scope.batchId),repo.batchDisplay(scope.cases)]);
  const attempted=new Set(used.map(({projectId,runId})=>JSON.stringify([projectId,runId])));
- return c.json({...scope,cases:scope.cases.map(item=>({...item,attempted:attempted.has(JSON.stringify([item.projectId,item.runId]))}))});
+ const byPair=new Map(display.map(item=>[JSON.stringify([item.projectId,item.runId]),item]));
+ return c.json({...scope,cases:scope.cases.map(item=>{
+  const key=JSON.stringify([item.projectId,item.runId]),seen=attempted.has(key),current=byPair.get(key);
+  return {...item,attempted:seen,name:current?.name??null,status:seen?current?.status??null:null};
+ })});
 });
 workshopPublication.get('/sourcing-targets',async c=>{
  if(c.env.WORKSHOP_SOURCING_UI!=='true')return c.json({error:'Repository sourcing is not enabled.'},404);

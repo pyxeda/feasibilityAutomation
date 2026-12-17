@@ -53,6 +53,13 @@ export class WorkshopPublicationRepository {
    FROM project_audit WHERE action='batch_publication_review_requested' AND json_extract(details,'$.batchId')=? LIMIT 96`)
    .bind(batchId).all<{projectId:string;runId:string}>()).results;
  }
+ async batchDisplay(cases:{projectId:string;runId:string}[]){
+  return (await this.env.DB.prepare(`SELECT p.id AS projectId,r.id AS runId,p.name,w.status
+   FROM json_each(?) j JOIN dataset_projects p ON p.id=json_extract(j.value,'$.projectId')
+   JOIN feasibility_runs r ON r.id=json_extract(j.value,'$.runId')
+   LEFT JOIN workshop_publication_reviews w ON w.project_id=p.id AND w.run_id=r.id WHERE ${batchEligible}`)
+   .bind(JSON.stringify(cases)).all<{projectId:string;runId:string;name:string;status:string|null}>()).results;
+ }
  async scopedUsed(projectId:string,runId:string){
   return !!await this.env.DB.prepare("SELECT 1 FROM project_audit WHERE project_id=? AND action='scoped_publication_review_requested' AND json_extract(details,'$.runId')=? LIMIT 1").bind(projectId,runId).first();
  }
