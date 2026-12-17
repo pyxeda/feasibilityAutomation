@@ -1,3 +1,4 @@
+import {WorkshopSourcing} from './WorkshopSourcing';
 import {PitchStatus} from './PitchStatus';
 import {useEffect,useRef,useState} from 'react';
 import {dashboardLabels,dashboardStates,type DashboardData,type DashboardState} from '../../shared/dashboard';
@@ -88,7 +89,7 @@ function AssignmentInventory({revision}:{revision:number}){
 export function Dashboard(){
  const [revision,setRevision]=useState(0);
  const {data,error}=useData('/dashboard',revision),[selection,setSelection]=useState<Selection|null>(null);
- return <><Header title="Dashboard"/><p className="muted">Browse Automator datasets and staff studies together. Poor is a completed negative assessment; Failed is an execution problem. Assignment stays with the original record.</p><Notice error={error}/><AssignmentInventory revision={revision}/>
+ return <><Header title="Dashboard"/><p className="muted">Browse Automator datasets and staff studies together. Poor is a completed negative assessment; Failed is an execution problem. Assignment stays with the original record.</p><Notice error={error}/><AssignmentInventory revision={revision}/><WorkshopSourcing/>
   {!data&&!error?<p role="status">Loading…</p>:data&&<DashboardMatrix dashboard={data} onSelect={setSelection}/>}
   {selection&&<DatasetList selection={selection} onClose={()=>setSelection(null)} onChanged={()=>setRevision(n=>n+1)}/>}
  </>;

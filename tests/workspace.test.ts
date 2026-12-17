@@ -827,3 +827,14 @@ it('offers a reviewed staff handoff only while its source is current, eligible a
  await f.service.repo.run("UPDATE completed_feasibilities SET student_name=NULL,assigned_by=NULL,assigned_at=NULL,report_url='https://example.com/changed' WHERE id='s-verified'");
  expect(await repo.staffHandoffs('2026-12-17')).toEqual([]);
 });
+
+it('counts candidate phases per category and does not turn prepared inputs into measured results',async()=>{
+ const {WorkshopSourcing}=await import('../src/worker/repositories/workshop-sourcing');
+ const f=fixture();await f.interest();await f.service.save('interest','clean',{name:'Clean energy',terms:['solar'],sourceIds:['huggingface']},'alice@example.com');
+ const save=(key:string,phase:string)=>f.service.repo.run("INSERT INTO workshop_sourcing_candidates VALUES (?,'plants',?,'https://example.com/source','https://example.com/reference','CC BY 4.0','sites','Question','tabular',?,'Pending',NULL,?)",key,key,phase,new Date().toISOString());
+ await save('one','dataset_preflight');await save('two','needs_adapter');await save('three','measured');
+ const repo=new WorkshopSourcing(f.env),cats=await repo.categories();
+ expect(cats.filter(c=>c.id==='clean'||c.id==='plants')).toEqual([expect.objectContaining({id:'clean',prospects:0,measured:0}),expect.objectContaining({id:'plants',prospects:3,preflight:1,admitted:0,running:0,measured:1,blocked:1})]);
+ expect((await repo.candidates('plants')).map(x=>x.key).sort()).toEqual(['one','three','two']);
+ await expect(save('one','running')).rejects.toThrow();
+});

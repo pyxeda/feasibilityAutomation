@@ -5,8 +5,21 @@ import {AssignmentReadinessRepository} from '../repositories/assignment-readines
 import {assignmentReport,assignmentStatus,evidenceFor,verifyMetrics} from '../services/assignment-readiness';
 import {WorkshopJobs} from '../repositories/workshop-experiment-jobs';
 import {measuredWorkshopReport} from '../services/workshop-measured-report';
+import {WorkshopSourcing} from '../repositories/workshop-sourcing';
 export const workshopPublication=new Hono<AppBindings>();
 workshopPublication.get('/',async c=>c.json({enabled:c.env.WORKSHOP_REVIEW_ENABLED==='true',counts:await new WorkshopPublicationRepository(c.env).counts()}));
+workshopPublication.get('/sourcing-targets',async c=>{
+ if(c.env.WORKSHOP_SOURCING_UI!=='true')return c.json({error:'Repository sourcing is not enabled.'},404);
+ const repo=new WorkshopSourcing(c.env),interest=c.req.query('interest');
+ if(interest&&interest.length<=160)return c.json({items:await repo.candidates(interest)});
+ const categories=await repo.categories(), bySubject=new Map<string,number>();
+ for(const row of await new AssignmentReadinessRepository(c.env).unassigned()){
+  if(assignmentStatus(row).state!=='ready')continue;
+  const e=evidenceFor(row);
+  if(e&&await verifyMetrics(c.env,e))bySubject.set(row.subject_area,(bySubject.get(row.subject_area)??0)+1);
+ }
+ return c.json({target:3,items:categories.map(c=>({...c,ready:bySubject.get(c.name)??0}))});
+});
 workshopPublication.get('/assignment-ready',async c=>{
  const rows=await new AssignmentReadinessRepository(c.env).unassigned(),counts:Record<string,number>={},items:Array<{id:string;name:string;subject:string;title:string;venue?:string;deadline?:string}>=[];
  for(const row of rows){
