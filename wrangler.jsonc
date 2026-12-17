@@ -84,6 +84,15 @@
           "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-detection-ultra@sha256:9b06541cc28c888d789881e0c6b20cc059de8faa3bc9a3df19c96e990ad50a33"
         }
       }
+    },
+    {
+      "class_name": "WorkshopExecutor",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "base": {
+          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-workshop-research@sha256:294c9c22fe92cfc0889ca70afbc0e53186b90afc8e330c58d817348245320906"
+        }
+      }
     }
   ],
   "durable_objects": {
@@ -95,6 +104,10 @@
       {
         "name": "DETECTION_HOST",
         "class_name": "DetectionHost"
+      },
+      {
+        "name": "WORKSHOP_EXECUTOR",
+        "class_name": "WorkshopExecutor"
       }
     ]
   },
@@ -106,6 +119,10 @@
     "DetectionHost": {
       "type": "durable-object",
       "storage": "sqlite"
+    },
+    "WorkshopExecutor": {
+      "type": "durable-object",
+      "storage": "sqlite"
     }
   },
   "observability": {
@@ -114,7 +131,7 @@
   },
   "vars": {
     "APP_URL": "https://feasibility.schovia.work",
-    "APP_RELEASE_VERSION": "0.4.28",
+    "APP_RELEASE_VERSION": "0.4.29",
     "WORKSHOP_EXPERIMENT_UI": "true",
     "WORKSHOP_REVIEW_ENABLED": "true",
     "ASSIGNMENT_EVIDENCE_REQUIRED": "true",
@@ -131,9 +148,17 @@
     "CF_ACCESS_AUD": "7831a5fc2b246c3170e30ce4e0913041fec582c7b9c9606cd911063a09506d5d",
     "TRAINING_ENABLED": "true",
     "CF_ACCESS_API_AUD": "1de9e0b5f31fc3902e41f8efc5b6648f14bb34e7e0e635995207ba31cb8f46b2",
-    "CF_ACCESS_SERVICE_IDS": "d252b6f8ae430778254cdea92606ad84.access"
+    "CF_ACCESS_SERVICE_IDS": "d252b6f8ae430778254cdea92606ad84.access",
+    "WORKSHOP_EXPERIMENTS_ENABLED": "true"
   },
-  "send_email": [{"name":"STUDY_EMAIL","allowed_sender_addresses":["feasibility@schovia.work"]}],
+  "send_email": [
+    {
+      "name": "STUDY_EMAIL",
+      "allowed_sender_addresses": [
+        "feasibility@schovia.work"
+      ]
+    }
+  ],
   "triggers": {
     "crons": [
       "* * * * *"
