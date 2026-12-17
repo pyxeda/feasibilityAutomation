@@ -12,11 +12,12 @@ import {WorkshopJobs} from '../repositories/workshop-experiment-jobs';
 import {measuredWorkshopReport} from '../services/workshop-measured-report';
 import {WorkshopSourcing} from '../repositories/workshop-sourcing';
 const reviewId=z.string().regex(/^[a-zA-Z0-9_-]{1,160}$/);
-const reviewScope=z.strictObject({projectId:reviewId,runId:reviewId,email:z.email()});
+const reviewScope=z.strictObject({projectId:reviewId,runId:reviewId,email:z.email(),expiresAt:z.iso.datetime({offset:true})});
 export function targetedReviewAllowed(config:string|undefined,identity:Identity,id:string,runId:string){
  try{
-  const {projectId,runId:scopedRun,email}=reviewScope.parse(JSON.parse(config??''));
-  return projectId===id&&scopedRun===runId&&curatorAllowed(identity,[email]);
+  const {projectId,runId:scopedRun,email,expiresAt}=reviewScope.parse(JSON.parse(config??''));
+  const remaining=Date.parse(expiresAt)-Date.now();
+  return Number.isFinite(remaining)&&remaining>0&&remaining<=3600000&&projectId===id&&scopedRun===runId&&curatorAllowed(identity,[email]);
  }catch{return false;}
 }
 export const workshopPublication=new Hono<AppBindings>();
