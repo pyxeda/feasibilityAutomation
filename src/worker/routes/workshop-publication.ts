@@ -12,12 +12,22 @@ import {WorkshopJobs} from '../repositories/workshop-experiment-jobs';
 import {measuredWorkshopReport} from '../services/workshop-measured-report';
 import {WorkshopSourcing} from '../repositories/workshop-sourcing';
 const reviewId=z.string().regex(/^[a-zA-Z0-9_-]{1,160}$/);
-const reviewScope=z.strictObject({projectId:reviewId,runId:reviewId,email:z.email(),expiresAt:z.iso.datetime({offset:true})});
+const reviewPair=z.strictObject({projectId:reviewId,runId:reviewId});
+const reviewActor={email:z.email(),expiresAt:z.iso.datetime({offset:true})};
+const reviewScope=z.union([
+ reviewPair.extend(reviewActor),
+ z.strictObject({...reviewActor,cases:z.array(reviewPair).min(1).max(64)})
+  .refine(({cases})=>new Set(cases.map(({projectId})=>projectId)).size===cases.length),
+]);
+const MAX_SCOPE_BYTES=23*1024;
 export function targetedReviewAllowed(config:string|undefined,identity:Identity,id:string,runId:string){
  try{
-  const {projectId,runId:scopedRun,email,expiresAt}=reviewScope.parse(JSON.parse(config??''));
+  if(!config||new TextEncoder().encode(config).byteLength>MAX_SCOPE_BYTES)return false;
+  const scope=reviewScope.parse(JSON.parse(config));
+  const {email,expiresAt}=scope;
   const remaining=Date.parse(expiresAt)-Date.now();
-  return Number.isFinite(remaining)&&remaining>0&&remaining<=3600000&&projectId===id&&scopedRun===runId&&curatorAllowed(identity,[email]);
+  return Number.isFinite(remaining)&&remaining>0&&remaining<=3600000&&curatorAllowed(identity,[email])&&
+   ('cases' in scope?scope.cases:[scope]).some(({projectId,runId:scopedRun})=>projectId===id&&scopedRun===runId);
  }catch{return false;}
 }
 export const workshopPublication=new Hono<AppBindings>();
