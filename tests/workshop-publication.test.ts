@@ -1,3 +1,4 @@
+import {reviewedWorkshopIdeas} from '../src/worker/services/workshop-reviewed-seeds';
 import {describe,expect,it} from 'vitest';
 import {qualifiedWorkshopIdeas,reviewCriterion,groundWorkshopAssessment,checkedWorkshopReceipt,incompletePublication,recordedWorkshopComparison,reviewMetrics,workshopCitationTarget} from '../src/worker/services/workshop-publication';
 import type {WorkshopAssessment} from '../src/shared/workshop-publication';
@@ -89,4 +90,13 @@ it('returns a server-authored criterion and concrete evidence request for each r
   expect(criterion.code).toBe(stage);expect(criterion.blocker.length).toBeGreaterThan(20);expect(criterion.nextEvidence.length).toBeGreaterThan(30);
  }
  expect(incompletePublication('assessment').reviewCriterion).toEqual(reviewCriterion('assessment'));
+});
+
+it('ties reviewed design ideas to the exact archive and original paper',()=>{
+ const url='https://zenodo.org/records/18123918/files/landfills-of-portugal-dataset.zip';
+ const paper={id:'P1',title:'Example source',url:'https://doi.org/10.1038/s41597-026-08586-1',year:2026,basis:'source_citation' as const,abstract:'',venue:'Scientific Data',evidence:'The original publication describes the exact dataset version.',sourceUrl:url};
+ expect(reviewedWorkshopIdeas(url,[paper])).toHaveLength(2);
+ expect(reviewedWorkshopIdeas(url+'?download=1',[paper])).toEqual([]);
+ expect(reviewedWorkshopIdeas(url,[{...paper,basis:'use_evidence'}])).toEqual([]);
+ expect(reviewedWorkshopIdeas(url,[{...paper,url:'https://doi.org/10.1038/s41597-026-00000-1'}])).toEqual([]);
 });

@@ -35,20 +35,21 @@ export function WorkshopReviewBatch(){
      if(response.status===401||response.status===403||response.status===404){
       setProblems(p=>({...p,[item.projectId]:'The authorized review window is no longer available.'}));break;
      }
-     const result=await response.json();
-     if(!response.ok||typeof result?.status!=='string'){
+     const result=await response.json() as {status?:unknown;batchId?:unknown;projectId?:unknown;runId?:unknown};
+     const savedStatus=result?.status;
+     if(!response.ok||typeof savedStatus!=='string'||result.batchId!==batch.batchId||result.projectId!==item.projectId||result.runId!==item.runId){
       setProblems(p=>({...p,[item.projectId]:response.status===409?'The exact run could not be claimed. Refresh its saved status before retrying.':'The request did not return a verified outcome.'}));
       if(response.status>=500||response.status===429)break;
       continue;
      }
-     setState(s=>({...s,[item.projectId]:result.status}));
+     setState(s=>({...s,[item.projectId]:savedStatus}));
     }catch{
      setProblems(p=>({...p,[item.projectId]:'Connection interrupted. Refresh the saved batch state before retrying.'}));break;
     }
    }
   }finally{setCurrent('');setRunning(false);lock.current=false;}
  }
- const completed=Object.keys(state).length;
+ const completed=Object.values(state).filter(s=>['needs_review','promising','poor'].includes(s)).length;
  return <section className="panel" aria-label="Scoped publication review">
   <h2>Scoped publication review</h2>
   <p>Review the {scope.cases.length} authorized cases only. This checks sources, workshop ideas, and evidence. It does not start training or change technical results or assignments.</p>

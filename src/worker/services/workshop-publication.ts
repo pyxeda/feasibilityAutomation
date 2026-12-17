@@ -142,7 +142,8 @@ class PublicationStageError extends Error{
 }
 export function publicationFailure(error:unknown){
  const cause=error instanceof PublicationStageError?error:new PublicationStageError('worker');
- return {...cause.metadata,...incompletePublication(cause.phase,cause.literature)};
+ const workshopIdeas=cause.metadata&&cause.literature?qualifiedWorkshopIdeas(reviewedWorkshopIdeas(cause.metadata.sourceUrl,cause.literature.papers),cause.literature.papers,true):[];
+ return {...cause.metadata,...incompletePublication(cause.phase,cause.literature),...(workshopIdeas.length?{workshopIdeas}:{})};
 }
 export function provenanceDecision(source:SourceCitations&{verifiedOrganization?:string}){
  const organization=(source as SourceCitations&{verifiedOrganization?:string}).verifiedOrganization;
