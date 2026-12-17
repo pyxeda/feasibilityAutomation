@@ -113,8 +113,13 @@ export function incompletePublication(phase:FailurePhase,literature?:Literature)
 class PublicationStageError extends Error{
  constructor(readonly phase:FailurePhase,readonly literature?:Literature){super(phase);}
 }
-export function provenanceDecision(source:SourceCitations){
- if(source.declaredOrganization||source.papers.some(p=>p.basis==='source_citation'))return 'verified';
+export function provenanceDecision(source:SourceCitations&{verifiedOrganization?:string}){
+ const organization=(source as SourceCitations&{verifiedOrganization?:string}).verifiedOrganization;
+ if(organization)try{
+  const u=new URL(organization);
+  if(u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&u.pathname!=='/')return 'verified';
+ }catch{}
+ if(source.papers.some(p=>p.basis==='source_citation'&&p.sourceUrl===source.sourceUrl&&!!source.sourceUrl))return 'verified';
  if(source.status==='unavailable'||source.status==='unsupported'||!source.descriptionChecked||source.declarationUnverified)return 'incomplete';
  return 'rejected';
 }
@@ -154,8 +159,8 @@ export class WorkshopPublicationService {
   if(!target)return this.repo.finish(job,'needs_review',{failurePhase:'provenance',rationale:'The exact public dataset asset is not recognized or verified. An arbitrary upload is not a publication source.'});
   const source=await sourceCitations(target.provider,target.repository);
   const provenance=provenanceDecision(source);
-  const metadata={provenance,sourceUrl:source.sourceUrl,organization:source.declaredOrganization??null};
-  if(provenance!=='verified'||!source.papers.some(p=>p.basis==='source_citation'))return this.repo.finish(job,'needs_review',{...metadata,failurePhase:'provenance',rationale:'The original publication for this exact dataset asset could not be verified. The result remains unresolved, not a negative literature finding. The technical result is unchanged.',papers:source.papers});
+  const metadata={provenance,sourceUrl:source.sourceUrl,organization:(source as SourceCitations&{verifiedOrganization?:string}).verifiedOrganization??null};
+  if(provenance!=='verified')return this.repo.finish(job,'needs_review',{...metadata,failurePhase:'provenance',rationale:'The original paper or originating organization for this exact dataset asset could not be verified. The result remains unresolved, not a negative literature finding. The technical result is unchanged.',papers:source.papers});
   const publicName=target.provider==='zenodo'?((source as SourceCitations&{datasetTitle?:string}).datasetTitle??String(dataset.name??'')):target.repository.split('/')[1].replaceAll('-',' ').replaceAll('_',' ');
   const name=researchName(publicName),topic=researchTopic(publicName);
   if(name.length<4)return this.repo.finish(job,'needs_review',{...metadata,failurePhase:'provenance',rationale:'A distinctive public dataset name is needed to search the literature.'});
