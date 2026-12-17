@@ -90,7 +90,8 @@ export function groundWorkshopAssessment(answer:WorkshopAssessment,papers:Resear
  const tracedResult=approvedComparison.length>0&&answer.comparableRunEvidence.length>=12&&
    contextText.includes(approvedComparison)&&approvedComparison.includes(answer.comparableRunEvidence)&&
    /"baseline":-?[0-9.]+(?:e[+-]?\d+)?,"alternative":-?[0-9.]+(?:e[+-]?\d+)?/i.test(answer.comparableRunEvidence);
- const positive=answer.validation==='tested'&&tracedResult&&answer.evidenceIds.some(id=>exactUse.has(id))&&!!answer.pitch&&!!answer.experiment;
+ const exactSource=new Set(papers.filter(p=>p.basis==='source_citation'&&!!p.sourceUrl&&p.evidence.length>10).map(p=>p.id));
+ const positive=answer.validation==='tested'&&tracedResult&&answer.evidenceIds.some(id=>exactUse.has(id)||exactSource.has(id))&&!!answer.pitch&&!!answer.experiment;
  const negative=tracedResult&&answer.evidenceIds.some(id=>exactUse.has(id));
  if(!attempted||bad||answer.status==='promising'&&!positive||answer.status==='poor'&&!negative){
   return {...answer,status:'needs_review',validation:answer.validation==='tested'&&!tracedResult?'not_established':answer.validation,

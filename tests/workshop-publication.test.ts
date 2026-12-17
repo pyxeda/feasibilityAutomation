@@ -47,6 +47,9 @@ it('accepts non-classifier comparisons but not snapshot scores or ungrouped comp
  expect(recordedWorkshopComparison({accuracy:.9})).toBe('');
  expect(groundWorkshopAssessment(base,[paper],true,comparison).status).toBe('needs_review');
  expect(assess(base,[{...paper,basis:'source_citation'}],true,comparison).status).toBe('needs_review');
+ const descriptor={...paper,basis:'source_citation' as const,sourceUrl:'https://zenodo.org/records/5'};
+ expect(assess(base,[descriptor],true,comparison).status).toBe('promising');
+ expect(assess({...base,status:'poor'},[descriptor],true,comparison).status).toBe('needs_review');
 });
 
 it('requires current authenticated paired receipts and rejects changed or legacy artifacts',async()=>{
