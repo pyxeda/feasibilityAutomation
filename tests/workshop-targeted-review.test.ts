@@ -1,3 +1,5 @@
+import {targetedReviewAllowed} from '../src/worker/routes/workshop-publication';
+
 import {expect,it} from 'vitest';
 import {DatabaseSync} from 'node:sqlite';
 import {WorkshopPublicationRepository} from '../src/worker/repositories/workshop-publication';
@@ -20,4 +22,15 @@ it('claims and audits only the explicitly selected current run',async()=>{
  expect(await r.claimCurrent('b','s','staff@example.com')).toBeNull();
  expect(db.prepare("SELECT status FROM workshop_publication_reviews WHERE project_id='b'").get()).toEqual({status:'queued'});
  expect(db.prepare('SELECT project_id,actor FROM project_audit').all()).toEqual([{project_id:'a',actor:'staff@example.com'}]);
+});
+it('temporary scope denies another project, run, email, service and dev identities',()=>{
+ const scope=JSON.stringify({projectId:'a',runId:'r',email:'staff@example.com'});
+ const actor={email:'staff@example.com',subject:'verified-access',displayName:'Staff'} as const;
+ expect(targetedReviewAllowed(scope,actor,'a','r')).toBe(true);
+ expect(targetedReviewAllowed(scope,actor,'b','r')).toBe(false);
+ expect(targetedReviewAllowed(scope,actor,'a','s')).toBe(false);
+ expect(targetedReviewAllowed(scope,{...actor,email:'else@example.com'},'a','r')).toBe(false);
+ expect(targetedReviewAllowed(scope,{...actor,kind:'service'},'a','r')).toBe(false);
+ expect(targetedReviewAllowed(scope,{...actor,subject:'dev:staff'},'a','r')).toBe(false);
+ expect(targetedReviewAllowed('{"email":"staff@example.com"}',actor,'a','r')).toBe(false);
 });

@@ -1,3 +1,5 @@
+import {z} from 'zod';
+import type {Identity} from '../../shared/contracts';
 import {curatorAllowed} from '../repositories/workshop-evidence';
 import {WorkshopPublicationService} from '../services/workshop-publication';
 import {workshopCuration} from './workshop-curation';
@@ -9,6 +11,14 @@ import {assignmentReport,assignmentStatus,evidenceFor,verifyMetrics} from '../se
 import {WorkshopJobs} from '../repositories/workshop-experiment-jobs';
 import {measuredWorkshopReport} from '../services/workshop-measured-report';
 import {WorkshopSourcing} from '../repositories/workshop-sourcing';
+const reviewId=z.string().regex(/^[a-zA-Z0-9_-]{1,160}$/);
+const reviewScope=z.strictObject({projectId:reviewId,runId:reviewId,email:z.email()});
+export function targetedReviewAllowed(config:string|undefined,identity:Identity,id:string,runId:string){
+ try{
+  const {projectId,runId:scopedRun,email}=reviewScope.parse(JSON.parse(config??''));
+  return projectId===id&&scopedRun===runId&&curatorAllowed(identity,[email]);
+ }catch{return false;}
+}
 export const workshopPublication=new Hono<AppBindings>();
 workshopPublication.route('/',workshopCuration);
 workshopPublication.get('/',async c=>c.json({enabled:c.env.WORKSHOP_REVIEW_ENABLED==='true',counts:await new WorkshopPublicationRepository(c.env).counts()}));
@@ -48,13 +58,14 @@ workshopPublication.post('/:id/experiment-request',async c=>{
 });
 workshopPublication.post('/:id/review-run/:runId',async c=>{
  const identity=c.get('identity'),origin=c.req.header('Origin');
- const curators=(c.env.WORKSHOP_CURATOR_EMAILS??'').split(',').map(x=>x.trim()).filter(Boolean);
- if(c.env.ENVIRONMENT!=='production'||c.env.WORKSHOP_REVIEW_ENABLED!=='true'||!curatorAllowed(identity,curators)||
-   origin&&origin!==c.env.APP_URL)return c.json({error:'API route not found'},404);
  const {id,runId}=c.req.param();
+ const scoped=targetedReviewAllowed(c.env.WORKSHOP_TARGETED_REVIEW_SCOPE,identity,id,runId);
+ const curators=(c.env.WORKSHOP_CURATOR_EMAILS??'').split(',').map(x=>x.trim()).filter(Boolean);
+ if(c.env.ENVIRONMENT!=='production'||c.env.WORKSHOP_REVIEW_ENABLED!=='true'||(!scoped&&!curatorAllowed(identity,curators))||
+   origin&&origin!==c.env.APP_URL)return c.json({error:'API route not found'},404);
  if(!/^[a-zA-Z0-9_-]{1,160}$/.test(id)||!/^[a-zA-Z0-9_-]{1,160}$/.test(runId))return c.json({error:'Invalid project or run ID.'},400);
  const repo=new WorkshopPublicationRepository(c.env);
- const item=await repo.claimCurrent(id,runId,identity.email);
+ const item=await repo.claimCurrent(id,runId,identity.email,scoped);
  if(!item)return c.json({error:'The requested run is no longer eligible or another review is active.'},409);
  try {await new WorkshopPublicationService(c.env).evaluate(item);}
  catch {
@@ -87,6 +98,8 @@ workshopPublication.get('/:id',async c=>{
  const request=data&&workflowEnabled&&eligible?await repo.requestFor(c.req.param('id')):null;
  const experiment=saved??(request?{status:'awaiting_inputs',message:'Request saved. It is waiting for a verified licensed snapshot and a site- or collection-group split.'}:null);
  const curators=(c.env.WORKSHOP_CURATOR_EMAILS??'').split(',').map(x=>x.trim()).filter(Boolean);
- const rerunId=c.env.ENVIRONMENT==='production'&&c.env.WORKSHOP_REVIEW_ENABLED==='true'&&curatorAllowed(c.get('identity'),curators)?data?.currentRunId:null;
+ const runId=data?.currentRunId;
+ const scoped=!!runId&&targetedReviewAllowed(c.env.WORKSHOP_TARGETED_REVIEW_SCOPE,c.get('identity'),c.req.param('id'),runId);
+ const rerunId=runId&&c.env.ENVIRONMENT==='production'&&c.env.WORKSHOP_REVIEW_ENABLED==='true'&&(curatorAllowed(c.get('identity'),curators)||scoped&&!await new WorkshopPublicationRepository(c.env).scopedUsed(c.req.param('id'),runId))?runId:null;
  return data?c.json({...data,currentRunId:undefined,rerunId,experiment,canRequestExperiment:workflowEnabled&&eligible&&!experiment&&safeDecision?.state!=='ready',assignment:safeDecision,assignmentReport:verified,enabled:c.env.WORKSHOP_REVIEW_ENABLED==='true'}):c.json({error:'Project not found.'},404);
 });
