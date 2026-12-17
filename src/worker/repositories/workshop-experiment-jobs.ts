@@ -25,6 +25,22 @@ export class WorkshopJobs {
   return this.env.DB.prepare(`UPDATE workshop_experiment_jobs AS j SET status=${status==='completed'?"CASE WHEN "+current+" THEN 'completed' ELSE 'superseded' END":"?"},updated_at=?,finished_at=?,result_sha256=?,result_key=?,message=?,lease_token=NULL,lease_until=NULL
    WHERE j.id=? AND j.status='running' AND j.lease_token=?`).bind(...(status==='completed'?[]:[requeue?'queued':status]),now,requeue?null:now,sha,resultKey,message,job.id,job.lease_token).run();
  }
+ async request(projectId:string,actor:string){
+  await this.env.DB.prepare(`INSERT OR IGNORE INTO workshop_experiment_requests(project_id,source_run_id,snapshot_key,requested_by,requested_at)
+   SELECT p.id,p.current_run_id,p.dataset_key,?,? FROM dataset_projects p WHERE p.id=? AND ${eligibleTechnical} AND ${verifiedOrigin}
+   AND NULLIF(TRIM(p.assigned_to),'') IS NULL`).bind(actor,new Date().toISOString(),projectId).run();
+  return this.requestFor(projectId);
+ }
+ async requestFor(projectId:string){
+  return this.env.DB.prepare(`SELECT req.requested_at FROM workshop_experiment_requests req JOIN dataset_projects p
+   ON p.id=req.project_id AND p.current_run_id=req.source_run_id AND p.dataset_key=req.snapshot_key
+   WHERE p.id=? AND ${eligibleTechnical} AND ${verifiedOrigin}`).bind(projectId).first<{requested_at:string}>();
+ }
+ async measuredFor(projectId:string){
+  return this.env.DB.prepare(`SELECT j.id,j.project_id,j.source_run_id,j.archive_sha256,j.manifest_sha256,j.result_sha256,j.result_key,j.status
+   FROM workshop_experiment_jobs j WHERE j.project_id=? AND j.status='completed' AND ${current}
+   ORDER BY j.finished_at DESC,j.id DESC LIMIT 1`).bind(projectId).first<{id:string;project_id:string;source_run_id:string;archive_sha256:string;manifest_sha256:string;result_sha256:string|null;result_key:string|null;status:string}>();
+ }
  async statusFor(projectId:string){
   return this.env.DB.prepare(`SELECT j.id,j.recipe,j.status,j.attempts,j.updated_at,j.message,j.result_sha256
    FROM workshop_experiment_jobs j JOIN dataset_projects p ON p.id=j.project_id AND p.current_run_id=j.source_run_id AND p.dataset_key=j.snapshot_key

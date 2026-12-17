@@ -11,3 +11,9 @@ CREATE TABLE workshop_experiment_jobs (
  UNIQUE(project_id,source_run_id,recipe,archive_sha256,manifest_sha256)
 );
 CREATE INDEX workshop_experiment_job_status ON workshop_experiment_jobs(status,created_at,id);
+
+CREATE TABLE workshop_experiment_requests (
+ project_id TEXT NOT NULL REFERENCES dataset_projects(id), source_run_id TEXT NOT NULL REFERENCES feasibility_runs(id),
+ snapshot_key TEXT NOT NULL, requested_by TEXT NOT NULL, requested_at TEXT NOT NULL,
+ PRIMARY KEY(project_id,source_run_id,snapshot_key)
+);

@@ -798,3 +798,18 @@ describe('isolated workshop experiment queue',()=>{
   expect(await jobs.statusFor('stale')).toBeNull();
  });
 });
+
+it('lets staff request an alternate experiment once without starting unverified work',async()=>{
+ const {WorkshopJobs}=await import('../src/worker/repositories/workshop-experiment-jobs');
+ const f=fixture(),repo=new WorkshopJobs(f.env);
+ await f.project('staff-request');await f.markTechnicalGood('staff-request');
+ expect(await repo.request('staff-request','staff@example.com')).toBeNull();
+ await f.service.repo.run("INSERT INTO workshop_publication_reviews(project_id,run_id,status,result_json,updated_at,requested_by) VALUES ('staff-request','staff-request-run','needs_review',json_object('provenance','verified'),?,'test')",new Date().toISOString());
+ const first=await repo.request('staff-request','staff@example.com');
+ expect(first?.requested_at).toBeTruthy();
+ expect(await repo.request('staff-request','another@example.com')).toEqual(first);
+ expect(await repo.statusFor('staff-request')).toBeNull();
+ expect(await repo.claim()).toBeNull();
+ await f.service.repo.run("UPDATE dataset_projects SET dataset_key='changed' WHERE id='staff-request'");
+ expect(await repo.requestFor('staff-request')).toBeNull();
+});

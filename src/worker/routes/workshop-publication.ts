@@ -3,6 +3,8 @@ import type {AppBindings} from '../types';
 import {WorkshopPublicationRepository} from '../repositories/workshop-publication';
 import {AssignmentReadinessRepository} from '../repositories/assignment-readiness';
 import {assignmentReport,assignmentStatus,evidenceFor,verifyMetrics} from '../services/assignment-readiness';
+import {WorkshopJobs} from '../repositories/workshop-experiment-jobs';
+import {measuredWorkshopReport} from '../services/workshop-measured-report';
 export const workshopPublication=new Hono<AppBindings>();
 workshopPublication.get('/',async c=>c.json({enabled:c.env.WORKSHOP_REVIEW_ENABLED==='true',counts:await new WorkshopPublicationRepository(c.env).counts()}));
 workshopPublication.get('/assignment-ready',async c=>{
@@ -18,6 +20,19 @@ workshopPublication.get('/assignment-ready',async c=>{
  }
  return c.json({counts,items});
 });
+workshopPublication.post('/:id/experiment-request',async c=>{
+ if(c.env.WORKSHOP_EXPERIMENT_UI!=='true')return c.json({error:'Research requests are not enabled.'},404);
+ if(c.get('identity').kind==='service')return c.json({error:'Staff sign-in required.'},403);
+ const item=await new WorkshopJobs(c.env).request(c.req.param('id'),c.get('identity').email);
+ return item?c.json({requestedAt:item.requested_at,status:'awaiting_inputs'},202):c.json({error:'This project needs a current Good run, verified dataset provenance and no existing student assignment.'},409);
+});
+workshopPublication.get('/:id/experiment-report',async c=>{
+ if(c.env.WORKSHOP_EXPERIMENT_UI!=='true')return c.json({error:'Hosted research experiments are not enabled.'},404);
+ const job=await new WorkshopJobs(c.env).measuredFor(c.req.param('id'));
+ const report=job&&await measuredWorkshopReport(c.env,job);
+ if(!report)return c.json({error:'A verified measured experiment report is not available.'},404);
+ return c.body(report,200,{'Content-Type':'text/markdown; charset=utf-8','Content-Disposition':'attachment; filename="measured-publication-feasibility.md"','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+});
 workshopPublication.get('/:id/assignment-report',async c=>{
  const row=await new AssignmentReadinessRepository(c.env).current(c.req.param('id'));
  const evidence=row&&evidenceFor(row);
@@ -29,5 +44,10 @@ workshopPublication.get('/:id',async c=>{
  const row=data&&await new AssignmentReadinessRepository(c.env).current(c.req.param('id'));
  const decision=row&&assignmentStatus(row), evidence=row&&evidenceFor(row), verified=!!evidence&&await verifyMetrics(c.env,evidence);
  const safeDecision=decision&&decision.state==='ready'&&!verified?{state:'needs_evidence',reason:'Measured evidence is not accessible.',expiry:null}:decision;
- return data?c.json({...data,assignment:safeDecision,assignmentReport:verified,enabled:c.env.WORKSHOP_REVIEW_ENABLED==='true'}):c.json({error:'Project not found.'},404);
+ const workflowEnabled=c.env.WORKSHOP_EXPERIMENT_UI==='true';
+ const repo=new WorkshopJobs(c.env),eligible=Boolean(row&&!row.assigned_to&&row.verified_origin&&!row.rejected_origin);
+ const saved=data&&workflowEnabled?await repo.statusFor(c.req.param('id')):null;
+ const request=data&&workflowEnabled&&eligible?await repo.requestFor(c.req.param('id')):null;
+ const experiment=saved??(request?{status:'awaiting_inputs',message:'Request saved. It is waiting for a verified licensed snapshot and a site- or collection-group split.'}:null);
+ return data?c.json({...data,experiment,canRequestExperiment:workflowEnabled&&eligible&&!experiment&&safeDecision?.state!=='ready',assignment:safeDecision,assignmentReport:verified,enabled:c.env.WORKSHOP_REVIEW_ENABLED==='true'}):c.json({error:'Project not found.'},404);
 });

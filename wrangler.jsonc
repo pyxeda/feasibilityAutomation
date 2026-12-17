@@ -114,7 +114,8 @@
   },
   "vars": {
     "APP_URL": "https://feasibility.schovia.work",
-    "APP_RELEASE_VERSION": "0.4.27",
+    "APP_RELEASE_VERSION": "0.4.28",
+    "WORKSHOP_EXPERIMENT_UI": "true",
     "WORKSHOP_REVIEW_ENABLED": "true",
     "ASSIGNMENT_EVIDENCE_REQUIRED": "true",
     "WORKSHOP_AUTO_ENQUEUE": "true",

@@ -5,13 +5,22 @@ import {workshopStatusLabels,publicationStandard} from '../../shared/workshop-pu
 export function WorkshopPublication({id}:{id:string}){
  const [citation,setCitation]=useState<any>(null),[busy,setBusy]=useState(false);
  async function check(){setBusy(true);try{setCitation(await request('/datasets/'+encodeURIComponent(id)+'/source-citations'));}catch{setCitation({status:'unavailable',papers:[]});}finally{setBusy(false);}}
- const {data,error}=useData('/workshop-publication/'+encodeURIComponent(id));
+ const [revision,setRevision]=useState(0),[asking,setAsking]=useState(false),[requestError,setRequestError]=useState('');
+ const {data,error}=useData('/workshop-publication/'+encodeURIComponent(id),revision,true);
+ async function requestExperiment(){setAsking(true);setRequestError('');try{await request('/workshop-publication/'+encodeURIComponent(id)+'/experiment-request','POST',{});setRevision(n=>n+1);}catch(e){setRequestError(e instanceof Error?e.message:'Research request could not be saved.');}finally{setAsking(false);}}
  const r=data?.result,incomplete=Boolean(r?.failurePhase)||r?.rationale?.startsWith('Publication review could not complete.'),
   corrected=Boolean(data?.assignmentReport&&r?.provenance==='rejected'&&data.assignment?.state!=='failed'),
   label=corrected?'Prior source verdict corrected':r?.provenance==='rejected'?'Not eligible: dataset provenance missing':data?.status==='needs_review'&&incomplete?'Review incomplete':data?.status&&workshopStatusLabels[data.status as keyof typeof workshopStatusLabels];
  return <section className="panel" aria-label="Publication case"><h2>Publication case</h2>
  <p><strong>{label??(error?'Review unavailable':data?.enabled===false?'Automated review paused':'Not reviewed yet')}</strong> · {publicationStandard}</p>
  {data?.assignment&&<div className="notice"><strong>{readinessLabels[data.assignment.state as ReadinessState]}</strong><p>{data.assignment.reason}</p>{data.assignmentReport&&<a href={'/api/workshop-publication/'+encodeURIComponent(id)+'/assignment-report'}>Download the publication feasibility report</a>}</div>}
+ {data?.canRequestExperiment&&<div className="notice"><strong>Try a different research angle</strong>
+ <p>Requests are preserved while the dataset rights and evaluation split are checked. This does not change the technical result.</p>
+ <button type="button" className="secondary" onClick={()=>void requestExperiment()} disabled={asking}>{asking?'Saving…':'Request an alternate experiment'}</button>
+ {requestError&&<p role="alert">{requestError}</p>}</div>}
+ {data?.experiment&&<div className="notice"><strong>Alternate experiment: {data.experiment.status==='awaiting_inputs'?'Waiting for dataset and split checks':data.experiment.status}</strong>
+ <p>{data.experiment.message??'Publication readiness is assessed separately from this experiment.'}</p>
+ {data.experiment.status==='completed'&&<a href={'/api/workshop-publication/'+encodeURIComponent(id)+'/experiment-report'}>Download measured experiment report</a>}</div>}
  {r?.rationale&&<p>{corrected?'Historical review':incomplete?'Latest review attempt':'Saved review'}{data.updatedAt?' ('+String(data.updatedAt).slice(0,10)+')':''}: {r.rationale}</p>}
  {r?.pitch&&<p><strong>{data.status==='promising'?'Student pitch':'Candidate pitch · not validated'}</strong><br/>{r.pitch}</p>}
  {r?.experiment&&<p><strong>{r.validation==='tested'?'Experiment evidence':'Next experiment'}</strong><br/>{r.experiment}</p>}
