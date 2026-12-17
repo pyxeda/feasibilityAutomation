@@ -70,10 +70,19 @@ export function DashboardMatrix({dashboard,onSelect}:{dashboard:DashboardData;on
    {dashboard.rows.map(row=><tr key={row.subject}><th scope="row">{row.subject}</th>{dashboardStates.map(state=><td key={state} style={{backgroundColor:dashboardShade(row[state],maximum)}}>{count(row[state],{subject:row.subject,state})}</td>)}<td className="dashboard-total">{count(row.total,{subject:row.subject})}</td></tr>)}
   </tbody><tfoot><tr><th scope="row">Total</th>{dashboardStates.map(state=><td key={state}>{count(dashboard.totals[state],{state})}</td>)}<td>{count(dashboard.totals.total,{})}</td></tr></tfoot></table></div></>;
 }
+function AssignmentInventory({revision}:{revision:number}){
+ const {data,error}=useData('/workshop-publication/assignment-ready',revision);
+ if(!data)return error?<p className="muted">Assignment readiness is temporarily unavailable; technical results are still shown below.</p>:null;
+ const counts=data.counts??{};
+ return <section className="panel" aria-label="Assignment-ready projects"><h2>Ready to assign · {counts.ready??0}</h2>
+ <p>Technically Good is not enough. A project needs a measured alternate angle, a distinct contribution, and a verified open workshop.</p>
+ {data.items?.length?<ul>{data.items.map((x:{id:string;title:string;venue:string;deadline:string})=><li key={x.id}><a href={'#datasets/'+encodeURIComponent(x.id)}>{x.title}</a> · {x.venue} · {x.deadline}</li>)}</ul>:<p>No unassigned Automator project has verified evidence that meets this standard yet.</p>}
+ <p className="muted">{counts.failed??0} failed publication feasibility · {(counts.inconclusive??0)+(counts.needs_evidence??0)+(counts.not_screened??0)} still need evidence or testing. Staff submissions and existing assignments are unchanged.</p></section>;
+}
 export function Dashboard(){
  const [revision,setRevision]=useState(0);
  const {data,error}=useData('/dashboard',revision),[selection,setSelection]=useState<Selection|null>(null);
- return <><Header title="Dashboard"/><p className="muted">Browse Automator datasets and staff studies together. Poor is a completed negative assessment; Failed is an execution problem. Assignment stays with the original record.</p><Notice error={error}/>
+ return <><Header title="Dashboard"/><p className="muted">Browse Automator datasets and staff studies together. Poor is a completed negative assessment; Failed is an execution problem. Assignment stays with the original record.</p><Notice error={error}/><AssignmentInventory revision={revision}/>
   {!data&&!error?<p role="status">Loading…</p>:data&&<DashboardMatrix dashboard={data} onSelect={setSelection}/>}
   {selection&&<DatasetList selection={selection} onClose={()=>setSelection(null)} onChanged={()=>setRevision(n=>n+1)}/>}
  </>;

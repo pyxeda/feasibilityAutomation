@@ -75,7 +75,7 @@ async function liveSourceCitations(provider:unknown,repository:unknown,fetcher:t
   for(const {work,explicit} of works){
    const doi=work?.DOI,title=clean(work?.title?.[0]).slice(0,500),year=work?.published?.['date-parts']?.[0]?.[0];
    if(typeof doi!=='string'||!doiPattern.test(doi)||!title||!Number.isInteger(year)||year<1900||year>new Date().getUTCFullYear()||['dataset','component','peer-review'].includes(work?.type))continue;
-   base.papers.push({id:'P'+(base.papers.length+1),title,url:'https://doi.org/'+doi.split('/').map(encodeURIComponent).join('/'),year,venue:clean(work?.['container-title']?.[0]).slice(0,160),abstract:clean(work?.abstract).slice(0,1200),basis:'source_citation',evidence:explicit?'The exact Kaggle dataset card cites this DOI. Confirm dataset version and experimental split independently.':'The exact Kaggle card reproduces two long passages from this paper’s abstract. Dataset version and comparable experimental split are not verified.',sourceUrl});
+   base.papers.push({id:'P'+(base.papers.length+1),title,url:'https://doi.org/'+doi.split('/').map(encodeURIComponent).join('/'),year,venue:clean(work?.['container-title']?.[0]).slice(0,160),abstract:clean(work?.abstract).slice(0,1200),basis:'source_citation',evidence:explicit?'The exact dataset card cites this DOI. Confirm dataset version and experimental split independently.':'The exact dataset card reproduces two long passages from this paper’s abstract. Dataset version and comparable experimental split are not verified.',sourceUrl});
   }
   return {...base,status:base.papers.length?'matched':dois.length?'unavailable':'no_match',descriptionChecked,declaredOrganization,declarationUnverified};
  }catch{return {...base,status:'unavailable'};}
@@ -86,6 +86,15 @@ async function liveSourceCitations(provider:unknown,repository:unknown,fetcher:t
 // Kaggle v1 description SHA-256: 01e55e1aa898e3106d620685500faec076043e21c69f1af218d2ce915e3823af.
 const verifiedPotatoCard='rizwan123456789/potato-disease-leaf-datasetpld';
 export async function sourceCitations(provider:unknown,repository:unknown,fetcher:typeof fetch=fetch):Promise<SourceCitations>{
+ // This exact pinned public card attributes its TIFFs to UC Merced and the USGS.
+ // The original creators' publication is independently verifiable; unrelated mirrors do not inherit this evidence.
+ if(provider==='huggingface'&&typeof repository==='string'&&repository.toLowerCase()==='torchgeo/ucmerced'){
+  const sourceUrl='https://huggingface.co/datasets/torchgeo/ucmerced/tree/9b6b32fa404fe95240f37bcc80bac363568d8437';
+  return {status:'verified_snapshot',descriptionChecked:true,sourceUrl,papers:[{id:'P1',
+   title:'Bag-of-visual-words and spatial extensions for land-use classification',
+   url:'https://faculty.ucmerced.edu/snewsam/papers/Yang_ACMGIS10_BagOfVisualWords.pdf',year:2010,venue:'ACM SIGSPATIAL GIS',abstract:'',
+   basis:'source_citation',sourceUrl,evidence:'The pinned public dataset card attributes the original images to UC Merced and USGS and links the original dataset. The authors describe the dataset in this paper. This is source verification, not evidence of a comparable evaluation split.'}]};
+ }
  const live=await liveSourceCitations(provider,repository,fetcher);
  // This publisher's Data availability section directly names the exact public
  // dataset slug. The paper's archived test data do not establish a matched split.

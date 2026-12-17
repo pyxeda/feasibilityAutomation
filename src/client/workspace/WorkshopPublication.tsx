@@ -1,3 +1,4 @@
+import {readinessLabels,type ReadinessState} from '../../shared/assignment-readiness';
 import {useState} from 'react';
 import {request,useData} from './api';
 import {workshopStatusLabels,publicationStandard} from '../../shared/workshop-publication';
@@ -9,6 +10,7 @@ export function WorkshopPublication({id}:{id:string}){
   label=r?.provenance==='rejected'?'Not eligible: dataset provenance missing':data?.status==='needs_review'&&incomplete?'Review incomplete':data?.status&&workshopStatusLabels[data.status as keyof typeof workshopStatusLabels];
  return <section className="panel" aria-label="Publication case"><h2>Publication case</h2>
  <p><strong>{label??(error?'Review unavailable':data?.enabled===false?'Automated review paused':'Not reviewed yet')}</strong> · {publicationStandard}</p>
+ {data?.assignment&&<div className="notice"><strong>{readinessLabels[data.assignment.state as ReadinessState]}</strong><p>{data.assignment.reason}</p>{data.assignmentReport&&<a href={'/api/workshop-publication/'+encodeURIComponent(id)+'/assignment-report'}>Download the publication feasibility report</a>}</div>}
  {r?.rationale&&<p>{incomplete?'Latest review attempt':'Saved review'}{data.updatedAt?' ('+String(data.updatedAt).slice(0,10)+')':''}: {r.rationale}</p>}
  {r?.pitch&&<p><strong>{data.status==='promising'?'Student pitch':'Candidate pitch · not validated'}</strong><br/>{r.pitch}</p>}
  {r?.experiment&&<p><strong>{r.validation==='tested'?'Experiment evidence':'Next experiment'}</strong><br/>{r.experiment}</p>}

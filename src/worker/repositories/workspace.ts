@@ -1,3 +1,5 @@
+import {AssignmentReadinessRepository,currentExperiment,verifiedOrigin,rejectedOrigin} from './assignment-readiness';
+import {assignmentStatus,evidenceFor,verifyMetrics} from '../services/assignment-readiness';
 import {extensionIdeasVersion} from '../services/extension-ideas';
 import {measuredAccuracy} from './quality';
 import {estimateRunEta} from '../services/progress-eta';
@@ -125,7 +127,26 @@ export class WorkspaceRepository {
  if(!results[1].meta.changes)throw new AppError(409,'conflict','Dataset changed. Refresh before marking it Good.');
  return {id:p.id,status:'completed',feasibility:override?'good':'poor',accuracy:p.accuracy,qualityOverride:override};
  }
- async assign(id:string,actor:string,email:string|null){if(!await this.dataset(id))return false;await this.env.DB.batch([this.statement('UPDATE dataset_projects SET assigned_to=?,updated_at=? WHERE id=?',email,timestamp(),id),this.audit(id,actor,'assignment_changed',{studentName:email})]);return true;}
+ async assign(id:string,actor:string,email:string|null){
+  const p=await this.dataset(id);if(!p)return false;
+  if(email!==null&&this.env.ASSIGNMENT_EVIDENCE_REQUIRED==='true'&&email!==p.assigned_to){
+   const row=await new AssignmentReadinessRepository(this.env).current(id);
+   const evidence=row&&evidenceFor(row);
+   if(!row||!evidence||assignmentStatus(row).state!=='ready'||!await verifyMetrics(this.env,evidence))
+    throw new AppError(409,'conflict','Not ready to assign. A technically Good result must also have verified publication evidence for its current run. See Publication case.');
+   const now=timestamp(),guard=`id=? AND current_run_id=? AND dataset_key=? AND updated_at=? AND stage='completed' AND feasibility='good' AND archived_at IS NULL
+    AND EXISTS(SELECT 1 FROM dataset_projects p WHERE p.id=dataset_projects.id AND ${verifiedOrigin} AND NOT ${rejectedOrigin} AND ${currentExperiment}=?)`;
+   const args=[id,row.current_run_id,row.dataset_key,p.updated_at,row.evidence_json];
+   const result=await this.env.DB.batch([
+    this.statement(`INSERT OR IGNORE INTO project_audit(id,project_id,actor,action,details,created_at) SELECT ?,id,?,'assignment_changed',?,? FROM dataset_projects WHERE ${guard}`,crypto.randomUUID(),actor,JSON.stringify({studentName:email,evidenceSha256:evidence.experiment.metricsSha256}),now,...args),
+    this.statement(`UPDATE dataset_projects SET assigned_to=?,updated_at=? WHERE ${guard}`,email,now,...args)
+   ]);
+   if(!result[1].meta.changes)throw new AppError(409,'conflict','This project or its evidence changed. Refresh before assigning.');
+   return true;
+  }
+  if(email===p.assigned_to)return true;
+  await this.env.DB.batch([this.statement('UPDATE dataset_projects SET assigned_to=?,updated_at=? WHERE id=?',email,timestamp(),id),this.audit(id,actor,'assignment_changed',{studentName:email})]);return true;
+ }
  async interestInventory(){return this.all(`SELECT s.id,s.name,
  COUNT(CASE WHEN p.stage='completed' AND p.feasibility='good' AND p.assigned_to IS NULL AND p.dataset_key IS NOT NULL THEN 1 END) AS ready,
  COUNT(CASE WHEN p.stage IN ('fetch_queued','fetching','analysis_queued','analyzing') THEN 1 END) AS pending

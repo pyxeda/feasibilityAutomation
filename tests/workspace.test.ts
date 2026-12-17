@@ -750,3 +750,14 @@ it('fails closed when an analysis result contains archive wrappers as class labe
  expect(row).toMatchObject({stage:'failed',feasibility:'unknown',invalid_result:1});
  expect(f.sqlite.prepare("SELECT action FROM project_audit WHERE action='invalid_result_quarantined'").get()).toBeTruthy();
 });
+
+it('blocks new unsupported assignments at the API while allowing unassignment',async()=>{
+ const f=fixture();f.env.ASSIGNMENT_EVIDENCE_REQUIRED='true';await f.project('evidence-required');await f.markTechnicalGood('evidence-required');
+ let r=await f.request('/datasets/evidence-required/assignment','POST',{studentName:'Untested student assignment'});
+ expect(r.status).toBe(409);expect((await r.json() as {error:string}).error).toContain('Not ready to assign');
+ expect((await f.service.repo.dataset('evidence-required'))?.assigned_to).toBeNull();
+ await f.service.repo.run("UPDATE dataset_projects SET assigned_to='Existing assignment' WHERE id='evidence-required'");
+ r=await f.request('/datasets/evidence-required/assignment','POST',{studentName:'Existing assignment'});expect(r.status).toBe(200);
+ r=await f.request('/datasets/evidence-required/assignment','POST',{studentName:null});expect(r.status).toBe(200);
+ expect((await f.service.repo.dataset('evidence-required'))?.assigned_to).toBeNull();
+});
