@@ -96,3 +96,28 @@ describe('official Zenodo asset citations',()=>{
   expect(await sourceCitations('huggingface','example/cards',f as unknown as typeof fetch)).toMatchObject({status:'matched',papers:[{basis:'source_citation'}]});
  });
 });
+
+it('attests a generic Nature Scientific Data paper only when its own Data Availability links the exact version DOI',async()=>{
+ const doi='10.1038/s41597-026-07401-1',rid='17694315',data='10.5281/zenodo.'+rid,title='A multi-decadal assessment dataset of soil organic matter in the Sanjiang Plain black soil region (1984–2023)';
+ const work={DOI:doi,title:[title],published:{'date-parts':[[2026]]},type:'journal-article',URL:'http://169.254.169.254/private'};
+ const heading='<h2 id="data-availability">Data availability</h2>';
+ const good='<p>The dataset generated during this study is available in the Zenodo repository under the identifier <a href="https://doi.org/'+data+'">https://doi.org/'+data+'</a>.</p>';
+ const transport=(html:string, redirect=false)=>vi.fn(async(url:string,init?:RequestInit)=>{
+  const host=new URL(url).hostname;
+  if(host==='zenodo.org')return Response.json({id:Number(rid),doi:data,metadata:{title}});
+  if(host==='api.crossref.org')return Response.json({message:url.includes('?')?{items:[work]}:work});
+  expect(url).toBe('https://www.nature.com/articles/s41597-026-07401-1');expect(init?.redirect).toBe('error');
+  return redirect?new Response('',{status:302,headers:{location:'http://169.254.169.254/private','content-type':'text/html'}}):new Response(html,{headers:{'content-type':'text/html'}});
+ });
+ const fetcher=transport(heading+good+'</section>');
+ const run=(f:typeof fetcher)=>sourceCitations('zenodo','https://zenodo.org/records/'+rid,f as unknown as typeof fetch);
+ expect(await run(fetcher)).toMatchObject({status:'matched',papers:[{basis:'source_citation',evidence:expect.stringContaining('generated during')}]});
+ for(const html of [
+  '<h2>References</h2>'+good,
+  heading+'<p>We used an earlier dataset, https://doi.org/'+data+'.</p>',
+  heading+good.replaceAll(data,data+'8'),
+  heading+'<p>The dataset generated during this study is available in another repository. The earlier dataset was https://doi.org/'+data+'.</p>',
+  heading+'<script>'+good+'</script>',
+ ])expect(await run(transport(html))).toMatchObject({status:'no_match',papers:[]});
+ expect(await run(transport(heading+good,true))).toMatchObject({status:'no_match',papers:[]});
+});

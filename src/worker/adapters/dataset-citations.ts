@@ -46,6 +46,39 @@ function citesExactDataset(work:any,datasetDoi:string,recordUrl:string){
   return tokens.includes(recordUrl)||tokens.includes(datasetDoi);
  });
 }
+function natureScientificDataPath(doi:string){
+ const path=/^10\.1038\/(s41597-\d{3}-\d{5}-[a-z0-9])$/.exec(doi)?.[1];
+ return path?'https://www.nature.com/articles/'+path:null;
+}
+async function natureOwnDataset(doi:string, datasetDoi:string, fetcher:typeof fetch){
+ const url=natureScientificDataPath(doi);
+ if(!url)return false;
+ try{
+  const max=1_100_000;
+  const res=await fetcher(url,{redirect:'error',headers:{accept:'text/html','User-Agent':'FeasibilityAutomation/1.0 (https://feasibility.schovia.work)'},signal:AbortSignal.timeout(5500)});
+  if(!res.ok||res.redirected||!res.headers.get('content-type')?.toLowerCase().startsWith('text/html')||!res.body||Number(res.headers.get('content-length'))>max){await res.body?.cancel();return false;}
+  const reader=res.body.getReader(),decoder=new TextDecoder();let bytes=0,html='';
+  try {
+   for(;;){const {done,value}=await reader.read();if(done)break;bytes+=value.length;if(bytes>max)return false;html+=decoder.decode(value,{stream:true});}
+   html+=decoder.decode();
+  }finally{await reader.cancel().catch(()=>{});}
+  // Restrict ownership decisions to the publisher's Data Availability heading and
+  // adjacent prose. Abstract/body/references and externally hosted URLs cannot attest ownership.
+  html=html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>|<!--[\s\S]*?-->/gi,'');
+  const heading=/<h2\b[^>]{0,400}>\s*Data availability\s*<\/h2\s*>/i.exec(html);
+  if(!heading)return false;
+  const section=html.slice(heading.index+heading[0].length,heading.index+heading[0].length+20000).split(/<h[1-3]\b|<\/section>/i)[0];
+  const paragraphs=section.match(/<p\b[^>]*>[\s\S]{1,3500}?<\/p\s*>/gi)??[];
+  return paragraphs.some((p)=>{
+   const visible=clean(p).replace(/&nbsp;|&#160;|&#xa0;/ig,' ').replace(/\s+/g,' ');
+   // Require a narrow generated/created-by-this-study assertion, not use of an external dataset.
+   const statement=/(?:^|[.!?]\s+)(?:(?:the\s+)?(?:datasets?|data(?:\s+records)?)\s+(?:generated|created|produced)\s+(?:during|for|in)\s+(?:(?:this|the\s+current|the\s+present|the)\s+study))\s+(?:are|is|were|was|have\s+been|has\s+been)\s+(?:openly\s+|publicly\s+|freely\s+)?(?:available|deposited|archived|released)\s+([^!?]{1,260})/i.exec(visible)?.[1];
+   if(!statement)return false;
+   const ids:string[]=statement.split(/\.\s+(?=[A-Z])/)[0].toLowerCase().match(/(?<![a-z0-9_])10\.5281\/zenodo\.\d+(?![a-z0-9_\/-])/g)??[];
+   return new Set(ids).size===1&&ids.includes(datasetDoi);
+  });
+ }catch{return false;}
+}
 // The publisher's Data Records and references explicitly cite this exact
 // version DOI. Crossref does not currently include its bibliography; this
 // audited exception is gated on live archive membership, never title matching.
@@ -97,7 +130,15 @@ async function zenodoCitations(repository:unknown,fetcher:typeof fetch):Promise<
   if(!Array.isArray(candidates?.message?.items))return {...checked,status:'unavailable'};
   const dois=[...new Set<string>(candidates.message.items.slice(0,4).flatMap((w:any)=>typeof w?.DOI==='string'&&doiPattern.test(w.DOI)&&paperTypes.has(w.type)?[w.DOI.toLowerCase()]:[]))];
   const works=await Promise.all(dois.map(getWork));
+  const natureIndexes=dois.map((doi,i)=>natureScientificDataPath(doi)&&exactWork(works[i],doi)?i:-1).filter(i=>i>=0).slice(0,2);
+  const ownChecks=await Promise.all(natureIndexes.map(i=>natureOwnDataset(dois[i],datasetDoi,fetcher)));
+  const ownIndexes=new Set(natureIndexes.filter((_,i)=>ownChecks[i]));
+  // Multiple articles making eligible ownership assertions warrant manual review.
   const papers=works.flatMap((work,i)=>{
+   if(ownIndexes.size===1&&ownIndexes.has(i)){
+    const p=cited(work,dois[i],'The publisher’s Data Availability section identifies this exact Zenodo version DOI as generated during the paper’s study. '+caveat);
+    return p?[p]:[];
+   }
    if(!citesExactDataset(work,datasetDoi,recordUrl))return [];
    const p=cited(work,dois[i],'The scholarly record’s references link this exact Zenodo version DOI or record URL. The original-paper relationship is not independently confirmed. '+caveat,'use_evidence');
    return p?[p]:[];
