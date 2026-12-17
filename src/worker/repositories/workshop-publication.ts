@@ -57,9 +57,9 @@ export class WorkshopPublicationRepository {
   return row?{status:row.status,result:parseJSON(row.result_json,null)}:null;
  }
  async get(projectId:string){
-  const row=await this.env.DB.prepare(`SELECT p.id,w.status,w.result_json,w.updated_at FROM dataset_projects p
-   LEFT JOIN workshop_publication_reviews w ON w.project_id=p.id AND w.run_id=p.current_run_id WHERE p.id=?`).bind(projectId).first<{id:string;status:string|null;result_json:string|null;updated_at:string|null}>();
-  return row?{status:row.status,result:parseJSON(row.result_json,null),updatedAt:row.updated_at}:null;
+  const row=await this.env.DB.prepare(`SELECT p.id,p.current_run_id,w.status,w.result_json,w.updated_at FROM dataset_projects p
+   LEFT JOIN workshop_publication_reviews w ON w.project_id=p.id AND w.run_id=p.current_run_id WHERE p.id=?`).bind(projectId).first<{id:string;current_run_id:string|null;status:string|null;result_json:string|null;updated_at:string|null}>();
+  return row?{status:row.status,result:parseJSON(row.result_json,null),updatedAt:row.updated_at,currentRunId:row.current_run_id}:null;
  }
  async counts(){
   const r=await this.env.DB.prepare(`SELECT coalesce(w.status,'not_reviewed') status,count(*) count FROM dataset_projects p JOIN feasibility_runs r ON r.id=p.current_run_id

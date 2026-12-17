@@ -86,5 +86,7 @@ workshopPublication.get('/:id',async c=>{
  const saved=data&&workflowEnabled?await repo.statusFor(c.req.param('id')):null;
  const request=data&&workflowEnabled&&eligible?await repo.requestFor(c.req.param('id')):null;
  const experiment=saved??(request?{status:'awaiting_inputs',message:'Request saved. It is waiting for a verified licensed snapshot and a site- or collection-group split.'}:null);
- return data?c.json({...data,experiment,canRequestExperiment:workflowEnabled&&eligible&&!experiment&&safeDecision?.state!=='ready',assignment:safeDecision,assignmentReport:verified,enabled:c.env.WORKSHOP_REVIEW_ENABLED==='true'}):c.json({error:'Project not found.'},404);
+ const curators=(c.env.WORKSHOP_CURATOR_EMAILS??'').split(',').map(x=>x.trim()).filter(Boolean);
+ const rerunId=c.env.ENVIRONMENT==='production'&&c.env.WORKSHOP_REVIEW_ENABLED==='true'&&curatorAllowed(c.get('identity'),curators)?data?.currentRunId:null;
+ return data?c.json({...data,currentRunId:undefined,rerunId,experiment,canRequestExperiment:workflowEnabled&&eligible&&!experiment&&safeDecision?.state!=='ready',assignment:safeDecision,assignmentReport:verified,enabled:c.env.WORKSHOP_REVIEW_ENABLED==='true'}):c.json({error:'Project not found.'},404);
 });

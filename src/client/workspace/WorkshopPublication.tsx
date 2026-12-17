@@ -8,11 +8,15 @@ export function WorkshopPublication({id}:{id:string}){
  const [revision,setRevision]=useState(0),[asking,setAsking]=useState(false),[requestError,setRequestError]=useState('');
  const {data,error}=useData('/workshop-publication/'+encodeURIComponent(id),revision,true);
  async function requestExperiment(){setAsking(true);setRequestError('');try{await request('/workshop-publication/'+encodeURIComponent(id)+'/experiment-request','POST',{});setRevision(n=>n+1);}catch(e){setRequestError(e instanceof Error?e.message:'Research request could not be saved.');}finally{setAsking(false);}}
+ const [reviewBusy,setReviewBusy]=useState(false),[reviewError,setReviewError]=useState('');
+ async function rerun(runId:string){setReviewBusy(true);setReviewError('');try {await request('/workshop-publication/'+encodeURIComponent(id)+'/review-run/'+encodeURIComponent(runId),'POST',{});setRevision(n=>n+1);}catch(e){setReviewError(e instanceof Error?e.message:'Publication review could not be rerun.');}finally{setReviewBusy(false);}}
  const r=data?.result,incomplete=Boolean(r?.failurePhase)||r?.rationale?.startsWith('Publication review could not complete.'),
   corrected=Boolean(data?.assignmentReport&&r?.provenance==='rejected'&&data.assignment?.state!=='failed'),
   label=corrected?'Prior source verdict corrected':r?.provenance==='rejected'?'Not eligible: dataset provenance missing':data?.status==='needs_review'&&incomplete?'Review incomplete':data?.status&&workshopStatusLabels[data.status as keyof typeof workshopStatusLabels];
  return <section className="panel" aria-label="Publication case"><h2>Publication case</h2>
  <p><strong>{label??(error?'Review unavailable':data?.enabled===false?'Automated review paused':'Not reviewed yet')}</strong> · {publicationStandard}</p>
+ {data?.rerunId&&<button type="button" className="secondary" onClick={()=>void rerun(data.rerunId)} disabled={reviewBusy||data.status==='running'}>{reviewBusy?'Reviewing this run…':'Rerun publication review'}</button>}
+ {reviewError&&<p role="alert">{reviewError}</p>}
  {data?.assignment&&<div className="notice"><strong>{readinessLabels[data.assignment.state as ReadinessState]}</strong><p>{data.assignment.reason}</p>{data.assignmentReport&&<a href={'/api/workshop-publication/'+encodeURIComponent(id)+'/assignment-report'}>Download the publication feasibility report</a>}</div>}
  {data?.canRequestExperiment&&<div className="notice"><strong>Try a different research angle</strong>
  <p>Requests are preserved while the dataset rights and evaluation split are checked. This does not change the technical result.</p>
