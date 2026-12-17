@@ -11,7 +11,8 @@ const runJob=z.object({id:z.string().regex(/^(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9
  recipe:z.literal('paired-image-robustness-v1'),attempts:z.number().int().min(1).max(2),lease_token:z.uuid()}).strict();
 const bytesHash=async(bytes:ArrayBuffer)=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(x=>x.toString(16).padStart(2,'0')).join('');
 const jobStatus=z.object({jobId:z.string(),status:z.enum(['running','complete','failed']),error:z.string().nullable().optional()}).strip();
-type Active={job:WorkshopExperimentJob;deadline:number;phase:'staging'|'running'};
+const outputNames=['predictions.csv','split.csv','results.json'] as const;
+type Active={job:WorkshopExperimentJob;deadline:number;phase:'staging'|'running'|'collecting';index?:number;hashes?:Record<string,string>;failures?:number};
 export async function dispatchWorkshopExperiment(env:Env){
  if(env.ENVIRONMENT!=='production'||env.WORKSHOP_EXPERIMENTS_ENABLED!=='true'||!env.WORKSHOP_EXECUTOR)return;
  const repo=new WorkshopJobs(env),job=await repo.claim();if(!job)return;
@@ -82,35 +83,50 @@ export class WorkshopExecutor extends DurableObject<Env>{
    if(!await repo.current(job.id,job.lease_token)){await repo.finish(job,'superseded','Technical run or source changed.');await this.stop();return;}
    if(!this.ctx.container?.running)throw Error('Isolated research container stopped before results.');
    await this.ctx.container.setInactivityTimeout(120_000);
-   const r=await this.port().fetch('http://container/status',{headers:{authorization:'Bearer '+job.lease_token},signal:AbortSignal.timeout(10000)});
-   if(!r.ok)throw Error('Research status unavailable.');
-   const status=jobStatus.parse(await r.json());if(status.jobId!==job.id)throw Error('Wrong research job.');
-   if(status.status==='running'){await this.ctx.storage.setAlarm(Date.now()+12_000);return;}
-   if(status.status==='failed'){await repo.finish(job,'blocked','The pinned dataset or split did not complete the experiment. No scientific verdict.');await this.stop();return;}
-   const prefix='workshop/jobs/'+job.id+'/'+job.lease_token+'/';
-   let digest='';const artifacts:Record<string,string>={};
-   for(const name of ['predictions.csv','split.csv','results.json']){
-    const response=await this.port().fetch('http://container/artifacts/'+name,{headers:{authorization:'Bearer '+job.lease_token},signal:AbortSignal.timeout(15000)});
-    if(!response.ok||!response.body||Number(response.headers.get('content-length'))>2_000_000){await response.body?.cancel();throw Error('Measured artifact missing or oversized.');}
-    const reader=response.body.getReader(),parts:Uint8Array[]=[];let size=0;
-    try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>2_000_000)throw Error('Measured artifact oversized.');parts.push(value);}}
-    finally{await reader.cancel().catch(()=>{});}
-    const data=new Uint8Array(size);let at=0;for(const p of parts){data.set(p,at);at+=p.length;}
-    const hash=await bytesHash(data.buffer);
-    if(name==='results.json'){
-     const proof=z.object({version:z.literal(1),archive_sha256:sha,manifest_sha256:sha,grouped:z.literal(true),splits_disjoint:z.literal(true),
-      train_n:z.number().int().min(8).max(2400),test_n:z.number().int().min(8).max(2400),artifacts:z.record(z.string(),sha)}).passthrough().parse(JSON.parse(new TextDecoder().decode(data)));
-     if(proof.archive_sha256!==job.archive_sha256||proof.manifest_sha256!==job.manifest_sha256||proof.train_n+proof.test_n>2400||
-       proof.artifacts['predictions.csv']!==artifacts['predictions.csv']||proof.artifacts['split.csv']!==artifacts['split.csv'])throw Error('Measured outputs do not match frozen inputs.');
-     digest=hash;
-    }else artifacts[name]=hash;
-    await this.env.ARTIFACTS.put(prefix+name,data);
+   if(active.phase==='running'){
+    const r=await this.port().fetch('http://container/status',{headers:{authorization:'Bearer '+job.lease_token},signal:AbortSignal.timeout(10000)});
+    if(!r.ok){await r.body?.cancel();throw Error('Research status unavailable.');}
+    const status=jobStatus.parse(await r.json());if(status.jobId!==job.id)throw Error('Wrong research job.');
+    if(status.status==='running'){
+     await this.ctx.storage.put('active',{...active,failures:0});await this.ctx.storage.setAlarm(Date.now()+12_000);return;
+    }
+    if(status.status==='failed'){await repo.finish(job,'blocked','The pinned dataset or split did not complete the experiment. No scientific verdict.');await this.stop();return;}
+    await this.ctx.storage.put('active',{...active,phase:'collecting',index:0,hashes:{},failures:0});
+    await this.ctx.storage.setAlarm(Date.now()+5_000);return;
    }
-   if(!digest)throw Error('Measured result checksum missing.');
-   await repo.finish(job,'completed','Measured outputs are stored. Publication contribution and venue still require evidence assessment.',digest,prefix+'results.json');
-   await this.stop();
+   // Read one artifact per alarm, persist verified partial receipts, and retry a transient
+   // bridge failure without rerunning a completed experiment or publishing partial evidence.
+   const index=active.index??0,name=outputNames[index],hashes=active.hashes??{};
+   if(!name)throw Error('Artifact cursor invalid.');
+   const prefix='workshop/jobs/'+job.id+'/'+job.lease_token+'/';
+   const response=await this.port().fetch('http://container/artifacts/'+name,{headers:{authorization:'Bearer '+job.lease_token},signal:AbortSignal.timeout(15000)});
+   if(!response.ok||!response.body||Number(response.headers.get('content-length'))>2_000_000){await response.body?.cancel();throw Error('Measured artifact missing or oversized.');}
+   const reader=response.body.getReader(),parts:Uint8Array[]=[];let size=0;
+   try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>2_000_000)throw Error('Measured artifact oversized.');parts.push(value);}}
+   finally{await reader.cancel().catch(()=>{});}
+   const data=new Uint8Array(size);let at=0;for(const part of parts){data.set(part,at);at+=part.length;}
+   const digest=await bytesHash(data.buffer);
+   if(name==='results.json'){
+    const proof=z.object({version:z.literal(1),archive_sha256:sha,manifest_sha256:sha,grouped:z.literal(true),splits_disjoint:z.literal(true),
+     train_n:z.number().int().min(8).max(2400),test_n:z.number().int().min(8).max(2400),artifacts:z.record(z.string(),sha)}).passthrough().parse(JSON.parse(new TextDecoder().decode(data)));
+    if(proof.archive_sha256!==job.archive_sha256||proof.manifest_sha256!==job.manifest_sha256||proof.train_n+proof.test_n>2400||
+       proof.artifacts['predictions.csv']!==hashes['predictions.csv']||proof.artifacts['split.csv']!==hashes['split.csv']){
+      await repo.finish(job,'blocked','The measured result failed integrity checks. No scientific verdict.');await this.stop();return;
+    }
+   }
+   await this.env.ARTIFACTS.put(prefix+name,data);
+   if(name==='results.json'){
+    await repo.finish(job,'completed','Measured outputs are stored. Publication contribution and venue still require evidence assessment.',digest,prefix+'results.json');
+    await this.stop();return;
+   }
+   await this.ctx.storage.put('active',{...active,index:index+1,hashes:{...hashes,[name]:digest},failures:0});
+   await this.ctx.storage.setAlarm(Date.now()+5_000);
   }catch{
-   await repo.finish(job,'failed','Cloud research execution could not complete. No scientific verdict.');
+   const failures=(active.failures??0)+1;
+   if(active.phase!=='staging'&&this.ctx.container?.running&&failures<=3&&Date.now()+20_000<active.deadline){
+    await this.ctx.storage.put('active',{...active,failures});await this.ctx.storage.setAlarm(Date.now()+failures*5_000);return;
+   }
+   await repo.finish(job,'failed',active.phase==='collecting'?'Training completed but its output could not be verified. No scientific verdict.':'Cloud research execution could not complete. No scientific verdict.');
    await this.stop();
   }
  }
