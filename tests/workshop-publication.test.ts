@@ -100,3 +100,9 @@ it('ties reviewed design ideas to the exact archive and original paper',()=>{
  expect(reviewedWorkshopIdeas(url,[{...paper,basis:'use_evidence'}])).toEqual([]);
  expect(reviewedWorkshopIdeas(url,[{...paper,url:'https://doi.org/10.1038/s41597-026-00000-1'}])).toEqual([]);
 });
+
+it('rejects the same experiment under different proposal titles',()=>{
+ const original={...paper,basis:'source_citation' as const,sourceUrl:'https://zenodo.org/records/100'};
+ const idea={title:'Evaluate the fixed byte budget',contribution:'Quantify whether sampling changes the paired decision on existing data.',experiment:'Freeze an error threshold and compare a fixed byte-budget baseline on paired held-out sites.',closestPriorIds:['P1']};
+ expect(qualifiedWorkshopIdeas([idea,{...idea,title:'Compare two sampling regimes'}],[original],true)).toEqual([{...idea,state:'proposed'}]);
+});

@@ -77,3 +77,40 @@ export async function synthesizeResearch(env:Env,context:unknown,papers:Research
   return report;
  }finally{if(timer)clearTimeout(timer);}
 }
+
+// A title/abstract match alone never proves use of this exact dataset. Only
+// confirm candidates that say they used it and whose authoritative Crossref
+// record links the exact registered source (or its Zenodo record DOI).
+export async function verifySameDatasetUses(papers:ResearchPaper[],sourceUrl:string|null,fetcher:typeof fetch=fetch){
+ if(!sourceUrl)return papers;
+ let source:URL;
+ try {source=new URL(sourceUrl);}catch{return papers;}
+ if(source.protocol!=='https:'||source.username||source.password||source.port||!['zenodo.org','huggingface.co','www.kaggle.com'].includes(source.hostname))return papers;
+ const zenodo=source.hostname==='zenodo.org'?/^\/records\/(\d+)(?:\/files\/[^/]+)?$/.exec(source.pathname)?.[1]:undefined;
+ const exactLinks=new Set([source.href.replace(/\/$/,''),...(zenodo?['https://zenodo.org/records/'+zenodo,'10.5281/zenodo.'+zenodo]:[])]);
+ const candidates=papers.filter(p=>p.basis==='use_evidence'&&!p.sourceUrl&&p.evidence.length>10).slice(0,4);
+ const found=await Promise.all(candidates.map(async p=>{
+  try{
+   const link=new URL(p.url);
+   if(link.origin!=='https://doi.org'||link.username||link.password||link.search||link.hash)return null;
+   const doi=decodeURIComponent(link.pathname.slice(1));
+   if(!/^10\.\d{4,9}\/[A-Za-z0-9._();:<>/+-]{1,160}$/.test(doi))return null;
+   const response=await fetcher('https://api.crossref.org/works/'+encodeURIComponent(doi),{
+    headers:{Accept:'application/json','User-Agent':'FeasibilityAutomation/1.0 (https://feasibility.schovia.work)'},redirect:'error',signal:AbortSignal.timeout(4500)});
+   if(!response.ok||!response.body||Number(response.headers.get('content-length'))>500000){await response.body?.cancel();return null;}
+   const reader=response.body.getReader(),decoder=new TextDecoder();let size=0,body='';
+   try{while(true){const chunk=await reader.read();if(chunk.done)break;size+=chunk.value.length;if(size>500000)return null;body+=decoder.decode(chunk.value,{stream:true});}body+=decoder.decode();}
+   finally{await reader.cancel().catch(()=>{});}
+   const metadata=JSON.parse(body)?.message;
+   if(typeof metadata?.DOI!=='string'||metadata.DOI.toLowerCase()!==doi.toLowerCase()||!Array.isArray(metadata.reference))return null;
+   const matched=metadata.reference.slice(0,350).some((ref:any)=>{
+    if(typeof ref?.DOI==='string'&&exactLinks.has(ref.DOI.toLowerCase()))return true;
+    if(typeof ref?.unstructured!=='string')return false;
+    const tokens=ref.unstructured.slice(0,3000).match(/https:\/\/[^\s<>"\[\]()]+/g)??[];
+    return tokens.some((t:string)=>exactLinks.has(t.replace(/[.,;:]+$/,'').replace(/\/$/,'')));
+   });
+   return matched?p.id:null;
+  }catch{return null;}
+ }));
+ return papers.map(p=>found.includes(p.id)?{...p,sourceUrl,evidence:p.evidence+' Crossref references link this exact dataset source; split and imported bytes remain unverified.'}:p);
+}

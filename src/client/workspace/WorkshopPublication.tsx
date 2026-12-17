@@ -28,10 +28,11 @@ export function WorkshopPublication({id}:{id:string}){
  {r?.rationale&&<p>{corrected?'Historical review':incomplete?'Latest review attempt':'Saved review'}{data.updatedAt?' ('+String(data.updatedAt).slice(0,10)+')':''}: {r.rationale}</p>}
  {r?.reviewCriterion&&data?.status==='needs_review'&&<div className="notice">
  <strong>What this case needs before it can pass</strong><p>{r.reviewCriterion.blocker}</p>
- <p><strong>Evidence to provide:</strong> {r.reviewCriterion.nextEvidence}</p>
+ <p><strong>What the Automator needs to verify:</strong> {r.reviewCriterion.nextEvidence}</p>
  </div>}
- {r?.provenance==='verified'&&Array.isArray(r?.workshopIdeas)&&r.workshopIdeas.length>0&&<section aria-label="Workshop research ideas">
- <h3>Workshop research ideas</h3><p className="muted">Proposed experiments, not results or claims of novelty.</p>
+ {r?.provenance==='verified'&&Array.isArray(r?.workshopIdeas)&&(r.workshopIdeas.length>0||r.ideaCoverage)&&<section aria-label="Workshop research ideas">
+ <h3>Workshop research ideas</h3><p className="muted">Proposed experiments using only this dataset, not results or claims of novelty.</p>
+ {r.ideaCoverage?.status==='incomplete'&&<p role="status">{r.workshopIdeas.length} of 3 proposals available. The review did not find enough distinct, evidence-grounded proposals.</p>}
  {r.workshopIdeas.map((idea:{title:string;contribution:string;experiment:string;closestPriorIds:string[]},i:number)=><details key={i}>
  <summary>{idea.title}</summary><p>{idea.contribution}</p><p><strong>How to test it:</strong> {idea.experiment}</p>
  {idea.closestPriorIds?.length>0&&<p><strong>Compare against:</strong> {idea.closestPriorIds.map((paperId:string)=>r.papers?.find((p:{id:string})=>p.id===paperId)?.title??paperId).join('; ')}</p>}
