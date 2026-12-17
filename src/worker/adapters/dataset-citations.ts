@@ -20,7 +20,92 @@ async function boundedJson(url:string,fetcher:typeof fetch,max:number){
  try{for(;;){const {done,value}=await reader.read();if(done)break;bytes+=value.length;if(bytes>max){warning('oversized',res.status);throw Error('Source metadata exceeds limit');}out+=decoder.decode(value,{stream:true});}try{return JSON.parse(out+decoder.decode());}catch{warning('invalid_json',res.status);throw Error('Source metadata unavailable');}}
  finally{await reader.cancel().catch(()=>{});}
 }
-export type SourceCitations={declaredOrganization?:string; descriptionChecked?:boolean; declarationUnverified?:boolean; status:'matched'|'verified_snapshot'|'no_match'|'unavailable'|'unsupported';sourceUrl:string|null;papers:ResearchPaper[]};
+export type SourceCitations={datasetTitle?:string;sourceLicense?:string;sourceMembership?:'record'|'verified_file';declaredOrganization?:string; descriptionChecked?:boolean; declarationUnverified?:boolean; status:'matched'|'verified_snapshot'|'no_match'|'unavailable'|'unsupported';sourceUrl:string|null;papers:ResearchPaper[]};
+const zenodoBase='https://zenodo.org';
+function zenodoAsset(input:unknown){
+ if(typeof input!=='string'||input.length>700||!/^https:\/\/zenodo\.org\/records\/[1-9]\d{0,15}(?:\/files\/[^\/?#]+)?\/?(?:\?download=1)?$/.test(input)||/%2f|%5c|[\\\u0000-\u0020]/i.test(input))return null;
+ let url:URL;try{url=new URL(input);}catch{return null;}
+ if(url.origin!==zenodoBase||url.username||url.password||url.hash||!['','?download=1'].includes(url.search))return null;
+ const path=/^\/records\/([1-9]\d{0,15})(?:\/files\/([^/]+))?\/?$/.exec(url.pathname);
+ if(!path)return null;
+ let filename:string|undefined;try{filename=path[2]?decodeURIComponent(path[2]):undefined;}catch{return null;}
+ if(filename&&(!/^[\p{L}\p{N} _().,+-]{1,240}$/u.test(filename)||filename==='.'||filename==='..'))return null;
+ return {id:path[1],filename};
+}
+const paperTypes=new Set(['journal-article','proceedings-article','posted-content','book-chapter']);
+const sourceRelations=new Set(['isdescribedby','issupplementto','isdocumentedby']);
+function exactWork(work:any, expected:string){
+ const doi=work?.DOI,title=clean(work?.title?.[0]).slice(0,500),year=work?.published?.['date-parts']?.[0]?.[0];
+ return typeof doi==='string'&&doi.toLowerCase()===expected&&doiPattern.test(doi)&&title&&Number.isInteger(year)&&year>=1900&&year<=new Date().getUTCFullYear()&&paperTypes.has(work?.type)?{doi,title,year}:null;
+}
+function citesExactDataset(work:any,datasetDoi:string,recordUrl:string){
+ return Array.isArray(work?.reference)&&work.reference.slice(0,300).some((ref:any)=>{
+  if(typeof ref?.DOI==='string'&&ref.DOI.toLowerCase()===datasetDoi)return true;
+  if(typeof ref?.unstructured!=='string')return false;
+  const tokens=ref.unstructured.toLowerCase().slice(0,12000).match(/(?<![a-z0-9_\/])(?:https:\/\/zenodo\.org\/records\/\d+|10\.5281\/zenodo\.\d+)(?![a-z0-9_\/-])/g)??[];
+  return tokens.includes(recordUrl)||tokens.includes(datasetDoi);
+ });
+}
+// The publisher's Data Records and references explicitly cite this exact
+// version DOI. Crossref does not currently include its bibliography; this
+// audited exception is gated on live archive membership, never title matching.
+const publisherCrosswalk={id:'18123918',filename:'landfills-of-portugal-dataset.zip',checksum:'md5:25b34e5867f27861e781a4e290cfbe6c',paperDoi:'10.1038/s41597-026-08586-1'} as const;
+async function zenodoCitations(repository:unknown,fetcher:typeof fetch):Promise<SourceCitations>{
+ const asset=zenodoAsset(repository);
+ if(!asset)return {status:'unsupported',sourceUrl:null,papers:[]};
+ const recordUrl=zenodoBase+'/records/'+asset.id;
+ const sourceUrl=asset.filename?recordUrl+'/files/'+encodeURIComponent(asset.filename):recordUrl;
+ const base={sourceUrl,papers:[] as ResearchPaper[]};
+ const getWork=(doi:string)=>boundedJson(crossref+'/'+encodeURIComponent(doi),fetcher,450_000).then(r=>r?.message).catch(()=>null);
+ try{
+  const deposit=await boundedJson(zenodoBase+'/api/records/'+asset.id,fetcher,650_000);
+  const meta=deposit?.metadata;
+  const datasetDoi='10.5281/zenodo.'+asset.id;
+  if(String(deposit?.id)!==asset.id||String(deposit?.doi??meta?.doi).toLowerCase()!==datasetDoi||(typeof meta?.access_right==='string'&&meta.access_right!=='open'))return {...base,status:'unavailable'};
+  const file=asset.filename&&Array.isArray(deposit?.files)?deposit.files.find((item:any)=>item?.key===asset.filename):null;
+  if(asset.filename&&!file)return {...base,status:'no_match'};
+  const datasetTitle=clean(meta?.title).slice(0,400)||undefined;
+  const sourceLicense=typeof meta?.license?.id==='string'&&/^[a-z0-9.-]{1,50}$/i.test(meta.license.id)?meta.license.id.toLowerCase():undefined;
+  const checked={...base,datasetTitle,sourceLicense,sourceMembership:asset.filename?'verified_file' as const:'record' as const};
+  const relations:Array<any>=Array.isArray(meta?.related_identifiers)?meta.related_identifiers.slice(0,100):[];
+  const related=[...new Set<string>(relations.flatMap(r=>{
+   const doi=typeof r?.identifier==='string'?r.identifier.toLowerCase().trim():'';
+   return String(r?.scheme).toLowerCase()==='doi'&&sourceRelations.has(String(r?.relation).toLowerCase())&&doiPattern.test(doi)&&!doi.startsWith('10.5281/zenodo.')?[doi]:[];
+  }))];
+  const cited=(work:any,doi:string,evidence:string,basis:'source_citation'|'use_evidence'='source_citation')=>{
+   const fields=exactWork(work,doi);
+   if(!fields)return null;
+   return {id:'P1',title:fields.title,year:fields.year,url:'https://doi.org/'+fields.doi.split('/').map(encodeURIComponent).join('/'),
+    venue:clean(work?.['container-title']?.[0]).slice(0,160),abstract:clean(work?.abstract).slice(0,1200),basis,evidence,sourceUrl} as ResearchPaper;
+  };
+  const caveat='This verifies a citation, not upstream reuse rights, exact experiment inputs, or an equivalent split.';
+  if(related.length>1)return {...checked,status:'no_match',declarationUnverified:true};
+  if(related.length===1){
+   const work=await getWork(related[0]);
+   const paper=cited(work,related[0],'The verified Zenodo record explicitly relates this scholarly DOI. '+caveat);
+   if(paper)return {...checked,status:'matched',papers:[paper]};
+  }
+  if(asset.id===publisherCrosswalk.id&&(!asset.filename||(asset.filename===publisherCrosswalk.filename&&file?.checksum===publisherCrosswalk.checksum))){
+   const doi=publisherCrosswalk.paperDoi;
+   const paper=cited(await getWork(doi),doi,'The publisher’s Data Records and references identify this exact Zenodo version DOI. '+caveat);
+   if(paper)return {...checked,status:'matched',papers:[paper]};
+  }
+  if(!datasetTitle)return {...checked,status:'no_match'};
+  const search=new URL(crossref);
+  search.search=new URLSearchParams({'query.bibliographic':datasetTitle,'rows':'4','select':'DOI,title,type'}).toString();
+  const candidates=await boundedJson(search.href,fetcher,350_000).catch(()=>null);
+  if(!Array.isArray(candidates?.message?.items))return {...checked,status:'unavailable'};
+  const dois=[...new Set<string>(candidates.message.items.slice(0,4).flatMap((w:any)=>typeof w?.DOI==='string'&&doiPattern.test(w.DOI)&&paperTypes.has(w.type)?[w.DOI.toLowerCase()]:[]))];
+  const works=await Promise.all(dois.map(getWork));
+  const papers=works.flatMap((work,i)=>{
+   if(!citesExactDataset(work,datasetDoi,recordUrl))return [];
+   const p=cited(work,dois[i],'The scholarly record’s references link this exact Zenodo version DOI or record URL. The original-paper relationship is not independently confirmed. '+caveat,'use_evidence');
+   return p?[p]:[];
+  });
+  return {...checked,status:papers.length?'matched':'no_match',papers:papers.map((p,i)=>({...p,id:'P'+(i+1)}))};
+ }catch{return {...base,status:'unavailable'};}
+}
+
 const organizationHosts=new Set(['data.nasa.gov','science.nasa.gov','data.noaa.gov','www.ncei.noaa.gov','archive.ics.uci.edu','data.gov','catalog.data.gov','data.worldbank.org','www.who.int','www.cdc.gov','data.cdc.gov','data.europa.eu','data.un.org','zenodo.org','registry.opendata.aws']);
 export function organizationalReference(description:string){
  for(const line of description.split(/\r?\n/)){
@@ -86,6 +171,7 @@ async function liveSourceCitations(provider:unknown,repository:unknown,fetcher:t
 // Kaggle v1 description SHA-256: 01e55e1aa898e3106d620685500faec076043e21c69f1af218d2ce915e3823af.
 const verifiedPotatoCard='rizwan123456789/potato-disease-leaf-datasetpld';
 export async function sourceCitations(provider:unknown,repository:unknown,fetcher:typeof fetch=fetch):Promise<SourceCitations>{
+ if(provider==='zenodo')return zenodoCitations(repository,fetcher);
  // This exact pinned public card attributes its TIFFs to UC Merced and the USGS.
  // The original creators' publication is independently verifiable; unrelated mirrors do not inherit this evidence.
  if(provider==='huggingface'&&typeof repository==='string'&&repository.toLowerCase()==='torchgeo/ucmerced'){

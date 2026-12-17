@@ -46,3 +46,53 @@ it('retains directly verified same-dataset ASL evidence even if the Kaggle API i
  }]});
  expect((await sourceCitations('kaggle','different/american-sign-language-recognition',offline as typeof fetch)).papers).toHaveLength(0);
 });
+describe('official Zenodo asset citations',()=>{
+ const cleanWork=(doi:string,title='Machine learning in production',reference:any[]=[])=>({DOI:doi,title:[title],published:{'date-parts':[[2025]]},type:'journal-article',reference});
+ const fake=vi.fn;
+ const run=(url:string,f:ReturnType<typeof fake>)=>sourceCitations('zenodo',url,f as unknown as typeof fetch);
+ const portugal='https://zenodo.org/records/18123918/files/landfills-of-portugal-dataset.zip?download=1';
+ const ptDoi='10.1038/s41597-026-08586-1';
+ const ptRecord={id:18123918,doi:'10.5281/zenodo.18123918',metadata:{title:'Landfills of Portugal: Dataset of Legal and Illegal Waste Sites',license:{id:'cc-by-4.0'}},files:[{key:'landfills-of-portugal-dataset.zip',checksum:'md5:25b34e5867f27861e781a4e290cfbe6c'}]};
+ it('verifies the exact Portugal asset even though neither registry has a reverse relationship',async()=>{
+  const f=fake(async (url:string,init?:RequestInit)=>{
+   expect(init?.redirect).toBe('manual');
+   if(url==='https://zenodo.org/api/records/18123918')return Response.json(ptRecord);
+   expect(decodeURIComponent(url)).toBe('https://api.crossref.org/works/'+ptDoi);
+   return Response.json({message:cleanWork(ptDoi,'Characterizing Legal and Illegal Waste Sites: A Dataset of Landfills in Portugal')});
+  });
+  expect(await run(portugal,f)).toMatchObject({status:'matched',sourceMembership:'verified_file',datasetTitle:ptRecord.metadata.title,sourceLicense:'cc-by-4.0',papers:[{basis:'source_citation',url:'https://doi.org/'+ptDoi,evidence:expect.stringContaining('not upstream reuse rights')}]});
+  expect(f).toHaveBeenCalledTimes(2);
+ });
+ it('rejects wrong asset before looking for any paper',async()=>{
+  const f=fake(async()=>Response.json(ptRecord));
+  expect(await run(portugal.replace('landfills-of-portugal-dataset.zip','another.zip'),f)).toMatchObject({status:'no_match',papers:[]});
+  expect(f).toHaveBeenCalledTimes(1);
+ });
+ it('checks generic explicit relations and suppresses ambiguous declarations',async()=>{
+  const record={id:123,doi:'10.5281/zenodo.123',metadata:{title:'Example set',related_identifiers:[{scheme:'doi',relation:'isDescribedBy',identifier:'10.1234/paper'}]}};
+  const f=fake(async(url:string)=>Response.json(url.includes('zenodo.org')?record:{message:cleanWork('10.1234/paper')}));
+  expect(await run('https://zenodo.org/records/123',f)).toMatchObject({status:'matched',papers:[{basis:'source_citation'}]});
+  record.metadata.related_identifiers.push({scheme:'doi',relation:'isSupplementTo',identifier:'10.1234/also'});
+  expect(await run('https://zenodo.org/records/123',f)).toMatchObject({status:'no_match',papers:[],declarationUnverified:true});
+  expect(f).toHaveBeenCalledTimes(3);
+ });
+ it('uses generic title search only for discovery and requires an exact reverse bibliographic backlink',async()=>{
+  const record={id:123,doi:'10.5281/zenodo.123',metadata:{title:'Example set'}};
+  const near=cleanWork('10.1234/near','Example set',[{unstructured:'Data DOI 10.5281/zenodo.1234'}]);
+  const exact=cleanWork('10.1234/exact','Example set',[{DOI:'10.5281/zenodo.123'}]);
+  const f=fake(async(url:string)=>Response.json(url.includes('zenodo.org')?record:
+   url.includes('?')?{message:{items:[near,exact]}}:{message:decodeURIComponent(url).endsWith('/exact')?exact:near}));
+  expect(await run('https://zenodo.org/records/123',f)).toMatchObject({status:'matched',papers:[{basis:'use_evidence',url:'https://doi.org/10.1234/exact'}]});
+ });
+ it('rejects bad hosts, malformed routes, and a deposit without the correct DOI',async()=>{
+  const f=fake(async()=>Response.json({id:123,files:[],metadata:{title:'Wrong'}}));
+  for(const s of ['http://zenodo.org/records/123','https://zenodo.org.example/records/123','https://person@zenodo.org/records/123','https://zenodo.org/records/123/files/a%2Fb.zip','https://zenodo.org/api/records/123','https://zenodo.org/records/123?token=secret'])expect((await run(s,f)).status).toBe('unsupported');
+  expect(f).not.toHaveBeenCalled();
+  expect(await run('https://zenodo.org/records/123',f)).toMatchObject({status:'unavailable',papers:[]});
+  expect(f).toHaveBeenCalledTimes(1);
+ });
+ it('retains existing Hugging Face explicit citation handling and provider bounds',async()=>{
+  const f=fake(async (url:string)=>Response.json(new URL(url).hostname==='huggingface.co'?{id:'example/cards',description:'Citation: 10.1234/example'}:{message:cleanWork('10.1234/example')}));
+  expect(await sourceCitations('huggingface','example/cards',f as unknown as typeof fetch)).toMatchObject({status:'matched',papers:[{basis:'source_citation'}]});
+ });
+});
