@@ -1,9 +1,9 @@
 import type {Env} from '../types';
 import {eligibleTechnical,rejectedOrigin,verifiedOrigin} from './assignment-readiness';
 export type WorkshopExperimentJob={id:string;project_id:string;source_run_id:string;snapshot_key:string;archive_sha256:string;manifest_sha256:string;recipe:string;attempts:number;lease_token:string};
-const current=`EXISTS (SELECT 1 FROM dataset_projects p WHERE p.id=j.project_id AND p.current_run_id=j.source_run_id AND p.dataset_key=j.snapshot_key AND ${eligibleTechnical} AND ${verifiedOrigin})`;
+export const workshopCurrentScope=`EXISTS (SELECT 1 FROM dataset_projects p WHERE p.id=j.project_id AND p.current_run_id=j.source_run_id AND p.dataset_key=j.snapshot_key AND ${eligibleTechnical} AND ${verifiedOrigin})`;
 // Plan is written by the curator admission transaction before the first attempt.
-const admitted=`EXISTS (SELECT 1 FROM workshop_experiment_plans q
+export const workshopAdmissionScope=`EXISTS (SELECT 1 FROM workshop_experiment_plans q
  JOIN dataset_projects p ON p.id=q.project_id JOIN workshop_experiment_requests w
  ON w.project_id=j.project_id AND w.source_run_id=j.source_run_id AND w.snapshot_key=j.snapshot_key
  WHERE q.job_id=j.id AND q.project_id=j.project_id AND q.source_run_id=j.source_run_id
@@ -18,12 +18,12 @@ export class WorkshopJobs {
  async claim(cap:1|2=1){
   const limit=cap===2?2:1, nowMs=Date.now(),now=new Date(nowMs).toISOString(),until=new Date(nowMs+10*60000).toISOString(),token=crypto.randomUUID();
   await this.env.DB.prepare(`UPDATE workshop_experiment_jobs AS j SET status='superseded',message='Technical run or verified source changed.',updated_at=?,finished_at=?,lease_token=NULL,lease_until=NULL
-   WHERE status='queued' AND NOT ${current}`).bind(now,now).run();
+   WHERE status='queued' AND NOT ${workshopCurrentScope}`).bind(now,now).run();
   // The SQL write is the lock: capacity and candidate selection are checked in
   // one statement. Expired jobs still occupy a slot until their DO confirms teardown.
   return this.env.DB.prepare(`UPDATE workshop_experiment_jobs SET status='running',attempts=attempts+1,lease_token=?,lease_until=?,updated_at=? WHERE id=(
    SELECT j.id FROM workshop_experiment_jobs j WHERE j.status='queued'
-   AND j.attempts<2 AND ${current} AND ${admitted}
+   AND j.attempts<2 AND ${workshopCurrentScope} AND ${workshopAdmissionScope}
    AND (SELECT COUNT(*) FROM workshop_experiment_jobs active WHERE active.status='running') < ?
    AND NOT EXISTS(SELECT 1 FROM workshop_experiment_jobs active WHERE active.status='running' AND active.project_id=j.project_id)
    ORDER BY j.created_at,j.id LIMIT 1
@@ -41,19 +41,19 @@ export class WorkshopJobs {
  async finishExpired(id:string,lease:string){
   const now=new Date().toISOString();
   return this.env.DB.prepare(`UPDATE workshop_experiment_jobs AS j SET status=CASE
-   WHEN NOT ${current} OR NOT ${admitted} THEN 'superseded' WHEN attempts>=2 THEN 'failed' ELSE 'queued' END,
+   WHEN NOT ${workshopCurrentScope} OR NOT ${workshopAdmissionScope} THEN 'superseded' WHEN attempts>=2 THEN 'failed' ELSE 'queued' END,
    message='Experiment lease expired; isolated capacity was released after confirmed teardown. No research conclusion.',
-   updated_at=?,finished_at=CASE WHEN attempts>=2 OR NOT ${current} OR NOT ${admitted} THEN ? ELSE NULL END,
+   updated_at=?,finished_at=CASE WHEN attempts>=2 OR NOT ${workshopCurrentScope} OR NOT ${workshopAdmissionScope} THEN ? ELSE NULL END,
    lease_token=NULL,lease_until=NULL
    WHERE id=? AND status='running' AND lease_token=? AND lease_until<=?`).bind(now,now,id,lease,now).run();
  }
  async current(id:string,lease:string){
-  return !!await this.env.DB.prepare(`SELECT 1 FROM workshop_experiment_jobs j WHERE id=? AND j.status='running' AND j.lease_token=? AND j.lease_until>? AND ${current} AND ${admitted}`)
+  return !!await this.env.DB.prepare(`SELECT 1 FROM workshop_experiment_jobs j WHERE id=? AND j.status='running' AND j.lease_token=? AND j.lease_until>? AND ${workshopCurrentScope} AND ${workshopAdmissionScope}`)
    .bind(id,lease,new Date().toISOString()).first();
  }
  async finish(job:WorkshopExperimentJob,status:'completed'|'blocked'|'failed'|'superseded',message:string|null,sha:string|null=null,resultKey:string|null=null){
   const now=new Date().toISOString(),requeue=status==='failed'&&job.attempts<2;
-  return this.env.DB.prepare(`UPDATE workshop_experiment_jobs AS j SET status=${status==='completed'?"CASE WHEN "+current+" THEN 'completed' ELSE 'superseded' END":"?"},updated_at=?,finished_at=?,result_sha256=?,result_key=?,message=?,lease_token=NULL,lease_until=NULL
+  return this.env.DB.prepare(`UPDATE workshop_experiment_jobs AS j SET status=${status==='completed'?"CASE WHEN "+workshopCurrentScope+" THEN 'completed' ELSE 'superseded' END":"?"},updated_at=?,finished_at=?,result_sha256=?,result_key=?,message=?,lease_token=NULL,lease_until=NULL
    WHERE j.id=? AND j.status='running' AND j.lease_token=?`).bind(...(status==='completed'?[]:[requeue?'queued':status]),now,requeue?null:now,sha,resultKey,message,job.id,job.lease_token).run();
  }
  async request(projectId:string,actor:string){
@@ -69,7 +69,7 @@ export class WorkshopJobs {
  }
  async measuredFor(projectId:string){
   return this.env.DB.prepare(`SELECT j.id,j.project_id,j.source_run_id,j.archive_sha256,j.manifest_sha256,j.result_sha256,j.result_key,j.status
-   FROM workshop_experiment_jobs j WHERE j.project_id=? AND j.status='completed' AND ${current}
+   FROM workshop_experiment_jobs j WHERE j.project_id=? AND j.status='completed' AND ${workshopCurrentScope}
    ORDER BY j.finished_at DESC,j.id DESC LIMIT 1`).bind(projectId).first<{id:string;project_id:string;source_run_id:string;archive_sha256:string;manifest_sha256:string;result_sha256:string|null;result_key:string|null;status:string}>();
  }
  async statusFor(projectId:string){

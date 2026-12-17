@@ -20,7 +20,9 @@ workshopPublication.get('/sourcing-targets',async c=>{
   const e=evidenceFor(row);
   if(e&&await verifyMetrics(c.env,e))bySubject.set(row.subject_area,(bySubject.get(row.subject_area)??0)+1);
  }
- return c.json({target:3,items:categories.map(c=>({...c,ready:bySubject.get(c.name)??0}))});
+ const execution=c.env.WORKSHOP_EXPERIMENTS_ENABLED==='true'&&!!c.env.WORKSHOP_EXECUTOR&&c.env.ENVIRONMENT==='production';
+ const curatorAdmission=execution&&(c.env.WORKSHOP_CURATOR_EMAILS??'').split(',').some(email=>email.trim().length>0);
+ return c.json({target:3,execution,curatorAdmission,supportedRecipe:'Paired image classification',items:categories.map(c=>({...c,ready:bySubject.get(c.name)??0}))});
 });
 workshopPublication.get('/assignment-ready',async c=>{
  const rows=await new AssignmentReadinessRepository(c.env).unassigned(),counts:Record<string,number>={},items:Array<{id:string;name:string;subject:string;title:string;venue?:string;deadline?:string}>=[];

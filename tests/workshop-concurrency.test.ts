@@ -2,6 +2,7 @@ import {afterEach,expect,it,vi} from 'vitest';
 import {DatabaseSync} from 'node:sqlite';
 import {readdirSync,readFileSync} from 'node:fs';
 import {WorkshopJobs,workshopConcurrency} from '../src/worker/repositories/workshop-experiment-jobs';
+import {WorkshopSourcing} from '../src/worker/repositories/workshop-sourcing';
 import type {Env} from '../src/worker/types';
 
 const date='2026-12-16T20:00:00.000Z', hash=(value:string)=>value.repeat(64);
@@ -38,7 +39,7 @@ function setup(){
    .run(jobId,project,run,snapshot,archive,options.badManifest?hash('d'):manifest,hash('a'),time);
   return jobId;
  }
- return {jobs,db,add};
+ return {jobs,db,add,env};
 }
 afterEach(()=>vi.useRealTimers());
 it('has a conservative configuration and refuses invalid and above-cap values',async()=>{
@@ -95,4 +96,39 @@ it('expired old diagnostics are cleaned but not re-enabled',async()=>{
  expect(await jobs.isExpired(id,lease)).toBe(true);
  await jobs.finishExpired(id,lease);
  expect(db.prepare('SELECT status FROM workshop_experiment_jobs').get()?.status).toBe('superseded');
+});
+
+it('distinguishes phase notes from exact curated queue states and never counts old or unplanned runs',async()=>{
+ const {jobs,db,add,env}=setup();
+ const good=add('1'),unplanned=add('2',{unplanned:true}),wrong=add('3',{badManifest:true});
+ add('4');
+ db.prepare(`INSERT INTO workspace_settings(id,kind,name,config,created_at,updated_at)
+ VALUES('category','interest','Category','{}',?,?)`).run(timestamp(0),timestamp(0));
+ for(const [key,phase,project] of [['claimed','dataset_preflight','1'],['unplanned','running','2'],['wrong','ready_to_queue','3'],['other','measured','4'],['manual','ready_to_queue',null]]){
+  db.prepare("INSERT INTO workshop_sourcing_candidates VALUES(?,'category',?,'https://example.com/source','https://example.com/paper','CC0','sites','Question','Tabular',?,'Note',?,?)")
+   .run(key,key,phase,project,timestamp(0));
+ }
+ db.prepare("UPDATE workshop_experiment_jobs SET status='running',lease_token=?,lease_until=? WHERE id IN (?,?)")
+  .run(crypto.randomUUID(),timestamp(700),unplanned,wrong);
+ const sourcing=new WorkshopSourcing(env);
+ const find=async(key:string)=>(await sourcing.candidates('category')).find(x=>x.key===key)?.queueState;
+ expect(await find('claimed')).toBe('admitted');
+ expect(await find('unplanned')).toBe('not_admitted');
+ expect(await find('wrong')).toBe('not_admitted');
+ expect(await find('manual')).toBe('not_admitted');
+ expect((await sourcing.categories()).find(x=>x.id==='category')).toMatchObject({admitted:2,running:0,inputsVerified:2,measured:1,hostedMeasured:0});
+ // A stale, unplanned running row can still hold a slot defensively even though it
+ // isn't "admitted" in the user-facing counts.
+ db.prepare("UPDATE workshop_experiment_jobs SET status='failed' WHERE id IN (?,?)").run(unplanned,wrong);
+ const leased=(await jobs.claim(2))!;
+ expect(leased.id).toBe(good);expect(await find('claimed')).toBe('running');
+ vi.setSystemTime(new Date(timestamp(701)));
+ expect(await find('claimed')).toBe('recovery_pending');
+ expect((await sourcing.categories()).find(x=>x.id==='category')).toMatchObject({recoveryPending:1});
+ await jobs.finish(leased,'completed',null,hash('a'),'workshop/jobs/'+leased.id+'/'+leased.lease_token+'/results.json');
+ expect(await find('claimed')).toBe('hosted_measured');
+ expect((await sourcing.categories()).find(x=>x.id==='category')).toMatchObject({measured:2,hostedMeasured:1});
+ db.prepare("UPDATE dataset_projects SET dataset_key='new.zip' WHERE id='1'").run();
+ expect(await find('claimed')).toBe('not_admitted');
+ expect((await sourcing.categories()).find(x=>x.id==='category')).toMatchObject({measured:1,hostedMeasured:0});
 });
