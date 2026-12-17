@@ -54,3 +54,12 @@ it('does not report invented future work or suggest laboratory work for image cl
  const output=groundResearch({summary:'Metadata',covered:'Related work',futureWork:'Authors suggest training CNNs',limitations:'Unverified',ideas:[idea,idea]},[],{name:'Retina',subject_area:'Healthcare'});
  expect(output.futureWork).toContain('No explicit');expect(output.ideas).toHaveLength(3);expect(output.ideas[0].codexPrompt).toContain('stop if they are folder/source identifiers');expect(output.ideas.map(i=>i.experiment).join(' ')).not.toContain('Collect new tissue');expect(output.ideas.every(i=>i.evidenceIds.length===0)).toBe(true);
 });
+it('keeps a metadata-only split audit and measured label correction without treating either as a classifier',()=>{
+ const idea={title:'Paired split audit',gap:'Unknown',evidenceIds:[],novelty:'Candidate',experiment:'Compare duplicate leakage counts for the same frozen observations under the published and grouped splits.',codexPrompt:'Use only released metadata and identifiers; do not train.'};
+ const correction={...idea,title:'Annotation correction',experiment:'Compare label agreement before and after correction against the same verified independent reference cases.'};
+ const unsafe={...idea,title:'Exploit development'};
+ const output=groundResearch({summary:'Metadata',covered:'Related work',futureWork:'Not reported',limitations:'Unverified',ideas:[idea,correction,unsafe]},[],{name:'Source',subject_area:'Research'});
+ expect(output.ideas).toHaveLength(3);
+ expect(output.ideas.slice(0,2)).toEqual([idea,correction]);
+ expect(output.ideas[2].codexPrompt).toContain('reuse rights');
+});
