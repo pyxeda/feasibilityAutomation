@@ -4,7 +4,10 @@ export type PairedCondition=typeof CONDITIONS[number];
 type Artifact={bytes:Uint8Array<ArrayBuffer>;sha256:string};
 type Split={member:string;label:string;group:string;isTest:boolean};
 const ROW_CAP=2400, BYTE_CAP=2_000_000, REPS=511;
-function ensure(x:unknown,why:string):asserts x{if(!x)throw new Error('Invalid paired evidence: '+why);}
+export class InvalidPairedImageEvidence extends Error{
+ constructor(why:string){super('Invalid paired evidence: '+why);this.name='InvalidPairedImageEvidence';}
+}
+function ensure(x:unknown,why:string):asserts x{if(!x)throw new InvalidPairedImageEvidence(why);}
 async function rows(a:Artifact,header:string[],max:number){
  ensure(a.bytes.byteLength>0&&a.bytes.byteLength<=BYTE_CAP,'artifact size');
  ensure(/^[a-f0-9]{64}$/.test(a.sha256),'trusted digest format');
@@ -12,7 +15,9 @@ async function rows(a:Artifact,header:string[],max:number){
  const bytes=new Uint8Array(a.bytes);
  const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(b=>b.toString(16).padStart(2,'0')).join('');
  ensure(digest===a.sha256,'artifact digest mismatch');
- const text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);
+ let text:string;
+ try{text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);}
+ catch(e){if(e instanceof TypeError)throw new InvalidPairedImageEvidence('invalid UTF-8');throw e;}
  const out:string[][]=[]; let row:string[]=[],cell='',mode:'start'|'plain'|'quoted'|'end'='start';
  function field(){ensure(row.length<header.length,'field count');row.push(cell);cell='';mode='start';}
  function record(){field();ensure(row.length===header.length,'field count');out.push(row);ensure(out.length<=max+1,'row cap');row=[];}
