@@ -1,0 +1,23 @@
+import {expect,it} from 'vitest';
+import {DatabaseSync} from 'node:sqlite';
+import {WorkshopPublicationRepository} from '../src/worker/repositories/workshop-publication';
+import type {Env} from '../src/worker/types';
+it('claims and audits only the explicitly selected current run',async()=>{
+ const db=new DatabaseSync(':memory:');
+ db.exec(`CREATE TABLE dataset_projects(id,current_run_id,stage,feasibility,archived_at,assigned_to,name,subject_area);
+ CREATE TABLE feasibility_runs(id,job_kind,status);
+ CREATE TABLE workshop_publication_reviews(project_id,run_id,status,attempts,lease_token,lease_until,next_attempt,requested_by,updated_at,result_json,PRIMARY KEY(project_id,run_id));
+ CREATE TABLE project_audit(id,project_id,actor,action,details,created_at);
+ INSERT INTO dataset_projects VALUES ('a','r','completed','good',NULL,NULL,'Example','Education'),('b','s','completed','good',NULL,NULL,'Example','Education');
+ INSERT INTO feasibility_runs VALUES('r','analysis','completed'),('s','analysis','completed');
+ INSERT INTO workshop_publication_reviews(project_id,run_id,status,requested_by) VALUES('a','r','needs_review','seed'),('b','s','queued','seed');`);
+ const env={DB:{prepare(sql:string){let params:string[]=[];return{bind(...args:string[]){params=args;return this;},execute(){const q=db.prepare(sql);return q.columns().length?{results:q.all(...params)}:{results:[],meta:q.run(...params)};}};},
+ batch:async(stmts:{execute():unknown}[])=>stmts.map(x=>x.execute())}} as unknown as Env;
+ const r=new WorkshopPublicationRepository(env);
+ expect(await r.claimCurrent('a','s','staff@example.com')).toBeNull();
+ expect(await r.claimCurrent('a','r','staff@example.com')).toMatchObject({project_id:'a',run_id:'r',attempts:1});
+ expect(await r.claimCurrent('a','r','staff@example.com')).toBeNull();
+ expect(await r.claimCurrent('b','s','staff@example.com')).toBeNull();
+ expect(db.prepare("SELECT status FROM workshop_publication_reviews WHERE project_id='b'").get()).toEqual({status:'queued'});
+ expect(db.prepare('SELECT project_id,actor FROM project_audit').all()).toEqual([{project_id:'a',actor:'staff@example.com'}]);
+});

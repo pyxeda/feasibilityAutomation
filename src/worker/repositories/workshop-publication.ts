@@ -26,9 +26,24 @@ export class WorkshopPublicationRepository {
     WHERE p.id=workshop_publication_reviews.project_id AND (CASE WHEN workshop_publication_reviews.requested_by LIKE 'provenance:%' THEN (${activeGood}) ELSE (${eligible}) END))`).bind(now,now).run();
   return this.env.DB.prepare(`UPDATE workshop_publication_reviews SET status='running',attempts=attempts+1,lease_token=?,lease_until=?,updated_at=? WHERE (project_id,run_id)=(
     SELECT w.project_id,w.run_id FROM workshop_publication_reviews w JOIN dataset_projects p ON p.id=w.project_id JOIN feasibility_runs r ON r.id=w.run_id WHERE (CASE WHEN w.requested_by LIKE 'provenance:%' THEN (${activeGood}) ELSE (${eligible}) END)
-    AND ((w.status='queued' AND (w.next_attempt IS NULL OR w.next_attempt<=?)) OR (w.status='running' AND w.lease_until<?)) AND w.attempts<3
+    AND w.requested_by NOT LIKE 'manual:%' AND ((w.status='queued' AND (w.next_attempt IS NULL OR w.next_attempt<=?)) OR (w.status='running' AND w.lease_until<?)) AND w.attempts<3
     AND NOT EXISTS(SELECT 1 FROM workshop_publication_reviews active WHERE active.status='running' AND active.lease_until>=?)
     ORDER BY w.updated_at,w.project_id LIMIT 1) RETURNING project_id,run_id,attempts,lease_token`).bind(token,until,now,now,now,now).first<ReviewJob>();
+ }
+ async claimCurrent(projectId:string,runId:string,actor:string):Promise<ReviewJob|null>{
+  const at=new Date().toISOString(),token=crypto.randomUUID(),until=new Date(Date.now()+4*60000).toISOString();
+  const claim=this.env.DB.prepare(`INSERT INTO workshop_publication_reviews(project_id,run_id,status,attempts,lease_token,lease_until,next_attempt,requested_by,updated_at)
+   SELECT p.id,r.id,'running',1,?,?,NULL,?,? FROM dataset_projects p JOIN feasibility_runs r ON r.id=p.current_run_id
+   WHERE p.id=? AND r.id=? AND ${eligible} AND NOT EXISTS(
+    SELECT 1 FROM workshop_publication_reviews active WHERE active.status='running' AND active.lease_until>=?)
+   ON CONFLICT(project_id,run_id) DO UPDATE SET status='running',attempts=1,lease_token=excluded.lease_token,
+    lease_until=excluded.lease_until,next_attempt=NULL,requested_by=excluded.requested_by,updated_at=excluded.updated_at
+   RETURNING project_id,run_id,attempts,lease_token`).bind(token,until,'manual:'+actor,at,projectId,runId,at);
+  const audit=this.env.DB.prepare(`INSERT INTO project_audit(id,project_id,actor,action,details,created_at)
+   SELECT ?,project_id,?,'publication_review_requested',json_object('runId',run_id),? FROM workshop_publication_reviews
+   WHERE project_id=? AND run_id=? AND lease_token=? AND status='running'`).bind(crypto.randomUUID(),actor,at,projectId,runId,token);
+  const [claimed]=await this.env.DB.batch<ReviewJob>([claim,audit]);
+  return claimed?.results[0]??null;
  }
  async finish(job:ReviewJob,status:'promising'|'poor'|'needs_review'|'queued',result:unknown){
   const at=new Date().toISOString();

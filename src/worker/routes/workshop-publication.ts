@@ -1,3 +1,5 @@
+import {curatorAllowed} from '../repositories/workshop-evidence';
+import {WorkshopPublicationService} from '../services/workshop-publication';
 import {workshopCuration} from './workshop-curation';
 import {Hono} from 'hono';
 import type {AppBindings} from '../types';
@@ -43,6 +45,23 @@ workshopPublication.post('/:id/experiment-request',async c=>{
  if(c.get('identity').kind==='service')return c.json({error:'Staff sign-in required.'},403);
  const item=await new WorkshopJobs(c.env).request(c.req.param('id'),c.get('identity').email);
  return item?c.json({requestedAt:item.requested_at,status:'awaiting_inputs'},202):c.json({error:'This project needs a current Good run, verified dataset provenance and no existing student assignment.'},409);
+});
+workshopPublication.post('/:id/review-run/:runId',async c=>{
+ const identity=c.get('identity'),origin=c.req.header('Origin');
+ const curators=(c.env.WORKSHOP_CURATOR_EMAILS??'').split(',').map(x=>x.trim()).filter(Boolean);
+ if(c.env.ENVIRONMENT!=='production'||c.env.WORKSHOP_REVIEW_ENABLED!=='true'||!curatorAllowed(identity,curators)||
+   origin&&origin!==c.env.APP_URL)return c.json({error:'API route not found'},404);
+ const {id,runId}=c.req.param();
+ if(!/^[a-zA-Z0-9_-]{1,160}$/.test(id)||!/^[a-zA-Z0-9_-]{1,160}$/.test(runId))return c.json({error:'Invalid project or run ID.'},400);
+ const repo=new WorkshopPublicationRepository(c.env);
+ const item=await repo.claimCurrent(id,runId,identity.email);
+ if(!item)return c.json({error:'The requested run is no longer eligible or another review is active.'},409);
+ try {await new WorkshopPublicationService(c.env).evaluate(item);}
+ catch {
+  console.warn(JSON.stringify({event:'manual_publication_review_incomplete',requestId:c.get('requestId')}));
+  await repo.finish(item,'needs_review',{failurePhase:'worker',rationale:'The targeted review could not finish. No publication conclusion was drawn.'});
+ }
+ return c.json(await repo.forRun(id,runId));
 });
 workshopPublication.get('/:id/experiment-report',async c=>{
  if(c.env.WORKSHOP_EXPERIMENT_UI!=='true')return c.json({error:'Hosted research experiments are not enabled.'},404);
