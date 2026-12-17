@@ -763,6 +763,13 @@ it('blocks new unsupported assignments at the API while allowing unassignment',a
 });
 
 describe('isolated workshop experiment queue',()=>{
+ async function preregister(f:ReturnType<typeof fixture>,id:string,project:string,archive:string,manifest:string,now:string){
+  await f.service.repo.run("INSERT INTO workshop_experiment_requests VALUES(?,?,?,?,?)",project,project+'-run','snapshot-'+project,'curator',now);
+  await f.service.repo.run(`INSERT INTO workshop_experiment_plans(job_id,project_id,source_run_id,snapshot_key,source_provider,source_repository,
+   archive_sha256,manifest_sha256,recipe,plan_json,plan_sha256,curator_email,curator_subject,registered_at)
+   SELECT ?,id,current_run_id,dataset_key,source_provider,source_repository,?,?,'paired-image-robustness-v1','{}',?,'curator@example.com','curator',?
+   FROM dataset_projects WHERE id=?`,id,archive,manifest,'0'.repeat(64),now,project);
+ }
  it('claims only one vetted run, fences a lease, retries once and never mutates the technical run',async()=>{
   const {WorkshopJobs}=await import('../src/worker/repositories/workshop-experiment-jobs');
   const f=fixture();await f.project('qualified');await f.markTechnicalGood('qualified');await f.project('unverified');await f.markTechnicalGood('unverified');
@@ -770,6 +777,7 @@ describe('isolated workshop experiment queue',()=>{
   const push=(id:string,project:string)=>f.service.repo.run("INSERT INTO workshop_experiment_jobs(id,project_id,source_run_id,snapshot_key,archive_sha256,manifest_sha256,recipe,status,created_at,updated_at) VALUES (?,?,?,?,?,?,'paired-image-robustness-v1','queued',?,?)",id,project,project+'-run','snapshot-'+project,h,m,now,now);
   await f.service.repo.run("INSERT INTO workshop_publication_reviews(project_id,run_id,status,result_json,updated_at,requested_by) VALUES ('qualified','qualified-run','needs_review',json_object('provenance','verified'),?,'test')",now);
   await push('job1','qualified');await push('job2','unverified');
+  await preregister(f,'job1','qualified',h,m,now);
   const jobs=new WorkshopJobs(f.env),j=await jobs.claim();expect(j).toMatchObject({id:'job1',attempts:1});
   expect(await jobs.claim()).toBeNull();
   expect(await jobs.current(j!.id,j!.lease_token)).toBe(true);
@@ -790,6 +798,7 @@ describe('isolated workshop experiment queue',()=>{
   const f=fixture();await f.project('stale');await f.markTechnicalGood('stale');const now=new Date().toISOString(),h='e'.repeat(64);
   await f.service.repo.run("INSERT INTO workshop_publication_reviews(project_id,run_id,status,result_json,updated_at,requested_by) VALUES ('stale','stale-run','needs_review',json_object('provenance','verified'),?,'test')",now);
   await f.service.repo.run("INSERT INTO workshop_experiment_jobs(id,project_id,source_run_id,snapshot_key,archive_sha256,manifest_sha256,recipe,status,created_at,updated_at) VALUES ('job','stale','stale-run','snapshot-stale',?,?,'paired-image-robustness-v1','queued',?,?)",h,h,now,now);
+  await preregister(f,'job','stale',h,h,now);
   const jobs=new WorkshopJobs(f.env),job=(await jobs.claim())!;
   await f.service.repo.run("UPDATE dataset_projects SET dataset_key='new-snapshot' WHERE id='stale'");
   expect(await jobs.current(job.id,job.lease_token)).toBe(false);
