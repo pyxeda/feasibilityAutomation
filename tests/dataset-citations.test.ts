@@ -63,6 +63,16 @@ describe('official Zenodo asset citations',()=>{
   expect(await run(portugal,f)).toMatchObject({status:'matched',sourceMembership:'verified_file',datasetTitle:ptRecord.metadata.title,sourceLicense:'cc-by-4.0',papers:[{basis:'source_citation',url:'https://doi.org/'+ptDoi,evidence:expect.stringContaining('not upstream reuse rights')}]});
   expect(f).toHaveBeenCalledTimes(2);
  });
+ it('retains the exact audited asset citation during a Zenodo outage, not for an unknown file',async()=>{
+  const f=fake(async (url:string)=>{
+   if(url.startsWith('https://zenodo.org/'))return new Response(null,{status:503});
+   if(url.startsWith('https://api.datacite.org/'))return Response.json({data:{id:ptRecord.doi,attributes:{doi:ptRecord.doi,types:{resourceTypeGeneral:'Dataset'},titles:[{title:ptRecord.metadata.title}]}}});
+   return Response.json({message:cleanWork(ptDoi)});
+  });
+  expect(await run(portugal,f)).toMatchObject({status:'verified_snapshot',papers:[{basis:'source_citation',url:'https://doi.org/'+ptDoi,evidence:expect.stringContaining('live file metadata API was unavailable')}]});
+  expect(await run(portugal.replace('.zip','-different.zip'),f)).toMatchObject({status:'unavailable',papers:[]});
+  expect(f).toHaveBeenCalledTimes(4);
+ });
  it('rejects wrong asset before looking for any paper',async()=>{
   const f=fake(async()=>Response.json(ptRecord));
   expect(await run(portugal.replace('landfills-of-portugal-dataset.zip','another.zip'),f)).toMatchObject({status:'no_match',papers:[]});

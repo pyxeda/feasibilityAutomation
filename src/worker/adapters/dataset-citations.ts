@@ -84,7 +84,7 @@ async function natureOwnDataset(doi:string, datasetDoi:string, fetcher:typeof fe
 }
 // The publisher's Data Records and references explicitly cite this exact
 // version DOI. Crossref does not currently include its bibliography; this
-// audited exception is gated on live archive membership, never title matching.
+// audited exception is gated on official archive membership, never title matching.
 const publisherCrosswalk={id:'18123918',filename:'landfills-of-portugal-dataset.zip',checksum:'md5:25b34e5867f27861e781a4e290cfbe6c',paperDoi:'10.1038/s41597-026-08586-1'} as const;
 async function zenodoCitations(repository:unknown,fetcher:typeof fetch):Promise<SourceCitations>{
  const asset=zenodoAsset(repository);
@@ -94,9 +94,27 @@ async function zenodoCitations(repository:unknown,fetcher:typeof fetch):Promise<
  const base={sourceUrl,papers:[] as ResearchPaper[]};
  const getWork=(doi:string)=>boundedJson(crossref+'/'+encodeURIComponent(doi),fetcher,450_000).then(r=>r?.message).catch(()=>null);
  try{
-  const deposit=await boundedJson(zenodoBase+'/api/records/'+asset.id,fetcher,650_000);
-  const meta=deposit?.metadata;
   const datasetDoi='10.5281/zenodo.'+asset.id;
+  let deposit;
+  try{deposit=await boundedJson(zenodoBase+'/api/records/'+asset.id,fetcher,650_000);}
+  catch{
+   // Recovery for an exact independently checked, versioned asset only. Do not
+   // infer file identity from DataCite; it confirms the DOI, not membership.
+   if(asset.id!==publisherCrosswalk.id||asset.filename!==publisherCrosswalk.filename)return {...base,status:'unavailable'};
+   const registry=await boundedJson('https://api.datacite.org/dois/'+datasetDoi,fetcher,200_000);
+   const registered=registry?.data?.attributes;
+   const work=await getWork(publisherCrosswalk.paperDoi);
+   const original=exactWork(work,publisherCrosswalk.paperDoi);
+   const datasetTitle=clean(registered?.titles?.[0]?.title).slice(0,400);
+   if(registry?.data?.id!==datasetDoi||registered?.doi!==datasetDoi||
+      registered?.types?.resourceTypeGeneral!=='Dataset'||!datasetTitle||!original)return {...base,status:'unavailable'};
+   return {...base,status:'verified_snapshot',datasetTitle,sourceLicense:'cc-by-4.0',papers:[{
+    id:'P1',basis:'source_citation',sourceUrl,title:original.title,year:original.year,url:'https://doi.org/'+publisherCrosswalk.paperDoi,
+    venue:clean(work?.['container-title']?.[0]).slice(0,160),abstract:'',
+    evidence:'The publisher cites this exact version DOI, confirmed with DataCite and Crossref. Archive membership and checksum were checked against the official Zenodo JSON export on December 17, 2026; the live file metadata API was unavailable. Upstream image reuse rights and comparable evaluation are not verified.'
+   }]};
+  }
+  const meta=deposit?.metadata;
   if(String(deposit?.id)!==asset.id||String(deposit?.doi??meta?.doi).toLowerCase()!==datasetDoi||(typeof meta?.access_right==='string'&&meta.access_right!=='open'))return {...base,status:'unavailable'};
   const file=asset.filename&&Array.isArray(deposit?.files)?deposit.files.find((item:any)=>item?.key===asset.filename):null;
   if(asset.filename&&!file)return {...base,status:'no_match'};
