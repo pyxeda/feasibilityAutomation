@@ -21,7 +21,7 @@ export function groundResearch(report:ResearchSynthesis,papers:ResearchPaper[],d
   {title:'Quantify metadata exclusions',method:'If stable record IDs exist, match source and imported metadata by those IDs. Compare row counts, missing fields and label or group disagreements before and after import on the same frozen records; report unresolved IDs separately.'},
  ];
  const fillers=audits.filter(a=>!retained.some(i=>i.title.toLowerCase()===a.title.toLowerCase())).map(a=>({title:a.title,gap:'Whether this comparison has been conducted on this exact dataset remains unverified.',evidenceIds:[] as string[],novelty:'Candidate audit only; verify prior work before claiming novelty.',experiment:a.method,codexPrompt:'Verify the exact dataset version, provenance and reuse rights before accessing records. Confirm metadata or annotation meaning; stop if they are folder/source identifiers mislabeled as research classes. Do not collect new data. '+a.method+' Deliver the frozen input hashes, reproduction instructions, measured results and limitations.'}));
- const ideas=[...retained,...fillers].slice(0,3);
+ const ideas=retained.length===report.ideas.length?retained:[...retained,...fillers].slice(0,3);
  return {...report,futureWork,ideas,limitations:report.limitations+' Dataset identity, reuse rights and the meaning of labels or metadata require verification; feasibility alone does not establish research merit.'};
 }
 export class ResearchService {
