@@ -1,0 +1,12 @@
+# Hosted alternate-experiment pilot (not deployed)
+
+Do not enable this lane until all of the following are independently verified:
+
+1. Build the research image for linux/amd64 from training/research-container using a pinned Python base and hash-locked binary dependencies. Run the HTTP integration tests and a no-network, non-root end-to-end smoke in that same image. Public image inputs and capture-group membership must have a verified license and source/revision. Keep the image private.
+2. Add the separate WorkshopExecutor Durable Object, container with durable_object scheduling and a digest-pinned base image, plus the WORKSHOP_EXECUTOR binding on a verified non-production environment. Keep WORKSHOP_EXPERIMENTS_ENABLED false until its distinct R2 and D1 state is verified. Do not roll the ordinary Trainer or DetectionHost.
+3. Provision exactly one canary job with an approved canonical ZIP and a private, audited manifest of actual capture/site groups. Match the current project and completed technical run, ZIP key and SHA-256. The manifest key is workshop/input/manifests/<sha256>.csv. Source-corrected records remain fenced to the original project, run and dataset identity. No fabricated site IDs, no overlapping groups, and no mixed source classes.
+4. In the dedicated environment, test two overlapping wake calls against one job, an explicit stale-run rejection, a failed job with no result, and a successful pinned proof. The caller may only send the two immutable private objects; the runner has no internet and accepts no external URLs or code. Read status and the result-object digest back. The evidence remains in R2 and is not a student assignment.
+5. After a real cloud execution, inspect the matched metric, evaluation split, subgroup failure modes and references, then produce the six-section report. The executor only computes results; it does not decide academic novelty, venue fit or timing. No result should be transferred to the assignment evidence store without those checks.
+6. Compare the same artifacts with the offline reference, then enable a bounded single canary in production if it passes. Keep unrelated active work intact. Review limits before adding any new recipes or broad cohort.
+
+Do not enqueue if the archive or manifest cannot be verified, if no actual site/capture groups exist, if source restrictions apply, or if separate cloud deployment cannot be proven. An execution failure remains an execution failure, not a verdict. Progress is durable and independent of the browser or Mac.

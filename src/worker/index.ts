@@ -1,3 +1,5 @@
+import {dispatchWorkshopExperiment} from './services/workshop-executor';
+export {WorkshopExecutor} from './services/workshop-executor';
 import {workshopPublication} from './routes/workshop-publication';
 import {WorkshopPublicationService} from './services/workshop-publication';
 import {sendPendingStudyEmails} from './services/study-email';
@@ -53,7 +55,7 @@ export default {
   catch(error){console.error(JSON.stringify({event:'dispatch_reconcile_failed',message:error instanceof Error?error.message:'Unknown'}));for(const message of batch.messages)message.ack();}
  },
  async scheduled(event:ScheduledController,env:Env){
-  const results=await Promise.allSettled([new WorkspaceService(env).scheduled(new Date(event.scheduledTime)),new ResearchService(env).process(),sendPendingStudyEmails(env),new WorkshopPublicationService(env).process()]);
+  const results=await Promise.allSettled([new WorkspaceService(env).scheduled(new Date(event.scheduledTime)),new ResearchService(env).process(),sendPendingStudyEmails(env),new WorkshopPublicationService(env).process(),dispatchWorkshopExperiment(env)]);
   for(const result of results)if(result.status==='rejected')console.error(JSON.stringify({event:'scheduled_task_failed',type:result.reason?.name??'unknown'}));
  }
 };
