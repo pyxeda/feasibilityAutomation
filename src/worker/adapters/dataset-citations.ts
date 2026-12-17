@@ -86,6 +86,10 @@ async function natureOwnDataset(doi:string, datasetDoi:string, fetcher:typeof fe
 // version DOI. Crossref does not currently include its bibliography; this
 // audited exception is gated on official archive membership, never title matching.
 const publisherCrosswalk={id:'18123918',filename:'landfills-of-portugal-dataset.zip',checksum:'md5:25b34e5867f27861e781a4e290cfbe6c',paperDoi:'10.1038/s41597-026-08586-1'} as const;
+// The author deposit explicitly designates this version as dataset for the SPIE
+// paper, but encodes its DOI as isPartOf. That weak relation is not accepted
+// generically; bind this recovery to the audited record, filename and checksum.
+const cubeSatRelease={id:'13147787',filename:'Multi_Class_Dataset.zip',checksum:'md5:aabae15c3c363cf09a04a87109f2d329',doi:'10.1117/12.2684047'} as const;
 async function zenodoCitations(repository:unknown,fetcher:typeof fetch):Promise<SourceCitations>{
  const asset=zenodoAsset(repository);
  if(!asset)return {status:'unsupported',sourceUrl:null,papers:[]};
@@ -142,6 +146,12 @@ async function zenodoCitations(repository:unknown,fetcher:typeof fetch):Promise<
   if(asset.id===publisherCrosswalk.id&&(!asset.filename||(asset.filename===publisherCrosswalk.filename&&file?.checksum===publisherCrosswalk.checksum))){
    const doi=publisherCrosswalk.paperDoi;
    const paper=cited(await getWork(doi),doi,'The publisher’s Data Records and references identify this exact Zenodo version DOI. '+caveat);
+   if(paper)return {...checked,status:'matched',papers:[paper]};
+  }
+  if(asset.id===cubeSatRelease.id&&(!asset.filename||(asset.filename===cubeSatRelease.filename&&file?.checksum===cubeSatRelease.checksum))&&
+     relations.some(r=>r?.scheme==='doi'&&r?.relation==='isPartOf'&&r?.resource_type==='publication'&&r?.identifier===cubeSatRelease.doi)){
+   const doi=cubeSatRelease.doi;
+   const paper=cited(await getWork(doi),doi,'The authors’ versioned Zenodo deposit expressly identifies this dataset as the release for their SPIE paper. '+caveat);
    if(paper)return {...checked,status:'matched',papers:[paper]};
   }
   if(!datasetTitle)return {...checked,status:'no_match'};
@@ -231,9 +241,23 @@ async function liveSourceCitations(provider:unknown,repository:unknown,fetcher:t
 // Exact, independently reproduced evidence only. This is a transparent fallback when
 // the live registry/card cannot be reached, not a name-based claim or benchmark result.
 // Kaggle v1 description SHA-256: 01e55e1aa898e3106d620685500faec076043e21c69f1af218d2ce915e3823af.
+// Literal membership verified in the authors' HF collection linked from
+// https://mars-bench.github.io/ and the NeurIPS 2025 proceedings.
+const marsBenchMembers=new Set([
+ 'atmospheric_dust_cls_edr','atmospheric_dust_cls_rdr','change_cls_ctx','change_cls_hirise','domars16k','frost_cls','landmark_cls','surface_cls',
+ 'surface_multi_label_cls','boulder_seg','conequest_seg','crater_binary_seg','crater_multi_seg','mars_seg_mer','mars_seg_msl','mmls','s5mars','boulder_det',
+ 'conequest_det','dust_devil_det',
+].map(name=>'mirali33/mb-'+name));
 const verifiedPotatoCard='rizwan123456789/potato-disease-leaf-datasetpld';
 export async function sourceCitations(provider:unknown,repository:unknown,fetcher:typeof fetch=fetch):Promise<SourceCitations>{
  if(provider==='zenodo'||(provider==='zip'&&zenodoAsset(repository)?.filename))return zenodoCitations(repository,fetcher);
+ if(provider==='huggingface'&&typeof repository==='string'&&marsBenchMembers.has(repository.toLowerCase())){
+  const sourceUrl='https://huggingface.co/datasets/Mirali33/'+repository.split('/')[1].toLowerCase();
+  return {status:'verified_snapshot',descriptionChecked:true,sourceUrl,papers:[{id:'P1',
+   title:'Mars-Bench: A Benchmark for Evaluating Foundation Models for Mars Science Tasks',url:'https://doi.org/10.52202/085713-4098',year:2025,
+   venue:'NeurIPS Datasets and Benchmarks',abstract:'',basis:'source_citation',sourceUrl,
+   evidence:'The authors’ project links their exact Hugging Face collection, which enumerates this released Mars-Bench member. This is the original benchmark release paper, not necessarily the original upstream imagery or annotations. Imported revision, upstream rights, experimental split and reported metric comparability are not verified.'}]};
+ }
  // This exact pinned public card attributes its TIFFs to UC Merced and the USGS.
  // The original creators' publication is independently verifiable; unrelated mirrors do not inherit this evidence.
  if(provider==='huggingface'&&typeof repository==='string'&&repository.toLowerCase()==='torchgeo/ucmerced'){

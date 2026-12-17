@@ -149,3 +149,26 @@ it('recognizes the legacy ZIP caller only for strict Zenodo file or API-content 
   status:'matched',sourceMembership:'verified_file',sourceUrl:canonical,papers:[{basis:'source_citation',url:'https://doi.org/'+d}]
  });
 });
+
+it('recognizes only literal author Mars-Bench release members as original benchmark provenance',async()=>{
+ const offline=vi.fn(async()=>new Response(null,{status:503}));
+ const fetcher=offline as unknown as typeof fetch;
+ for(const repo of ['Mirali33/mb-atmospheric_dust_cls_edr','Mirali33/mb-crater_multi_seg','Mirali33/mb-s5mars','Mirali33/mb-mmls']){
+  expect(await sourceCitations('huggingface',repo,fetcher)).toMatchObject({status:'verified_snapshot',sourceUrl:'https://huggingface.co/datasets/'+repo,papers:[{basis:'source_citation',url:'https://doi.org/10.52202/085713-4098',evidence:expect.stringContaining('upstream rights')}]});
+ }
+ expect(offline).not.toHaveBeenCalled();
+ for(const repo of ['another/mb-s5mars','Mirali33/mb-unknown','Mirali33/mb-s5mars/tree/main'])expect((await sourceCitations('huggingface',repo,fetcher)).papers).toHaveLength(0);
+});
+
+it('requires exact CubeSat deposit, file checksum and explicit publication relation before source attribution',async()=>{
+ const name='Multi_Class_Dataset.zip',id=13147787,work='10.1117/12.2684047';
+ const relation={identifier:work,scheme:'doi',relation:'isPartOf',resource_type:'publication'};
+ const deposit={id,doi:'10.5281/zenodo.'+id,metadata:{title:'Astronomical Image Classification Dataset',license:{id:'cc-by-4.0'},related_identifiers:[relation]},files:[{key:name,checksum:'md5:aabae15c3c363cf09a04a87109f2d329'}]};
+ const mock=(record:unknown)=>vi.fn(async (url:string)=>Response.json(url.includes('zenodo.org')?record:url.includes('?')?{message:{items:[]}}:
+  {message:{DOI:work,title:['Data downlink prioritization using image classification on-board a 6U CubeSat'],type:'proceedings-article',published:{'date-parts':[[2023]]}}}));
+ const u='https://zenodo.org/records/'+id+'/files/'+name;
+ const run=(url:string,r:unknown)=>sourceCitations('zip',url,mock(r) as unknown as typeof fetch);
+ expect(await run(u,deposit)).toMatchObject({status:'matched',sourceMembership:'verified_file',sourceLicense:'cc-by-4.0',papers:[{basis:'source_citation',url:'https://doi.org/'+work}]});
+ for(const r of [{...deposit,files:[{key:name,checksum:'md5:incorrect'}]},{...deposit,metadata:{...deposit.metadata,related_identifiers:[{...relation,resource_type:'dataset'}]}}])expect((await run(u,r)).papers).toHaveLength(0);
+ expect((await run(u.replace(name,'wrong.zip'),deposit)).papers).toHaveLength(0);
+});
