@@ -23,10 +23,13 @@ async function boundedJson(url:string,fetcher:typeof fetch,max:number){
 export type SourceCitations={datasetTitle?:string;sourceLicense?:string;sourceMembership?:'record'|'verified_file';declaredOrganization?:string; descriptionChecked?:boolean; declarationUnverified?:boolean; status:'matched'|'verified_snapshot'|'no_match'|'unavailable'|'unsupported';sourceUrl:string|null;papers:ResearchPaper[]};
 const zenodoBase='https://zenodo.org';
 function zenodoAsset(input:unknown){
- if(typeof input!=='string'||input.length>700||!/^https:\/\/zenodo\.org\/records\/[1-9]\d{0,15}(?:\/files\/[^\/?#]+)?\/?(?:\?download=1)?$/.test(input)||/%2f|%5c|[\\\u0000-\u0020]/i.test(input))return null;
+ if(typeof input!=='string'||input.length>700||/%2f|%5c|[\\\u0000-\u0020]/i.test(input))return null;
+ const allowed=/^https:\/\/zenodo\.org(?:\/records\/[1-9]\d{0,15}(?:\/files\/[^\/?#]+)?\/?|\/api\/records\/[1-9]\d{0,15}\/files\/[^\/?#]+\/content)(?:\?download=1)?$/;
+ if(!allowed.test(input))return null;
  let url:URL;try{url=new URL(input);}catch{return null;}
  if(url.origin!==zenodoBase||url.username||url.password||url.hash||!['','?download=1'].includes(url.search))return null;
- const path=/^\/records\/([1-9]\d{0,15})(?:\/files\/([^/]+))?\/?$/.exec(url.pathname);
+ const path=/^\/records\/([1-9]\d{0,15})(?:\/files\/([^/]+))?\/?$/.exec(url.pathname)
+  ??/^\/api\/records\/([1-9]\d{0,15})\/files\/([^/]+)\/content$/.exec(url.pathname);
  if(!path)return null;
  let filename:string|undefined;try{filename=path[2]?decodeURIComponent(path[2]):undefined;}catch{return null;}
  if(filename&&(!/^[\p{L}\p{N} _().,+-]{1,240}$/u.test(filename)||filename==='.'||filename==='..'))return null;
@@ -212,7 +215,7 @@ async function liveSourceCitations(provider:unknown,repository:unknown,fetcher:t
 // Kaggle v1 description SHA-256: 01e55e1aa898e3106d620685500faec076043e21c69f1af218d2ce915e3823af.
 const verifiedPotatoCard='rizwan123456789/potato-disease-leaf-datasetpld';
 export async function sourceCitations(provider:unknown,repository:unknown,fetcher:typeof fetch=fetch):Promise<SourceCitations>{
- if(provider==='zenodo')return zenodoCitations(repository,fetcher);
+ if(provider==='zenodo'||(provider==='zip'&&zenodoAsset(repository)?.filename))return zenodoCitations(repository,fetcher);
  // This exact pinned public card attributes its TIFFs to UC Merced and the USGS.
  // The original creators' publication is independently verifiable; unrelated mirrors do not inherit this evidence.
  if(provider==='huggingface'&&typeof repository==='string'&&repository.toLowerCase()==='torchgeo/ucmerced'){

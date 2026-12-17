@@ -121,3 +121,21 @@ it('attests a generic Nature Scientific Data paper only when its own Data Availa
  ])expect(await run(transport(html))).toMatchObject({status:'no_match',papers:[]});
  expect(await run(transport(heading+good,true))).toMatchObject({status:'no_match',papers:[]});
 });
+it('recognizes the legacy ZIP caller only for strict Zenodo file or API-content identities',async()=>{
+ const d='10.1038/s41597-026-08586-1',file='landfills-of-portugal-dataset.zip';
+ const transport=vi.fn(async (url:string)=>{
+  if(url==='https://zenodo.org/api/records/18123918')return Response.json({id:18123918,doi:'10.5281/zenodo.18123918',metadata:{title:'Landfills of Portugal'},files:[{key:file,checksum:'md5:25b34e5867f27861e781a4e290cfbe6c'}]});
+  expect(decodeURIComponent(url)).toBe('https://api.crossref.org/works/'+d);
+  return Response.json({message:{DOI:d,title:['Characterizing Legal and Illegal Waste Sites'],type:'journal-article',published:{'date-parts':[[2026]]}}});
+ });
+ const f=transport as unknown as typeof fetch;
+ for(const u of ['https://example.test/data.zip','https://www.zenodo.org/records/18123918/files/'+file,'https://zenodo.org/records/18123918','https://zenodo.org/api/records/18123918/files/'+file+'/contents','https://zenodo.org/records/18123918/files/x/%2e%2e/'+file]){
+  expect(await sourceCitations('zip',u,f)).toMatchObject({status:'unsupported',papers:[]});
+ }
+ expect(transport).not.toHaveBeenCalled();
+ const canonical='https://zenodo.org/records/18123918/files/'+file;
+ const api='https://zenodo.org/api/records/18123918/files/'+file+'/content';
+ for(const [provider,url] of [['zip',canonical],['zip',api],['zenodo',api]])expect(await sourceCitations(provider,url,f)).toMatchObject({
+  status:'matched',sourceMembership:'verified_file',sourceUrl:canonical,papers:[{basis:'source_citation',url:'https://doi.org/'+d}]
+ });
+});
