@@ -11,7 +11,9 @@ it('requests exactly the missing ideas and gives the model no new data or human-
  const env={AI:{run}} as unknown as Pick<Env,'AI'>;
  const result=await generateWorkshopIdeas(env,context,[idea]);
  expect(result).toHaveLength(2);
- const [system,input]=(run.mock.calls[0][1] as {messages:{content:string}[]}).messages;
+ const args=run.mock.calls[0][1] as {messages:{content:string}[];response_format:{json_schema:{properties:{ideas:unknown}}}};
+ const [system,input]=args.messages;
+ expect(args.response_format.json_schema.properties.ideas).toMatchObject({minItems:2,maxItems:2});
  expect(system.content).toContain('no additional human input');
  expect(system.content).toContain('no additional datasets');
  expect(system.content).toContain('Raspberry Pi/ESP32');
@@ -36,4 +38,10 @@ it('independently checks exact DOI references without promoting look-alikes or m
  expect(fetcher).toHaveBeenCalledTimes(1);
  const mismatch=vi.fn(async()=>Response.json({message:{DOI:'10.1000/test',reference:[{unstructured:'https://zenodo.org/records/1000'}]}}));
  expect(await verifySameDatasetUses([use],sourceUrl,mismatch as unknown as typeof fetch)).toEqual([use]);
+});
+
+it('retains individually valid ideas even when a provider returns a malformed neighbor',async()=>{
+ const run=vi.fn(async()=>({response:{ideas:[{...idea,experiment:''},idea]}}));
+ const env={AI:{run}} as unknown as Pick<Env,'AI'>;
+ expect(await generateWorkshopIdeas(env,context,[])).toEqual([idea]);
 });
