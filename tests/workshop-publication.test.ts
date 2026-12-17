@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {groundWorkshopAssessment,checkedWorkshopReceipt,incompletePublication,recordedWorkshopComparison,reviewMetrics,workshopCitationTarget} from '../src/worker/services/workshop-publication';
+import {qualifiedWorkshopIdeas,reviewCriterion,groundWorkshopAssessment,checkedWorkshopReceipt,incompletePublication,recordedWorkshopComparison,reviewMetrics,workshopCitationTarget} from '../src/worker/services/workshop-publication';
 import type {WorkshopAssessment} from '../src/shared/workshop-publication';
 import type {ResearchPaper} from '../src/shared/research';
 const paper:ResearchPaper={id:'P1',title:'Study',year:2026,url:'https://doi.org/10.1000/test',abstract:'Abstract',venue:'Workshop',basis:'use_evidence',evidence:'We report experiments with the exact dataset.'};
@@ -73,4 +73,20 @@ it('requires current authenticated paired receipts and rejects changed or legacy
  expect(await checkedWorkshopReceipt(row,artifact,{...scope,runId:'new-run'})).toBeNull();
  const legacy=evidence.replace('paired-image-robustness-v1','unknown-recipe');
  expect(await checkedWorkshopReceipt({...row,evidence_json:legacy,evidence_sha256:await hash(legacy)},artifact,scope)).toBeNull();
+});
+
+it('keeps creative proposals separate from results and only after verified provenance and exact cited evidence',()=>{
+ const original={...paper,basis:'source_citation' as const,sourceUrl:'https://zenodo.org/records/100'};
+ const idea={title:'Measure the upload tradeoff',contribution:'Unlike P1, quantify whether bandwidth-aware sampling changes the decision.',experiment:'Freeze an error threshold and compare a fixed byte-budget baseline on paired held-out sites.',closestPriorIds:['P1']};
+ expect(qualifiedWorkshopIdeas([idea],[original],false)).toEqual([]);
+ expect(qualifiedWorkshopIdeas([idea],[{...original,basis:'mention'}],true)).toEqual([]);
+ expect(qualifiedWorkshopIdeas([idea,{...idea,title:'Repeated idea!',closestPriorIds:['P9']},{...idea,title:'URL cited here',experiment:'Evaluate every example at https://invalid.example/test.'},{...idea,title:'Invented cited item',experiment:'Test the approach with an invented publication P99.'},idea],[original],true)).toEqual([{...idea,state:'proposed'}]);
+});
+
+it('returns a server-authored criterion and concrete evidence request for each review blocker',()=>{
+ for(const stage of ['provenance','literature','assessment','worker','experiment','interpretation'] as const){
+  const criterion=reviewCriterion(stage);
+  expect(criterion.code).toBe(stage);expect(criterion.blocker.length).toBeGreaterThan(20);expect(criterion.nextEvidence.length).toBeGreaterThan(30);
+ }
+ expect(incompletePublication('assessment').reviewCriterion).toEqual(reviewCriterion('assessment'));
 });
