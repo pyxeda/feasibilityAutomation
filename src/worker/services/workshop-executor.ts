@@ -2,6 +2,8 @@ import {DurableObject} from 'cloudflare:workers';
 import {z} from 'zod';
 import type {Env} from '../types';
 import {WorkshopJobs,type WorkshopExperimentJob} from '../repositories/workshop-experiment-jobs';
+import {reconcileCompletedWorkshopJob} from './workshop-evidence-integration';
+import type {MeasuredReceipt} from './workshop-evidence-reconcile';
 
 const CAP=800*1024*1024;
 const TIME_LIMIT=8*60_000;
@@ -12,7 +14,7 @@ const runJob=z.object({id:z.string().regex(/^(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9
 const bytesHash=async(bytes:ArrayBuffer)=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(x=>x.toString(16).padStart(2,'0')).join('');
 const jobStatus=z.object({jobId:z.string(),status:z.enum(['running','complete','failed']),error:z.string().nullable().optional()}).strip();
 const outputNames=['predictions.csv','split.csv','results.json'] as const;
-type Active={job:WorkshopExperimentJob;deadline:number;phase:'staging'|'running'|'collecting';index?:number;hashes?:Record<string,string>;failures?:number};
+type Active={job:WorkshopExperimentJob;deadline:number;phase:'staging'|'running'|'collecting'|'reconciling';index?:number;hashes?:Record<string,string>;failures?:number;receipt?:MeasuredReceipt};
 export async function dispatchWorkshopExperiment(env:Env){
  if(env.ENVIRONMENT!=='production'||env.WORKSHOP_EXPERIMENTS_ENABLED!=='true'||!env.WORKSHOP_EXECUTOR)return;
  const repo=new WorkshopJobs(env),job=await repo.claim();if(!job)return;
@@ -74,9 +76,30 @@ export class WorkshopExecutor extends DurableObject<Env>{
   await this.ctx.storage.put('active',{...active,phase:'running'});
   await this.ctx.storage.setAlarm(Date.now()+12_000);
  }
+ private async finishMeasured(active:Active){
+  const {job,receipt}=active;
+  if(!receipt)throw Error('Completed workshop receipt missing.');
+  // Idempotent on the current running lease; repeats after a successful D1 response are harmless.
+  // Leave any uncertain D1 result to normal Durable Object alarm retries. Do not mark this run failed or retrain.
+  await this.repo().finish(job,'completed','Measured outputs are stored. Publication contribution and venue still require evidence assessment.',receipt.resultSha256,receipt.resultKey);
+  try{await reconcileCompletedWorkshopJob(this.env,job.id,receipt);}
+  catch{
+   const attempts=(active.failures??0)+1;
+   if(attempts<=3){
+    await this.ctx.storage.transaction(async t=>{
+     await t.put('active',{...active,failures:attempts});
+     await t.setAlarm(Date.now()+attempts*10_000);
+    });return;
+   }
+   // While no evidence is committed, the ordinary measured report remains available.
+   console.warn('Workshop evidence reconciliation exhausted retries.',{jobId:job.id});
+  }
+  await this.stop();
+ }
  async alarm(){
   const active=await this.ctx.storage.get<Active>('active');if(!active)return;
   const {job}=active,repo=this.repo();
+  if(active.phase==='reconciling'){await this.finishMeasured(active);return;}
   try{
    if(Date.now()>=active.deadline)throw Error('Research time budget ended.');
    if(active.phase==='staging'){await this.stage(active);return;}
@@ -116,8 +139,12 @@ export class WorkshopExecutor extends DurableObject<Env>{
    }
    await this.env.ARTIFACTS.put(prefix+name,data);
    if(name==='results.json'){
-    await repo.finish(job,'completed','Measured outputs are stored. Publication contribution and venue still require evidence assessment.',digest,prefix+'results.json');
-    await this.stop();return;
+    // Commit the intent and its follow-up alarm atomically before closing the measurement lease.
+    // Recovery reuses the immutable verified receipt and never asks the trainer for it again.
+    await this.ctx.storage.transaction(async t=>{
+     await t.put('active',{...active,phase:'reconciling',receipt:{resultKey:prefix+'results.json',resultSha256:digest},failures:0} satisfies Active);
+     await t.setAlarm(Date.now()+1000);
+    });return;
    }
    await this.ctx.storage.put('active',{...active,index:index+1,hashes:{...hashes,[name]:digest},failures:0});
    await this.ctx.storage.setAlarm(Date.now()+5_000);
