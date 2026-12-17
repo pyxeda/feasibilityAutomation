@@ -1,6 +1,8 @@
 import {z} from 'zod';
 import type {Identity} from '../../shared/contracts';
 import {decideAssignment,workshopExperimentEvidence} from '../../shared/assignment-readiness';
+import {parseTabularCsv} from '../../shared/tabular-feasibility';
+import {tieBasis} from '../../shared/study-publication';
 import type {Env} from '../types';
 import {eligibleTechnical,rejectedOrigin,verifiedOrigin} from './assignment-readiness';
 
@@ -51,12 +53,38 @@ function venueOpen(venue:WorkshopCuratedPlan['venue'], day:string){
  return venue.deadline>=day&&venue.verifiedAt.slice(0,10)<=day&&Date.parse(day)-Date.parse(venue.verifiedAt)<=30*86400000&&
   /IEEE/i.test(venue.name)&&/workshop/i.test(venue.track);
 }
+export const curatorAllowed=(identity:Identity|undefined,emails:readonly string[])=>{
+ const actor=identity?.email.trim().toLowerCase();
+ return !!actor&&!!identity?.subject.trim()&&!identity.subject.startsWith('dev:')&&identity.kind!=='service'&&
+  emails.some(email=>email.trim().toLowerCase()===actor);
+};
+const scopeId=z.string().regex(/^[a-zA-Z0-9_-]{1,160}$/);
+const snapshotKey=z.string().regex(/^runs\/[a-zA-Z0-9_-]{1,160}\/dataset\.zip$/);
+export const workshopAdmission= z.strictObject({sourceRunId:scopeId,snapshotKey,plan:workshopCuratedPlan.omit({tie:true})});
+type Admission=z.infer<typeof workshopAdmission>;
+function auditableManifest(value:ArrayBuffer){
+ try{
+  const {headers,rows}=parseTabularCsv(new TextDecoder('utf-8',{fatal:true}).decode(value));
+  if(headers.join(',')!=='member,label,group,split'||rows.length<16||rows.length>2400)return false;
+  const members=new Set<string>(),groups=new Map<string,string>(),labels=new Map<string,Map<string,Set<string>>>(),counts=new Map<string,number>();
+  for(const [member,label,group,split] of rows){
+   if(!member||member.length>240||member.split('/').some(x=>!x||x==='.'||x==='..')||/[\\:]/.test(member)||
+      !label||label.length>80||!group||group.length>120||/[\u0000-\u001f\u007f]/.test(member+label+group)||
+      (split!=='train'&&split!=='test')||members.has(member)||(groups.has(group)&&groups.get(group)!==split))return false;
+   members.add(member);groups.set(group,split);
+   const bySplit=labels.get(label)??new Map<string,Set<string>>();
+   const inSplit=bySplit.get(split)??new Set<string>();inSplit.add(group);bySplit.set(split,inSplit);labels.set(label,bySplit);
+   const key=JSON.stringify([label,split]);counts.set(key,(counts.get(key)??0)+1);
+  }
+  return labels.size>=2&&labels.size<=50&&[...groups.values()].filter(x=>x==='test').length>=5&&
+   [...labels].every(([label,bySplit])=>['train','test'].every(split=>(bySplit.get(split)?.size??0)>=2&&(counts.get(JSON.stringify([label,split]))??0)>=4));
+ }catch{return false;}
+}
 export class WorkshopEvidenceRepository {
  constructor(private env:Env){}
  async register(jobId:string,input:unknown,identity:Identity,curatorEmails:readonly string[]){
+  if(!curatorAllowed(identity,curatorEmails))return false;
   const actor=identity.email.trim().toLowerCase();
-  if(!actor||!identity.subject.trim()||identity.subject.startsWith('dev:')||identity.kind==='service'||
-     !curatorEmails.some(email=>email.trim().toLowerCase()===actor))return false;
   const parsed=workshopCuratedPlan.safeParse(input);if(!parsed.success)return false;
   const plan=parsed.data, now=new Date().toISOString();
   if(!venueOpen(plan.venue,now.slice(0,10))||Date.parse(plan.venue.verifiedAt)>Date.parse(now)||
@@ -74,6 +102,66 @@ export class WorkshopEvidenceRepository {
   return !!await this.env.DB.prepare(`SELECT 1 FROM workshop_experiment_plans q JOIN workshop_experiment_jobs j ON j.id=q.job_id
    JOIN dataset_projects p ON p.id=j.project_id WHERE q.job_id=? AND q.plan_sha256=? AND q.curator_subject=?
     AND j.status='queued' AND j.attempts=0 AND ${eligible} AND ${planMatch}`).bind(jobId,hash,identity.subject).first();
+ }
+ // Atomically create a never-started job and its immutable plan. The scheduler
+ // cannot observe the first statement without the second committed. No R2
+ // upload or assignment happens here. The curator supplies literature proof,
+ // not a result. Private input artifacts must already be staged.
+ async admit(projectId:string,input:Admission,identity:Identity,curators:readonly string[]){
+  if(!scopeId.safeParse(projectId).success||!curatorAllowed(identity,curators))return null;
+  const parsed=workshopAdmission.safeParse(input);if(!parsed.success)return null;
+  const {sourceRunId,snapshotKey,plan:requestPlan}=parsed.data;
+  const now=new Date().toISOString();
+  if(!venueOpen(requestPlan.venue,now.slice(0,10))||Date.parse(requestPlan.venue.verifiedAt)>Date.parse(now))return null;
+  const filed=await this.env.DB.prepare(`SELECT s.submitted_at,pub.tie_basis FROM feasibility_project_ids k
+   JOIN completed_feasibilities s ON s.id=k.study_id JOIN feasibility_publication pub ON pub.project_id=s.id
+   JOIN feasibility_runs r ON r.id=k.run_id WHERE r.id=? AND r.project_id=? AND s.outcome='successful'`)
+   .bind(sourceRunId,projectId).first<{submitted_at:string|null;tie_basis:string|null}>();
+  const storedBasis=tieBasis.safeParse(filed?.tie_basis),storedTime=z.iso.datetime().safeParse(filed?.submitted_at);
+  const plan:WorkshopCuratedPlan={...requestPlan,tie:{basis:storedBasis.success?storedBasis.data:'public_ml',
+   submittedAt:storedBasis.success&&storedTime.success&&Date.parse(storedTime.data)<=Date.parse(now)?storedTime.data:null}};
+  const json=JSON.stringify(workshopCuratedPlan.parse(plan)),hash=await digest(bytes(json)),actor=identity.email.trim().toLowerCase();
+  const existing=()=>this.env.DB.prepare(`SELECT j.id FROM workshop_experiment_jobs j JOIN dataset_projects p ON p.id=j.project_id
+   JOIN workshop_experiment_plans q ON q.job_id=j.id WHERE j.project_id=? AND j.source_run_id=? AND j.snapshot_key=?
+    AND j.manifest_sha256=? AND j.archive_sha256=? AND j.recipe=? AND q.plan_sha256=? AND q.curator_subject=?
+    AND ${eligible} AND ${planMatch}`).bind(projectId,sourceRunId,snapshotKey,plan.manifestSha256,
+     plan.dataset.snapshotSha256,plan.protocol,hash,identity.subject).first<{id:string}>();
+  const previous=await existing();if(previous)return previous.id;
+  const recorded=await this.env.DB.prepare(`SELECT 1 FROM dataset_snapshots s JOIN workshop_experiment_requests r
+   ON r.project_id=s.project_id AND r.snapshot_key=s.dataset_key
+   WHERE r.project_id=? AND r.source_run_id=? AND r.snapshot_key=? AND s.checksum=? LIMIT 1`)
+   .bind(projectId,sourceRunId,snapshotKey,plan.dataset.snapshotSha256).first();
+  if(!recorded)return null;
+  const [archive,manifest]=await Promise.all([this.env.ARTIFACTS.head(snapshotKey),
+   this.env.ARTIFACTS.get('workshop/input/manifests/'+plan.manifestSha256+'.csv')]);
+  if(!archive||archive.size<4||archive.size>800*1024*1024||!manifest||manifest.size<=0||manifest.size>512_000){
+   await manifest?.body.cancel();return null;
+  }
+  const manifestBytes=await manifest.arrayBuffer();
+  if(manifestBytes.byteLength!==manifest.size||await digest(new Uint8Array(manifestBytes))!==plan.manifestSha256||!auditableManifest(manifestBytes))return null;
+  const header=await this.env.ARTIFACTS.get(snapshotKey,{range:{offset:0,length:4}});
+  if(!header)return null;
+  if(!header.range||!('length' in header.range)||header.range.length!==4){await header.body.cancel();return null;}
+  const magic=new Uint8Array(await header.arrayBuffer());
+  if(magic.length!==4||magic[0]!==0x50||magic[1]!==0x4b||magic[2]!==3||magic[3]!==4)return null;
+  const jobId=crypto.randomUUID(),first=this.env.DB.prepare(`INSERT OR IGNORE INTO workshop_experiment_jobs
+   (id,project_id,source_run_id,snapshot_key,archive_sha256,manifest_sha256,recipe,status,created_at,updated_at)
+   SELECT ?,p.id,p.current_run_id,p.dataset_key,?,?,?,'queued',?,? FROM dataset_projects p
+   WHERE p.id=? AND p.current_run_id=? AND p.dataset_key=? AND ${eligibleTechnical} AND ${verifiedOrigin}
+    AND NOT ${rejectedOrigin} AND NULLIF(TRIM(p.assigned_to),'') IS NULL
+    AND EXISTS(SELECT 1 FROM workshop_experiment_requests r WHERE r.project_id=p.id AND r.source_run_id=p.current_run_id AND r.snapshot_key=p.dataset_key)
+    AND NOT EXISTS(SELECT 1 FROM workshop_experiment_jobs existing WHERE existing.project_id=p.id AND existing.source_run_id=p.current_run_id AND existing.snapshot_key=p.dataset_key)
+    AND EXISTS(SELECT 1 FROM dataset_snapshots s WHERE s.project_id=p.id AND s.dataset_key=p.dataset_key AND s.checksum=?)`).bind(jobId,
+    plan.dataset.snapshotSha256,plan.manifestSha256,plan.protocol,now,now,projectId,sourceRunId,snapshotKey,plan.dataset.snapshotSha256);
+  const second=this.env.DB.prepare(`INSERT INTO workshop_experiment_plans(
+    job_id,project_id,source_run_id,snapshot_key,source_provider,source_repository,archive_sha256,manifest_sha256,recipe,
+    plan_json,plan_sha256,curator_email,curator_subject,registered_at)
+   SELECT j.id,j.project_id,j.source_run_id,j.snapshot_key,p.source_provider,p.source_repository,j.archive_sha256,j.manifest_sha256,j.recipe,
+   ?,?,?,?,? FROM workshop_experiment_jobs j JOIN dataset_projects p ON p.id=j.project_id WHERE j.id=?`)
+   .bind(json,hash,actor,identity.subject,now,jobId);
+  const write=await this.env.DB.batch([first,second]);
+  if(write[0].meta.changes===1&&write[1].meta.changes===1)return jobId;
+  return (await existing())?.id??null;
  }
  async planForResult(jobId:string){
   const row=await this.env.DB.prepare(`SELECT j.project_id,j.source_run_id,j.snapshot_key,j.archive_sha256,j.manifest_sha256,j.recipe,

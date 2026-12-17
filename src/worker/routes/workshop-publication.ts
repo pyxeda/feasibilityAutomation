@@ -1,3 +1,4 @@
+import {workshopCuration} from './workshop-curation';
 import {Hono} from 'hono';
 import type {AppBindings} from '../types';
 import {WorkshopPublicationRepository} from '../repositories/workshop-publication';
@@ -7,6 +8,7 @@ import {WorkshopJobs} from '../repositories/workshop-experiment-jobs';
 import {measuredWorkshopReport} from '../services/workshop-measured-report';
 import {WorkshopSourcing} from '../repositories/workshop-sourcing';
 export const workshopPublication=new Hono<AppBindings>();
+workshopPublication.route('/',workshopCuration);
 workshopPublication.get('/',async c=>c.json({enabled:c.env.WORKSHOP_REVIEW_ENABLED==='true',counts:await new WorkshopPublicationRepository(c.env).counts()}));
 workshopPublication.get('/sourcing-targets',async c=>{
  if(c.env.WORKSHOP_SOURCING_UI!=='true')return c.json({error:'Repository sourcing is not enabled.'},404);
