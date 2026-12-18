@@ -1,7 +1,7 @@
 import {CatalogLinks,catalogReport} from './CatalogLinks';
 import {WorkshopSourcing} from './WorkshopSourcing';
 import {PitchStatus} from './PitchStatus';
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useRef,useState,type MouseEvent} from 'react';
 import {dashboardLabels,dashboardStates,type DashboardData,type DashboardState} from '../../shared/dashboard';
 import {useData,title} from './api';
 import {etaLabel,lastCompletedStep} from '../../shared/pipeline';
@@ -50,17 +50,27 @@ function dashboardReport(row:any):string|null {
  return '/api/feasibility/runs/'+encodeURIComponent(row.current_run_id)+'/deliverables/feasibility-report.pdf?view=inline';
 }
 
+export function followDashboardLink(event:Pick<MouseEvent<HTMLAnchorElement>,'defaultPrevented'|'button'|'metaKey'|'ctrlKey'|'shiftKey'|'altKey'|'preventDefault'|'currentTarget'>,close:()=>void,navigate:(hash:string)=>void=hash=>{window.location.hash=hash;}){
+ if(event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+ const hash=event.currentTarget.hash;
+ if(!hash)return;
+ event.preventDefault();
+ navigate(hash);
+ close();
+}
+
 export function DashboardDatasetTable({datasets,state,onClose,onSaved}:{datasets:any[];state?:DashboardState;onClose:()=>void;onSaved:()=>void}){
  const [recovering,setRecovering]=useState<any>(null);
  const failed=state==='failed',running=state==='in_progress';
+ const open=(event:MouseEvent<HTMLAnchorElement>)=>followDashboardLink(event,onClose);
  const studyLink=(dataset:any)=>'#completed?study='+encodeURIComponent(dataset.project_code);
  const columns=failed?['Dataset','Type','Stored sample','Category','Primary metric','Failure reason','Recovery']:running?['Dataset','Type','Stored sample','Category','Primary metric','Status','ETA remaining','Last step completed']:['Project','Category','Status','Student','Manage'];
  return <>{recovering&&<FailureRecoveryEditor key={recovering.current_run_id} dataset={recovering} onCancel={()=>setRecovering(null)} onSaved={()=>{setRecovering(null);onSaved();}}/>}<div className="table-wrap"><table><thead><tr>{columns.map((label,i)=><th key={i}>{label}</th>)}</tr></thead><tbody>{datasets.map(p=><tr key={(p.source??'automator')+':'+p.id}>
- <td><a onClick={onClose} href={p.source==='staff'?studyLink(p):'#datasets/'+encodeURIComponent(p.id)}>{p.name}</a>
+ <td><a onClick={open} href={p.source==='staff'?studyLink(p):'#datasets/'+encodeURIComponent(p.id)}>{p.name}</a>
  {dashboardReport(p)&&<small><a href={dashboardReport(p)!} target="_blank" rel="noopener noreferrer" aria-label={'Open feasibility report for '+p.name}>Feasibility report ↗</a></small>}
  <CatalogLinks row={p} showReport={false}/>{p.source==='staff'&&<small>Staff study · {p.project_code}</small>}</td>
- {(failed||running)&&<><td>{datasetType(p)}</td><td><DatasetSize dataset={p}/></td></>}<td>{p.subject_area}</td>{(failed||running)&&<td><PrimaryMetric dataset={p} onClick={onClose}/></td>}
- {failed?<><td className="failure-reason">{p.catalog_decision==='failed'?p.catalog_reason:(p.error||'Failure details unavailable')}</td><td>{p.catalog_decision!=='failed'&&recoveryAction(p)?<button className="secondary" onClick={()=>setRecovering(p)}>{recoveryAction(p)}</button>:<a onClick={onClose} href={'#datasets/'+encodeURIComponent(p.id)+'?tab=settings'}>Inspect dataset</a>}</td></>:<><td>{p.catalog_decision?title(p.catalog_decision):p.source==='staff'?title(p.feasibility):title(p.stage)}{p.catalog_decision==='weak'&&<small>{p.catalog_reason}</small>}{!running&&p.source!=='staff'&&typeof p.accuracy==='number'&&<small>Holdout accuracy: {(100*p.accuracy).toFixed(1)}%</small>}{!p.catalog_decision&&p.publication_review_status&&<small>{publicationReviewLabel[p.publication_review_status]}</small>}{p.source==='automator'&&p.dashboard_state==='unassigned_good'&&!p.publication_review_status&&<small>Workshop review not started</small>}{p.quality_override&&<small>Manual override</small>}</td>{running?<><td title={p.progress?.eta?.basis}>{etaLabel(p.progress?.eta)}</td><td>{lastCompletedStep(p.progress?.lastCompletedEvent)}<small><a onClick={onClose} href={'#datasets/'+encodeURIComponent(p.id)}>View progress</a></small></td></>:<><td>{p.assigned_to??'—'}{p.dashboard_state==='unassigned_good'&&<PitchStatus id={p.id} source={p.source==='staff'?'staff':'automator'} value={p.pitch_status??null} onSaved={onSaved}/>}</td><td>{p.source==='staff'?<a onClick={onClose} href={studyLink(p)}>Manage study</a>:<><a onClick={onClose} href={'#datasets/'+encodeURIComponent(p.id)}>Manage dataset</a>{p.library_study_id&&<small><a onClick={onClose} href={studyLink(p)}>Manage linked study</a></small>}<QualityOverride dataset={p} onSaved={onSaved}/></>}</td></>}</>}
+ {(failed||running)&&<><td>{datasetType(p)}</td><td><DatasetSize dataset={p}/></td></>}<td>{p.subject_area}</td>{(failed||running)&&<td><PrimaryMetric dataset={p} onClick={open}/></td>}
+ {failed?<><td className="failure-reason">{p.catalog_decision==='failed'?p.catalog_reason:(p.error||'Failure details unavailable')}</td><td>{p.catalog_decision!=='failed'&&recoveryAction(p)?<button className="secondary" onClick={()=>setRecovering(p)}>{recoveryAction(p)}</button>:<a onClick={open} href={'#datasets/'+encodeURIComponent(p.id)+'?tab=settings'}>Inspect dataset</a>}</td></>:<><td>{p.catalog_decision?title(p.catalog_decision):p.source==='staff'?title(p.feasibility):title(p.stage)}{p.catalog_decision==='weak'&&<small>{p.catalog_reason}</small>}{!running&&p.source!=='staff'&&typeof p.accuracy==='number'&&<small>Holdout accuracy: {(100*p.accuracy).toFixed(1)}%</small>}{!p.catalog_decision&&p.publication_review_status&&<small>{publicationReviewLabel[p.publication_review_status]}</small>}{p.source==='automator'&&p.dashboard_state==='unassigned_good'&&!p.publication_review_status&&<small>Workshop review not started</small>}{p.quality_override&&<small>Manual override</small>}</td>{running?<><td title={p.progress?.eta?.basis}>{etaLabel(p.progress?.eta)}</td><td>{lastCompletedStep(p.progress?.lastCompletedEvent)}<small><a onClick={open} href={'#datasets/'+encodeURIComponent(p.id)}>View progress</a></small></td></>:<><td>{p.assigned_to??'—'}{p.dashboard_state==='unassigned_good'&&<PitchStatus id={p.id} source={p.source==='staff'?'staff':'automator'} value={p.pitch_status??null} onSaved={onSaved}/>}</td><td>{p.source==='staff'?<a onClick={open} href={studyLink(p)}>Manage study</a>:<><a onClick={open} href={'#datasets/'+encodeURIComponent(p.id)}>Manage dataset</a>{p.library_study_id&&<small><a onClick={open} href={studyLink(p)}>Manage linked study</a></small>}<QualityOverride dataset={p} onSaved={onSaved}/></>}</td></>}</>}
  </tr>)}{!datasets.length&&<tr><td colSpan={columns.length}>No datasets</td></tr>}</tbody></table></div></>;
 }
 

@@ -10,7 +10,7 @@ export function datasetSource(p:Record<string,any>,snapshots:Record<string,any>[
  if(provider==='zip'){try{const u=new URL(repository);const zenodo=u.hostname==='zenodo.org'&&u.pathname.match(/^\/(?:api\/)?records\/(\d+)\/files\//);const uci=u.hostname==='archive.ics.uci.edu'&&u.pathname.match(/^\/static\/public\/(\d+)\/(.+)\.zip$/);if(zenodo)url='https://zenodo.org/records/'+zenodo[1];else if(uci)url='https://archive.ics.uci.edu/dataset/'+uci[1]+'/'+uci[2];}catch{}}
  try{const parsed=new URL(url);return parsed.protocol==='https:'&&!parsed.username&&!parsed.password?parsed.href:null;}catch{return null;}
 }
-export function PrimaryMetric({dataset:p,onClick}:{dataset:Record<string,any>;onClick?:()=>void}){
+export function PrimaryMetric({dataset:p,onClick}:{dataset:Record<string,any>;onClick?:import('react').MouseEventHandler<HTMLAnchorElement>}){
  return typeof p.accuracy==='number'&&Number.isFinite(p.accuracy)?<a onClick={onClick} href={'#datasets/'+encodeURIComponent(p.id)+'?tab=results'} aria-label={`Accuracy ${percentage(p.accuracy)}; view all metrics`}>Accuracy {percentage(p.accuracy)}</a>:<span className="muted">—</span>;
 }
 export function datasetSize(p:Record<string,any>){

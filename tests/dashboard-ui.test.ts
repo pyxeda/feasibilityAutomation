@@ -1,7 +1,7 @@
 import {describe,it,expect} from 'vitest';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {DashboardMatrix,DashboardDatasetTable,dashboardShade} from '../src/client/workspace/Dashboard';
+import {DashboardMatrix,DashboardDatasetTable,dashboardShade,followDashboardLink} from '../src/client/workspace/Dashboard';
 import type {DashboardCounts} from '../src/shared/dashboard';
 const empty:DashboardCounts={unassigned_good:0,needs_publication_review:0,in_progress:0,unprocessed:0,failed:0,weak:0,poor:0,assigned_good:0,archived:0,total:0};
 describe('dashboard visibility',()=>{
@@ -49,4 +49,15 @@ it('renders the curated dashboard report and both companion links without claimi
  expect(h).not.toContain('feasibility-report.pdf');
  const failed=renderToStaticMarkup(createElement(DashboardDatasetTable,{datasets:[{...row,catalog_decision:'failed',catalog_reason:'No verified target',current_run_kind:'fetch',stage:'failed',current_run_status:'failed',error:'Download byte budget exceeded'}],state:'failed',onClose:()=>{},onSaved:()=>{}}));
  expect(failed).toContain('No verified target');expect(failed).not.toContain('Adjust limits');expect(failed).not.toContain('https://docs.google.com');
+});
+
+it('navigates before dismissing the modal, without intercepting a new-tab click',()=>{
+ const actions:string[]=[];
+ const click={defaultPrevented:false,button:0,metaKey:false,ctrlKey:false,shiftKey:false,altKey:false,preventDefault:()=>actions.push('prevent'),currentTarget:{hash:'#completed?study=PRJ-000142'} as HTMLAnchorElement};
+ const close=()=>actions.push('close'),navigate=(hash:string)=>actions.push(hash);
+ followDashboardLink({...click,metaKey:true},close,navigate);
+ followDashboardLink({...click,ctrlKey:true},close,navigate);
+ expect(actions).toEqual([]);
+ followDashboardLink(click,close,navigate);
+ expect(actions).toEqual(['prevent','#completed?study=PRJ-000142','close']);
 });
