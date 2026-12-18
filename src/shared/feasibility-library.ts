@@ -64,7 +64,7 @@ export const completedFeasibilityInput=z.object({
  emailMode:z.enum(['link','details']).default('link'),emailPreview:z.string().max(6000).optional(),skipEmailPreview:z.boolean().optional(),
 }).strict().refine(v=>Boolean(v.modalities||v.modality),'Choose at least one modality.').refine(v=>!(v.reportUrl&&v.uploadedReport),'Enter a Google Doc link or upload a report, not both.').refine(v=>!v.tieBasis||!!v.tieEvidence,'Record the evidence for the selected TIE basis.');
 export const completedFeasibilityFilter=z.object({
- q:z.string().trim().max(120).default(''),modality:z.enum(modalities).optional(),complexity:z.enum(complexities).optional(),
+ projectCode:z.string().trim().min(1).max(64).regex(/^[a-z0-9][a-z0-9_-]*$/i).optional(),q:z.string().trim().max(120).default(''),modality:z.enum(modalities).optional(),complexity:z.enum(complexities).optional(),
  domain:z.string().trim().max(80).default(''),status:z.enum(['available','assigned']).optional(),
  outcome:outcomeSchema.optional(),tieMin:z.coerce.number().min(0.1).max(120).optional(),tieMax:z.coerce.number().min(0.1).max(120).optional(),
  conferenceFrom:date.optional(),conferenceTo:date.optional(),expiryFrom:date.optional(),expiryTo:date.optional(),expiringSoon:z.enum(['true']).optional(),targetVenue:z.string().trim().max(120).optional(),page:z.coerce.number().int().min(1).max(10000).default(1),

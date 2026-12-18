@@ -27,7 +27,7 @@ describe('dashboard drill-down actions',()=>{
  const render=(state:any,dataset:any)=>renderToStaticMarkup(createElement(DashboardDatasetTable,{datasets:[dataset],state,onClose:()=>{},onSaved:()=>{}}));
  it('links staff assessments to their own assignment workflow without fabricating metrics',()=>{
   const html=render('unassigned_good',{id:'manual',source:'staff',name:'Staff report',subject_area:'Plants',project_code:'PRJ-123456',stage:'completed',report_url:'https://docs.google.com/document/d/fixture/edit',feasibility:'successful'});
-  expect(html).toContain('#completed?study=PRJ-123456');expect(html).toContain('Staff study');expect(html).toContain('Manage study');expect(html).toContain('aria-label="Open feasibility report for Staff report"');expect(html).not.toContain('Mark Good');expect(html).not.toContain('NaN');
+  expect(html).toContain('#completed?study=PRJ-123456');expect(html).toContain('Staff study');expect(html).toContain('Manage study');expect(html).toContain('aria-label="Open feasibility report for Staff report"');expect(html).toContain('href="#completed?study=PRJ-123456">Staff report</a>');expect(html).not.toContain('Mark Good');expect(html).not.toContain('NaN');
  });
  it('opens the current verified PDF inline and keeps pending and withdrawn reports out of the primary path',()=>{
   const ready=render('poor',p);

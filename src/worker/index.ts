@@ -5,6 +5,7 @@ import {WorkshopPublicationService} from './services/workshop-publication';
 import {sendPendingStudyEmails} from './services/study-email';
 import {Hono} from 'hono';
 import {ZodError} from 'zod';
+import {noteAccountPresence} from './services/account-presence';
 import {requireAuth} from './middleware/auth';
 import {feasibility} from './routes/feasibility';
 import {detection} from './routes/detection';
@@ -32,7 +33,7 @@ app.get('/api/auth/complete',c=>{
  const fragment=view.startsWith('#')&&view.length<=2048&&!/[\u0000-\u0020\u007f]/.test(view)?view:'#dashboard';
  return c.redirect('/?api_signin=complete'+fragment,302);
 });
-app.get('/api/me',async c=>{const identity=c.get('identity');if(identity.kind==='service')return c.json({error:'User sign-in required'},403);await c.env.DB.prepare('INSERT INTO app_users(email,display_name,last_seen) VALUES(?,?,?) ON CONFLICT(email) DO UPDATE SET display_name=excluded.display_name,last_seen=excluded.last_seen').bind(identity.email,identity.displayName,new Date().toISOString()).run();return c.json(identity);});
+app.get('/api/me',async c=>{const identity=c.get('identity');if(identity.kind==='service')return c.json({error:'User sign-in required'},403);await noteAccountPresence(c,identity);return c.json(identity);});
 app.get('/api/ops/tests',async c=>c.json((await c.env.DB.prepare('SELECT id,created_at,result FROM production_tests ORDER BY created_at DESC LIMIT 20').all()).results));
 app.post('/api/ops/tests',async c=>{const id=crypto.randomUUID();const checks:Record<string,boolean>={access:!!c.get('identity').subject};const key=`synthetics/${id}`;try{await c.env.DB.prepare('SELECT 1').first();checks.database=true;await c.env.ARTIFACTS.put(key,'synthetic-test');checks.storage=(await (await c.env.ARTIFACTS.get(key))?.text())==='synthetic-test';await c.env.ARTIFACTS.delete(key);}catch{checks.storage=false;}const result={ok:Object.values(checks).every(Boolean),checks,scope:'Access, D1, R2. No training or external crawl is executed.'};await c.env.DB.prepare('INSERT INTO production_tests(id,actor,created_at,result) VALUES(?,?,?,?)').bind(id,c.get('identity').email,new Date().toISOString(),JSON.stringify(result)).run();if(!result.ok)console.error(JSON.stringify({event:'production_test_failed',id,checks}));return c.json({id,...result});});
 app.route('/api/feasibility',feasibility);

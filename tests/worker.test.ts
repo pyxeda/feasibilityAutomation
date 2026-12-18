@@ -29,6 +29,16 @@ async function token(overrides:{aud?:string;iss?:string;exp?:number;email?:strin
 describe('Access authentication',()=>{
  it('requires verified authentication for quality review and recovery',async()=>{const {env}=fixture();env.ENVIRONMENT='production';for(const path of ['/api/datasets/p/research','/api/datasets/p/mark-good','/api/datasets/p/undo-quality-override','/api/failed-imports/r/retry'])expect((await worker.fetch(new Request('https://feasibility.schovia.work'+path,{method:'POST',headers:{'content-type':'application/json'},body:'{}'}),env)).status).toBe(401);});
 
+ it('keeps Access-authenticated identity usable when the D1 presence upsert fails',async()=>{
+  const {env}=fixture();env.ENVIRONMENT='production';
+  const writes=vi.spyOn(env.DB,'prepare').mockImplementation(()=>{throw new Error('D1 overloaded');});
+  const pending:Promise<unknown>[]=[];
+  const response=await worker.fetch(new Request('https://feasibility.schovia.work/api/me',{headers:{'Cf-Access-Jwt-Assertion':await token({email:'overload@example.com'})}}),env,{waitUntil:(task:Promise<unknown>)=>pending.push(task)} as unknown as ExecutionContext);
+  expect(response.status).toBe(200);expect(await response.json()).toMatchObject({email:'overload@example.com'});
+  expect(pending).toHaveLength(1);await expect(Promise.all(pending)).resolves.toEqual([undefined]);
+  expect((await worker.fetch(new Request('https://feasibility.schovia.work/api/me'),env)).status).toBe(401);
+  expect(writes).toHaveBeenCalledTimes(1);
+ });
  it('returns browser sign-in to this app only and preserves the selected view',async()=>{
   const {request}=fixture();
   const response=await request('/api/auth/complete?view=%23datasets%2Fexample');
@@ -195,4 +205,14 @@ describe('Dataset task preview',()=>{
    expect(fetcher).toHaveBeenCalledTimes(1);expect(JOBS.send).not.toHaveBeenCalled();expect(ARTIFACTS.put).not.toHaveBeenCalled();
   }finally{fetcher.mockRestore();}
  });
+});
+
+it('opens exactly the requested legacy staff study rather than a similarly named project',async()=>{
+ const {sqlite,request}=fixture();
+ const add=sqlite.prepare("INSERT INTO completed_feasibilities(id,project_code,title,modality,domain,report_url,dataset_url,summary,owner,created_at,updated_at,outcome) VALUES(?,?,?,'Image','Plants','https://docs.google.com/document/d/r/edit','https://example.org/data','Summary','alice@example.com','2026-12-15','2026-12-15','successful')");
+ add.run('t1','TEST1','First study');
+ add.run('t10','TEST10','Another study mentioning TEST1');
+ const res=await request('/api/completed-feasibilities?projectCode=test1');
+ expect(res.status).toBe(200);const body=await res.json() as {items:{project_code:string}[]};
+ expect(body.items.map(x=>x.project_code)).toEqual(['TEST1']);
 });

@@ -35,6 +35,7 @@ const columns='id,project_code,title,modality,domain,report_url,dataset_url,summ
 export async function listCompletedStudies(db:D1Database,actor:string,f:StudyFilters,pageSize:number){
  const args:(string|number)[]=[];
  const filters:string[]=[];
+ if(f.projectCode){filters.push('project_code=? COLLATE NOCASE');args.push(f.projectCode);}
  for(const term of f.q.normalize('NFKC').split(/\s+/).filter(Boolean)){
   filters.push("instr(lower(project_code || ' ' || title || ' ' || domain || ' ' || summary || ' ' || keywords || ' ' || resource_links),lower(?))>0");
   args.push(term);

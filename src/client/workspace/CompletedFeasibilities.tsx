@@ -63,7 +63,8 @@ function StudyComments({id}:{id:string}){
 export function CompletedFeasibilities(){
  const [nativeReports,setNativeReports]=useState<{code:string;name:string;id:string;can_link:number}[]>([]),[nativeNext,setNativeNext]=useState(false),[nativeError,setNativeError]=useState('');
  const [items,setItems]=useState<CompletedFeasibility[]>([]),[notices,setNotices]=useState<FeasibilityNotice[]>([]);
- const [q,setQ]=useState(()=>new URLSearchParams(location.hash.split('?')[1]).get('study')??''),[domain,setDomain]=useState(''),[modality,setModality]=useState(''),[complexity,setComplexity]=useState(''),[status,setStatus]=useState(''),[outcomeFilter,setOutcomeFilter]=useState(''),[page,setPage]=useState(1),[hasNext,setHasNext]=useState(false);
+ const linkedCode=new URLSearchParams(location.hash.split('?')[1]).get('study')??'';
+ const [q,setQ]=useState(()=>linkedCode),[domain,setDomain]=useState(''),[modality,setModality]=useState(''),[complexity,setComplexity]=useState(''),[status,setStatus]=useState(''),[outcomeFilter,setOutcomeFilter]=useState(''),[page,setPage]=useState(1),[hasNext,setHasNext]=useState(false);
  const [totals,setTotals]=useState<OutcomeTotals|null>(null);
  const [revision,setRevision]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState(''),[inboxError,setInboxError]=useState(''),[feedback,setFeedback]=useState('');
  const [manual,setManual]=useState(false),[intake,setIntake]=useState<{title:string;domain:string;domains:string[];modalities:string[];summary:string;performedBy:string;review:string[];reportUrl:string;datasetUrl:string}|null>(null),[paste,setPaste]=useState(false);
@@ -113,15 +114,16 @@ export function CompletedFeasibilities(){
  const [selected,setSelected]=useState<CompletedFeasibility|null>(null);
  useEffect(()=>{
   const controller=new AbortController();setLoading(true);setError('');
-  const sp=new URLSearchParams({q,domain,page:String(page)});if(modality)sp.set('modality',modality);if(complexity)sp.set('complexity',complexity);if(status)sp.set('status',status);if(outcomeFilter)sp.set('outcome',outcomeFilter);for(const [key,val] of Object.entries({tieMin,tieMax,conferenceFrom,conferenceTo}))if(val)sp.set(key,val);
+  const exactCode=linkedCode&&linkedCode===q;
+  const sp=new URLSearchParams({q:exactCode?'':q,domain,page:String(page)});if(exactCode)sp.set('projectCode',linkedCode);if(modality)sp.set('modality',modality);if(complexity)sp.set('complexity',complexity);if(status)sp.set('status',status);if(outcomeFilter)sp.set('outcome',outcomeFilter);for(const [key,val] of Object.entries({tieMin,tieMax,conferenceFrom,conferenceTo}))if(val)sp.set(key,val);
   for(const [key,val] of Object.entries({expiryFrom,expiryTo,targetVenue}))if(val)sp.set(key,val);if(expiringSoon)sp.set('expiringSoon','true');
-  const timer=setTimeout(()=>{void request<{items:typeof nativeReports;hasNext:boolean}>('/native-reports?'+sp,{signal:controller.signal}).then(data=>{if(!controller.signal.aborted){setNativeReports(data.items);setNativeNext(data.hasNext);setNativeError('');}}).catch(()=>{if(!controller.signal.aborted){setNativeReports([]);setNativeNext(false);setNativeError('Could not load native reports.');}});
+  const timer=setTimeout(()=>{if(exactCode){setNativeReports([]);setNativeNext(false);setNativeError('');}else void request<{items:typeof nativeReports;hasNext:boolean}>('/native-reports?'+sp,{signal:controller.signal}).then(data=>{if(!controller.signal.aborted){setNativeReports(data.items);setNativeNext(data.hasNext);setNativeError('');}}).catch(()=>{if(!controller.signal.aborted){setNativeReports([]);setNativeNext(false);setNativeError('Could not load native reports.');}});
   void request<{items:CompletedFeasibility[];hasNext:boolean;totals:OutcomeTotals}>('?'+sp,{signal:controller.signal})
    .then(data=>{if(!controller.signal.aborted){setItems(data.items);setHasNext(data.hasNext);setTotals(data.totals);}})
    .catch(e=>{if(!controller.signal.aborted){setItems([]);setHasNext(false);setTotals(null);setError(message(e));}})
    .finally(()=>{if(!controller.signal.aborted)setLoading(false);});},170);
   return()=>{clearTimeout(timer);controller.abort();};
- },[q,domain,modality,complexity,status,outcomeFilter,page,revision,tieMin,tieMax,conferenceFrom,conferenceTo,expiryFrom,expiryTo,targetVenue,expiringSoon]);
+ },[q,linkedCode,domain,modality,complexity,status,outcomeFilter,page,revision,tieMin,tieMax,conferenceFrom,conferenceTo,expiryFrom,expiryTo,targetVenue,expiringSoon]);
  useEffect(()=>{
   const controller=new AbortController();
   const refresh=()=>void request<{items:FeasibilityNotice[]}>('/notices',{signal:controller.signal})
