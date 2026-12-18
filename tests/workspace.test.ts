@@ -873,3 +873,15 @@ it('reconciles both dashboard and dataset views, without overwriting jobs or hum
  expect(detail.dataset).toMatchObject({catalog_decision:'good',catalog_target_name:'IEEE workshop',feasibility:'poor'});
  expect(f.JOBS.send).not.toHaveBeenCalled();
 });
+
+it('isolates dashboard totals and selected Good rows from unrelated malformed run metadata',async()=>{
+ const f=fixture();
+ await f.project('healthy-good');await f.markTechnicalGood('healthy-good');
+ await f.project('bad-legacy');
+ await f.service.repo.run("UPDATE dataset_projects SET stage='failed',current_run_id='bad-run' WHERE id='bad-legacy'");
+ await f.service.repo.run("INSERT INTO feasibility_runs(id,owner,name,status,config,created_at,updated_at,result,project_id,job_kind) VALUES('bad-run','staff@example.com','legacy','failed','{}','2026-12-18','2026-12-18','invalid JSON','bad-legacy','analysis')");
+ const summary=await f.request('/dashboard');expect(summary.status).toBe(200);
+ const matrix=await summary.json() as any;expect(matrix.totals).toMatchObject({failed:1,unassigned_good:1,total:2});
+ const drill=await f.request('/dashboard/datasets?state=unassigned_good&pageSize=1');expect(drill.status).toBe(200);
+ const reviewed=await drill.json() as any;expect(reviewed.total).toBe(1);expect(reviewed.datasets.map((x:any)=>x.id)).toEqual(['healthy-good']);
+});

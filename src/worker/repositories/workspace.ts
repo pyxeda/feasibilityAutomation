@@ -51,26 +51,37 @@ const category=(expr:string)=>`COALESCE(
    WHEN 'health' THEN 'healthcare & medical imaging'
    ELSE NULL END ORDER BY w.id LIMIT 1),
  NULLIF(TRIM(${expr}),''),'Uncategorized')`;
+const staffDashboardState=`CASE c.outcome WHEN 'successful' THEN CASE WHEN c.student_name IS NOT NULL THEN 'assigned_good' ELSE 'unassigned_good' END
+ WHEN 'unsuccessful' THEN 'poor' ELSE 'unprocessed' END`;
+const staffDashboardVisible=`LOWER(c.title) NOT LIKE '%release smoke%' AND LOWER(TRIM(c.domain)) NOT IN (${dashboardExcludedSubjects})
+ AND NOT EXISTS (SELECT 1 FROM feasibility_project_ids linked JOIN dataset_projects p ON p.current_run_id=linked.run_id
+ WHERE linked.study_id=c.id AND ${dashboardVisible})`;
+// The dashboard matrix and pagination count must never evaluate snapshots, metrics, or run JSON
+// to classify the complete inventory. Those fields are projected only for the requested page.
 const dashboardInventory=`WITH inventory AS (
- SELECT ${datasetSizeFields},p.id,p.name,${category('p.subject_area')} subject_area,p.stage,p.feasibility,p.assigned_to,
+ SELECT p.id,p.name,${category('p.subject_area')} subject_area,${dashboardState} dashboard_state,
+ 'automator' AS source,wr.status AS publication_review_status,p.source_provider='upload' AS staff_upload
+ FROM dataset_projects p LEFT JOIN publication_catalog_decisions ed ON ed.project_id=p.id
+ LEFT JOIN workshop_publication_reviews wr ON wr.project_id=p.id AND wr.run_id=p.current_run_id
+ WHERE ${dashboardVisible}
+ UNION ALL
+ SELECT c.id,c.title,${category('c.domain')},${staffDashboardState},'staff',NULL,1
+ FROM completed_feasibilities c WHERE ${staffDashboardVisible}
+)`;
+const dashboardEnrichment=`, enriched AS (
+ SELECT ${datasetSizeFields},page.id,page.name,page.subject_area,p.stage,p.feasibility,p.assigned_to,
  COALESCE(p.error,r.error) AS error,p.archived_at,p.current_run_id,p.dataset_key,p.quality_override,
  r.job_kind AS current_run_kind,r.status AS current_run_status,r.input_spec,r.config,${measuredAccuracy} AS accuracy,
- ${dashboardState} dashboard_state,'automator' AS source,reg.code AS project_code,reg.study_id AS library_study_id,linked_study.report_url,${invalidResult} AS invalid_result,wr.status AS publication_review_status,p.pitch_status,
- ed.decision AS catalog_decision,ed.reason AS catalog_reason,ed.report_url AS catalog_report_url,ed.dataset_url AS catalog_dataset_url,ed.target_name AS catalog_target_name,ed.target_url AS catalog_target_url,p.source_provider='upload' AS staff_upload
- FROM dataset_projects p LEFT JOIN feasibility_runs r ON r.id=p.current_run_id LEFT JOIN publication_catalog_decisions ed ON ed.project_id=p.id
- LEFT JOIN workshop_publication_reviews wr ON wr.project_id=p.id AND wr.run_id=p.current_run_id
- LEFT JOIN feasibility_project_ids reg ON reg.run_id=r.id
- LEFT JOIN completed_feasibilities linked_study ON linked_study.id=reg.study_id WHERE ${dashboardVisible}
+ page.dashboard_state,page.source,reg.code AS project_code,reg.study_id AS library_study_id,linked_study.report_url,${invalidResult} AS invalid_result,page.publication_review_status,p.pitch_status,
+ ed.decision AS catalog_decision,ed.reason AS catalog_reason,ed.report_url AS catalog_report_url,ed.dataset_url AS catalog_dataset_url,ed.target_name AS catalog_target_name,ed.target_url AS catalog_target_url,page.staff_upload
+ FROM page JOIN dataset_projects p ON page.source='automator' AND page.id=p.id LEFT JOIN feasibility_runs r ON r.id=p.current_run_id
+ LEFT JOIN publication_catalog_decisions ed ON ed.project_id=p.id LEFT JOIN feasibility_project_ids reg ON reg.run_id=r.id
+ LEFT JOIN completed_feasibilities linked_study ON linked_study.id=reg.study_id
  UNION ALL
- SELECT NULL,NULL,c.id,c.title,${category('c.domain')},'completed',c.outcome,c.student_name,
+ SELECT NULL,NULL,page.id,page.name,page.subject_area,'completed',c.outcome,c.student_name,
  NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
- CASE c.outcome WHEN 'successful' THEN CASE WHEN c.student_name IS NOT NULL THEN 'assigned_good' ELSE 'unassigned_good' END
- WHEN 'unsuccessful' THEN 'poor' ELSE 'unprocessed' END,
- 'staff',c.project_code,c.id,c.report_url,0,NULL,c.pitch_status,NULL,NULL,NULL,NULL,NULL,NULL,1
- FROM completed_feasibilities c
- WHERE LOWER(c.title) NOT LIKE '%release smoke%' AND LOWER(TRIM(c.domain)) NOT IN (${dashboardExcludedSubjects})
- AND NOT EXISTS (SELECT 1 FROM feasibility_project_ids linked JOIN dataset_projects p ON p.current_run_id=linked.run_id
- WHERE linked.study_id=c.id AND ${dashboardVisible})
+ page.dashboard_state,page.source,c.project_code,c.id,c.report_url,0,NULL,c.pitch_status,NULL,NULL,NULL,NULL,NULL,NULL,page.staff_upload
+ FROM page JOIN completed_feasibilities c ON page.source='staff' AND page.id=c.id
 )`;
 const emptyCounts=():DashboardCounts=>({unassigned_good:0,needs_publication_review:0,in_progress:0,unprocessed:0,failed:0,weak:0,poor:0,assigned_good:0,archived:0,total:0});
 export class WorkspaceRepository {
@@ -92,8 +103,10 @@ export class WorkspaceRepository {
  ed.decision AS catalog_decision,ed.reason AS catalog_reason,ed.report_url AS catalog_report_url,ed.dataset_url AS catalog_dataset_url,ed.target_name AS catalog_target_name,ed.target_url AS catalog_target_url
  FROM dataset_projects p LEFT JOIN feasibility_runs r ON r.id=p.current_run_id LEFT JOIN publication_catalog_decisions ed ON ed.project_id=p.id WHERE p.id=?`,id);}
  async dashboard():Promise<DashboardData>{
-  const groups=await this.all(` ${this.dashboardInventory} SELECT subject_area subject,dashboard_state state,source,staff_upload,COUNT(*) count FROM inventory GROUP BY subject,state,source,staff_upload`);
-  const interests=await this.all(`SELECT DISTINCT ${category('outer_interest.name')} name FROM workspace_settings outer_interest WHERE kind='interest' AND LOWER(TRIM(outer_interest.name)) NOT IN (${dashboardExcludedSubjects})`);
+  const [groupResult,interestResult]=await this.env.DB.batch<Row>([
+   this.statement(`${this.dashboardInventory} SELECT subject_area subject,dashboard_state state,source,staff_upload,COUNT(*) count FROM inventory GROUP BY subject,state,source,staff_upload`),
+   this.statement(`SELECT DISTINCT ${category('outer_interest.name')} name FROM workspace_settings outer_interest WHERE kind='interest' AND LOWER(TRIM(outer_interest.name)) NOT IN (${dashboardExcludedSubjects})`)
+  ]);const groups=groupResult.results,interests=interestResult.results;
   const rows=new Map<string,DashboardCounts>();for(const interest of interests)rows.set(interest.name,emptyCounts());
   const totals=emptyCounts(),goodBySource={staff:0,automator:0};
   for(const group of groups){const state=dashboardStates.find(s=>s===group.state)!;const row=rows.get(group.subject)??emptyCounts();row[state]+=group.count;row.total+=group.count;rows.set(group.subject,row);totals[state]+=group.count;totals.total+=group.count;if(state==='assigned_good'||state==='unassigned_good')goodBySource[group.source==='staff'||group.staff_upload?'staff':'automator']+=group.count;}
@@ -104,8 +117,11 @@ export class WorkspaceRepository {
   if(q.subject){conditions.push('subject_area=?');args.push(q.subject);}
   if(q.state){conditions.push('dashboard_state=?');args.push(q.state);}
   const where=conditions.length?' WHERE '+conditions.join(' AND '):'';
-  const count=await this.first(this.dashboardInventory+' SELECT COUNT(*) total FROM inventory'+where,...args);
-  const datasets=await this.all(this.dashboardInventory+' SELECT * FROM inventory'+where+' ORDER BY name COLLATE NOCASE,source,id LIMIT ? OFFSET ?',...args,q.pageSize,(q.page-1)*q.pageSize);
+  const order=' ORDER BY name COLLATE NOCASE,source,id';
+  const [countResult,pageResult]=await this.env.DB.batch<Row>([
+   this.statement(this.dashboardInventory+' SELECT COUNT(*) total FROM inventory'+where,...args),
+   this.statement(this.dashboardInventory+', page AS MATERIALIZED (SELECT * FROM inventory'+where+order+' LIMIT ? OFFSET ?)'+dashboardEnrichment+' SELECT * FROM enriched'+order,...args,q.pageSize,(q.page-1)*q.pageSize)
+  ]);const count=countResult.results[0],datasets=pageResult.results;
   const progress=await this.progressForRuns(datasets.filter(p=>p.dashboard_state==='in_progress'&&p.current_run_id).map(p=>p.current_run_id));
   return {datasets:datasets.map(p=>({...p,progress:progress.jobs.find((r:Row)=>r.id===p.current_run_id)??null})),total:count?.total??0,page:q.page,pageSize:q.pageSize};
  }

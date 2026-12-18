@@ -16,8 +16,10 @@ import {importFailureReason} from '../../shared/import-failures';
 export function DatasetDetail({id,query=''}:{id:string;query?:string}){
  const params=new URLSearchParams(query),initial=params.get('tab');
  const [tab,setTab]=useState(initial&&['app','hardware','publications','discuss','results','settings'].includes(initial)?initial:'project'),[revision,setRevision]=useState(0),[page,setPage]=useState(1),[error,setError]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false),[editing,setEditing]=useState<RecordData|null>(null),[chosen,setChosen]=useState(params.get('run')??''),[studentName,setStudentName]=useState('');
- const {data,error:loadError}=useData('/datasets/'+encodeURIComponent(id)+'?page='+page,revision);const p=data?.dataset;
+ const [pollActive,setPollActive]=useState(false);
+ const {data,error:loadError}=useData('/datasets/'+encodeURIComponent(id)+'?page='+page,revision,pollActive);const p=data?.dataset;
  useEffect(()=>{if(p)setStudentName(p.assigned_to??'');},[p?.id,p?.assigned_to]);
+ useEffect(()=>{if(p)setPollActive(['fetch_queued','fetching','analysis_queued','analyzing'].includes(p.stage));},[p?.stage]);
  async function act(path:string,body:unknown={},method='POST'){setBusy(true);setError('');setMessage('');try{await request(path,method,body);setMessage('Saved.');setEditing(null);setRevision(n=>n+1);}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
  if(!p)return <><a href="#datasets">← Datasets</a><Notice error={loadError}/>{!loadError&&<Empty>Loading…</Empty>}</>;
  const active=['fetch_queued','fetching','analysis_queued','analyzing'].includes(p.stage),disabled=active||!!p.archived_at||!p.dataset_key||!!p.invalid_result;
