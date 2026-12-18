@@ -66,7 +66,7 @@ export function DashboardDatasetTable({datasets,state,onClose,onSaved}:{datasets
  const studyLink=(dataset:any)=>'#completed?study='+encodeURIComponent(dataset.project_code);
  const columns=failed?['Dataset','Type','Stored sample','Category','Primary metric','Failure reason','Recovery']:running?['Dataset','Type','Stored sample','Category','Primary metric','Status','ETA remaining','Last step completed']:['Project','Category','Status','Student','Manage'];
  return <>{recovering&&<FailureRecoveryEditor key={recovering.current_run_id} dataset={recovering} onCancel={()=>setRecovering(null)} onSaved={()=>{setRecovering(null);onSaved();}}/>}<div className="table-wrap"><table><thead><tr>{columns.map((label,i)=><th key={i}>{label}</th>)}</tr></thead><tbody>{datasets.map(p=><tr key={(p.source??'automator')+':'+p.id}>
- <td><a onClick={open} href={p.source==='staff'?studyLink(p):'#datasets/'+encodeURIComponent(p.id)}>{p.name}</a>
+ <td><a className="dashboard-project-title" onClick={open} href={p.source==='staff'?studyLink(p):'#datasets/'+encodeURIComponent(p.id)}>{p.name}</a>
  {dashboardReport(p)&&<small><a href={dashboardReport(p)!} target="_blank" rel="noopener noreferrer" aria-label={'Open feasibility report for '+p.name}>Feasibility report ↗</a></small>}
  <CatalogLinks row={p} showReport={false}/>{p.source==='staff'&&<small>Staff study · {p.project_code}</small>}</td>
  {(failed||running)&&<><td>{datasetType(p)}</td><td><DatasetSize dataset={p}/></td></>}<td>{p.subject_area}</td>{(failed||running)&&<td><PrimaryMetric dataset={p} onClick={open}/></td>}

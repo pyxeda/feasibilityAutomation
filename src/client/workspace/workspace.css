@@ -38,6 +38,7 @@
 .dataset-modal h2{font-size:20px;margin:0}
 .dataset-modal td{white-space:normal;overflow-wrap:anywhere}
 .dataset-modal td:first-child{min-width:180px}
+.dataset-modal .dashboard-project-title{display:block;width:fit-content;max-width:100%;min-height:24px}
 .dashboard-error,.dashboard-stage{display:block;margin-top:4px}
 .dashboard-error{color:#a62c35;max-width:440px}
 .dashboard-pagination{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:16px}
