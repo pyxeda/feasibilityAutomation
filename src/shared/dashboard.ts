@@ -1,8 +1,8 @@
 import {z} from 'zod';
 
-export const dashboardStates=['unassigned_good','needs_publication_review','in_progress','unprocessed','failed','poor','assigned_good','archived'] as const;
+export const dashboardStates=['unassigned_good','needs_publication_review','in_progress','unprocessed','failed','weak','poor','assigned_good','archived'] as const;
 export type DashboardState=typeof dashboardStates[number];
-export const dashboardLabels:Record<DashboardState,string>={unassigned_good:'Good · unassigned',needs_publication_review:'Needs publication review',in_progress:'In progress',unprocessed:'Unprocessed',failed:'Failed',poor:'Poor',assigned_good:'Good · assigned',archived:'Archived'};
+export const dashboardLabels:Record<DashboardState,string>={unassigned_good:'Good · unassigned',needs_publication_review:'Needs publication review',in_progress:'In progress',unprocessed:'Unprocessed',failed:'Failed',weak:'Weak',poor:'Poor',assigned_good:'Good · assigned',archived:'Archived'};
 export const dashboardQuery=z.object({
  subject:z.string().min(1).max(150).optional(),
  state:z.enum(dashboardStates).optional(),

@@ -34,11 +34,11 @@ describe('shared dataset workflow',()=>{
   const states=[['completed','good',null,null,'unassigned_good'],['analyzing','good','Student',null,'in_progress'],['fetched','unknown',null,null,'unprocessed'],['failed','good',null,null,'failed'],['completed','poor',null,null,'poor'],['completed','good','Student',null,'assigned_good'],['analyzing','good','Student','2026-11-01','archived'],['discovered','unknown',null,null,'unprocessed']];
   for(let i=0;i<states.length;i++){await f.project('matrix'+i);const [stage,quality,assigned,archived]=states[i];await f.service.repo.run('UPDATE dataset_projects SET stage=?,feasibility=?,assigned_to=?,archived_at=?,subject_area=?,dataset_key=NULL WHERE id=?',stage,quality,assigned,archived,i%2?'Legacy':'Plants','matrix'+i);}
   const matrix=await (await f.request('/dashboard')).json() as any;
-  expect(matrix.totals).toEqual({unassigned_good:1,needs_publication_review:0,in_progress:1,unprocessed:2,failed:1,poor:1,assigned_good:1,archived:1,total:8});
+  expect(matrix.totals).toEqual({unassigned_good:1,needs_publication_review:0,in_progress:1,unprocessed:2,failed:1,weak:0,poor:1,assigned_good:1,archived:1,total:8});
   expect(matrix.goodBySource).toEqual({staff:0,automator:2});
   expect(matrix.rows.some((r:any)=>r.total===0)).toBe(true);
   for(const row of [...matrix.rows,{subject:undefined,...matrix.totals}]){
-   for(const state of ['unassigned_good','needs_publication_review','in_progress','unprocessed','failed','poor','assigned_good','archived',undefined]){
+   for(const state of ['unassigned_good','needs_publication_review','in_progress','unprocessed','failed','weak','poor','assigned_good','archived',undefined]){
     const q=new URLSearchParams();if(row.subject)q.set('subject',row.subject);if(state)q.set('state',state);
     const list=await (await f.request('/dashboard/datasets?'+q)).json() as any;
     expect(list.total).toBe(row[state??'total']);expect(list.datasets).toHaveLength(list.total);
@@ -846,4 +846,30 @@ it('counts candidate phases per category and does not turn prepared inputs into 
  expect(cats.filter(c=>c.id==='clean'||c.id==='plants')).toEqual([expect.objectContaining({id:'clean',prospects:0,measured:0}),expect.objectContaining({id:'plants',prospects:3,preflight:1,admitted:0,running:0,measured:1,blocked:1})]);
  expect((await repo.candidates('plants')).map(x=>x.key).sort()).toEqual(['one','three','two']);
  await expect(save('one','running')).rejects.toThrow();
+});
+
+it('reconciles both dashboard and dataset views, without overwriting jobs or human uploads',async()=>{
+ const f=fixture();
+ for(const id of ['curated-good','curated-weak','curated-failed','human-upload','unprocessed']){await f.project(id);await f.service.repo.run("UPDATE dataset_projects SET stage='completed',feasibility=? WHERE id=?",id==='curated-good'?'poor':'good',id);}
+ await f.service.repo.run("UPDATE dataset_projects SET source_provider='upload' WHERE id='human-upload'");
+ await f.service.repo.run("UPDATE dataset_projects SET stage='fetched',feasibility='unknown' WHERE id='unprocessed'");
+ const before=f.sqlite.prepare("SELECT * FROM dataset_projects ORDER BY id").all();
+ const insert="INSERT INTO publication_catalog_decisions (project_id,decision,reason,report_url,dataset_url,target_name,target_url,reviewed_at,review_ref) VALUES (?,?,?,?,?,?,?,?,?)";
+ await expect(f.service.repo.run(insert,'unprocessed','good','Missing links',null,null,null,null,'2026-12-18','test')).rejects.toThrow();
+ for(const [id,status,report,folder,target,url] of [
+ ['curated-good','good','https://docs.google.com/document/d/a/edit','https://drive.google.com/drive/folders/b','IEEE workshop','https://example.org/cfp'],
+ ['curated-weak','weak',null,null,null,null],['curated-failed','failed',null,null,null,null]
+ ])await f.service.repo.run(insert,id,status,'Review decision',report,folder,target,url,'2026-12-18','test');
+ expect(f.sqlite.prepare("SELECT * FROM dataset_projects ORDER BY id").all()).toEqual(before);
+ const view=await (await f.request('/dashboard')).json() as any;expect(view.totals).toMatchObject({unassigned_good:2,weak:1,failed:1,unprocessed:1,total:5});expect(view.goodBySource).toEqual({staff:1,automator:1});
+ for(const [state,id] of [['weak','curated-weak'],['failed','curated-failed']]){
+  const dash=await (await f.request('/dashboard/datasets?state='+state)).json() as any;
+  const list=await (await f.request('/datasets?filter='+state)).json() as any;
+  expect(dash.datasets.map((r:any)=>r.id)).toEqual([id]);expect(list.datasets.map((r:any)=>r.id)).toEqual([id]);
+ }
+ const good=await (await f.request('/dashboard/datasets?state=unassigned_good')).json() as any;
+ expect(good.datasets).toEqual(expect.arrayContaining([expect.objectContaining({id:'curated-good',catalog_report_url:'https://docs.google.com/document/d/a/edit',catalog_dataset_url:'https://drive.google.com/drive/folders/b',feasibility:'poor'}),expect.objectContaining({id:'human-upload',catalog_decision:null,feasibility:'good'})]));
+ const detail=await (await f.request('/datasets/curated-good')).json() as any;
+ expect(detail.dataset).toMatchObject({catalog_decision:'good',catalog_target_name:'IEEE workshop',feasibility:'poor'});
+ expect(f.JOBS.send).not.toHaveBeenCalled();
 });

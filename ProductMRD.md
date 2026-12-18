@@ -2,6 +2,9 @@
 
 Shared workspace for staff to find image-classification datasets, screen feasibility, and assign promising projects for student competition/research work. A Good result is a configurable baseline score, not evidence of novelty or publication readiness.
 
+
+Reviewed Automator projects carry an editorial Good, Weak, or Failed publication decision separate from technical quality. Good projects show a feasibility report, dataset folder, and target venue. Existing staff records and assignments are unchanged.
+
 ## Workflow
 
 | Page | Purpose |

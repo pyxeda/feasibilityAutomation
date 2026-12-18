@@ -2,6 +2,9 @@
 
 App: https://feasibility.schovia.work · Repository: https://github.com/pyxeda/feasibilityAutomation. Deploy from reconciled `main`; `wrangler.jsonc` is the resource/binding source of truth. Standard Schovia Access/Cloudflare setup applies.
 
+
+Deploy the additive publication-catalog decision migration before the Worker. Reconcile explicit reviewed project IDs in one guarded write, retaining an inventory snapshot and leaving pipeline controls untouched.
+
 ## Release
 
 ```sh

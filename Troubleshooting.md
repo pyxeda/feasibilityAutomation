@@ -88,3 +88,5 @@ incomplete** means literature retrieval, automated assessment, or worker
 processing failed. Verified references retrieved before an assessment error
 remain available as partial evidence, not as a publication verdict. The
 Technical Good label and measured run are unchanged.
+
+A publication decision never edits measured accuracy or run state. If the decision is Failed, use Dataset details to inspect the original technical record rather than assuming an execution error.
