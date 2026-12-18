@@ -10,4 +10,4 @@ export const dashboardQuery=z.object({
  pageSize:z.coerce.number().int().min(1).max(100).default(25),
 }).strict();
 export type DashboardCounts=Record<DashboardState,number>&{total:number};
-export type DashboardData={rows:(DashboardCounts&{subject:string})[];totals:DashboardCounts;goodBySource?:{staff:number;automator:number}};
+export type DashboardData={rows:(DashboardCounts&{subject:string})[];totals:DashboardCounts;goodBySource?:{staff:number;automator:number;unverified?:number}};

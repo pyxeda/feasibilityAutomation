@@ -1,3 +1,4 @@
+import {automatorProjectCode,projectIdFromAutomatorCode} from '../../shared/automator-project-code';
 import {AssignmentReadinessRepository,currentExperiment,verifiedOrigin,rejectedOrigin} from './assignment-readiness';
 import {assignmentStatus,evidenceFor,verifyMetrics} from '../services/assignment-readiness';
 import {extensionIdeasVersion} from '../services/extension-ideas';
@@ -68,19 +69,30 @@ const dashboardInventory=`WITH inventory AS (
  SELECT c.id,c.title,${category('c.domain')},${staffDashboardState},'staff',NULL,1
  FROM completed_feasibilities c WHERE ${staffDashboardVisible}
 )`;
+// A source URL or a completed run alone cannot distinguish staff import from creation by the Automator.
+// This review ref was written only after exact non-staff origin reconciliation.
+const datasetOrigin=`CASE WHEN p.source_provider='upload' THEN 'staff_upload'
+ WHEN ed.review_ref='reconciled-publication-inventory-2026-12-18-v1' OR EXISTS (
+  SELECT 1 FROM project_audit origin JOIN batch_items item
+   ON item.project_id=p.id AND item.run_id=json_extract(CASE WHEN json_valid(origin.details) THEN origin.details ELSE '{}' END,'$.runId')
+   AND item.batch_id=json_extract(CASE WHEN json_valid(origin.details) THEN origin.details ELSE '{}' END,'$.batchId')
+  WHERE origin.project_id=p.id AND origin.action='fetch_queued'
+ ) THEN 'automator' ELSE 'unverified' END `;
+const identified=(row:Row):Row=>row.dataset_origin==='automator'
+ ?{...row,automator_project_code:automatorProjectCode(row.id)}:row;
 const dashboardEnrichment=`, enriched AS (
  SELECT ${datasetSizeFields},page.id,page.name,page.subject_area,p.stage,p.feasibility,p.assigned_to,
  COALESCE(p.error,r.error) AS error,p.archived_at,p.current_run_id,p.dataset_key,p.quality_override,
  r.job_kind AS current_run_kind,r.status AS current_run_status,r.input_spec,r.config,${measuredAccuracy} AS accuracy,
  page.dashboard_state,page.source,reg.code AS project_code,reg.study_id AS library_study_id,linked_study.report_url,${invalidResult} AS invalid_result,page.publication_review_status,p.pitch_status,
- ed.decision AS catalog_decision,ed.reason AS catalog_reason,ed.report_url AS catalog_report_url,ed.dataset_url AS catalog_dataset_url,ed.target_name AS catalog_target_name,ed.target_url AS catalog_target_url,page.staff_upload
+ ed.decision AS catalog_decision,ed.reason AS catalog_reason,ed.report_url AS catalog_report_url,ed.dataset_url AS catalog_dataset_url,ed.target_name AS catalog_target_name,ed.target_url AS catalog_target_url,page.staff_upload, ${datasetOrigin} AS dataset_origin
  FROM page JOIN dataset_projects p ON page.source='automator' AND page.id=p.id LEFT JOIN feasibility_runs r ON r.id=p.current_run_id
  LEFT JOIN publication_catalog_decisions ed ON ed.project_id=p.id LEFT JOIN feasibility_project_ids reg ON reg.run_id=r.id
  LEFT JOIN completed_feasibilities linked_study ON linked_study.id=reg.study_id
  UNION ALL
  SELECT NULL,NULL,page.id,page.name,page.subject_area,'completed',c.outcome,c.student_name,
  NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
- page.dashboard_state,page.source,c.project_code,c.id,c.report_url,0,NULL,c.pitch_status,NULL,NULL,NULL,NULL,NULL,NULL,page.staff_upload
+ page.dashboard_state,page.source,c.project_code,c.id,c.report_url,0,NULL,c.pitch_status,NULL,NULL,NULL,NULL,NULL,NULL,page.staff_upload,NULL
  FROM page JOIN completed_feasibilities c ON page.source='staff' AND page.id=c.id
 )`;
 const emptyCounts=():DashboardCounts=>({unassigned_good:0,needs_publication_review:0,in_progress:0,unprocessed:0,failed:0,weak:0,poor:0,assigned_good:0,archived:0,total:0});
@@ -99,17 +111,17 @@ export class WorkspaceRepository {
  async settings(kind:string):Promise<Row[]>{return (await this.all('SELECT * FROM workspace_settings WHERE kind=? ORDER BY name,id',kind)).map(r=>({...parseJSON<Row>(r.config),id:r.id,name:r.name}));}
  async setting(id:string,kind:string):Promise<Row|null>{const r=await this.first('SELECT * FROM workspace_settings WHERE id=? AND kind=?',id,kind);return r?{...parseJSON<Row>(r.config),id:r.id,name:r.name}:null;}
  async saveSetting(id:string,kind:string,config:Row,actor:string){const existing=await this.first('SELECT kind FROM workspace_settings WHERE id=?',id);if(existing&&existing.kind!==kind)throw new AppError(409,'conflict','This identifier is already used by another setting');const now=timestamp();await this.env.DB.batch([this.statement('INSERT INTO workspace_settings(id,kind,name,config,created_at,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,config=excluded.config,updated_at=excluded.updated_at WHERE kind=excluded.kind',id,kind,config.name,JSON.stringify(config),now,now),this.statement('INSERT INTO workspace_activity(entity_id,actor,action,status,details,created_at) VALUES(?,?,?,\'completed\',?,?)',id,actor,kind+'_saved',JSON.stringify(config),now)]);return {id,...config};}
- dataset(id:string){return this.first(`SELECT p.*,${invalidResult} AS invalid_result,${datasetSizeFields},${measuredAccuracy} AS accuracy,r.status AS current_run_status,r.job_kind AS current_run_kind,COALESCE(json_extract(r.input_spec,'$.qualityThreshold'),p.quality_threshold) AS measured_threshold,
- ed.decision AS catalog_decision,ed.reason AS catalog_reason,ed.report_url AS catalog_report_url,ed.dataset_url AS catalog_dataset_url,ed.target_name AS catalog_target_name,ed.target_url AS catalog_target_url
- FROM dataset_projects p LEFT JOIN feasibility_runs r ON r.id=p.current_run_id LEFT JOIN publication_catalog_decisions ed ON ed.project_id=p.id WHERE p.id=?`,id);}
+ async dataset(id:string){const row=await this.first(`SELECT p.*,${invalidResult} AS invalid_result,${datasetSizeFields},${measuredAccuracy} AS accuracy,r.status AS current_run_status,r.job_kind AS current_run_kind,COALESCE(json_extract(r.input_spec,'$.qualityThreshold'),p.quality_threshold) AS measured_threshold,
+ ed.decision AS catalog_decision,ed.reason AS catalog_reason,ed.report_url AS catalog_report_url,ed.dataset_url AS catalog_dataset_url,ed.target_name AS catalog_target_name,ed.target_url AS catalog_target_url, ${datasetOrigin} AS dataset_origin
+ FROM dataset_projects p LEFT JOIN feasibility_runs r ON r.id=p.current_run_id LEFT JOIN publication_catalog_decisions ed ON ed.project_id=p.id WHERE p.id=?`,id);return row?identified(row):null;}
  async dashboard():Promise<DashboardData>{
   const [groupResult,interestResult]=await this.env.DB.batch<Row>([
-   this.statement(`${this.dashboardInventory} SELECT subject_area subject,dashboard_state state,source,staff_upload,COUNT(*) count FROM inventory GROUP BY subject,state,source,staff_upload`),
+   this.statement(`${this.dashboardInventory} SELECT i.subject_area subject,i.dashboard_state state,CASE WHEN i.staff_upload THEN 'staff' WHEN p.id IS NOT NULL THEN ${datasetOrigin} END AS origin,COUNT(*) count FROM inventory i LEFT JOIN dataset_projects p ON i.source='automator' AND i.staff_upload=0 AND i.dashboard_state IN ('assigned_good','unassigned_good') AND p.id=i.id LEFT JOIN publication_catalog_decisions ed ON ed.project_id=p.id GROUP BY subject,state,origin`),
    this.statement(`SELECT DISTINCT ${category('outer_interest.name')} name FROM workspace_settings outer_interest WHERE kind='interest' AND LOWER(TRIM(outer_interest.name)) NOT IN (${dashboardExcludedSubjects})`)
   ]);const groups=groupResult.results,interests=interestResult.results;
   const rows=new Map<string,DashboardCounts>();for(const interest of interests)rows.set(interest.name,emptyCounts());
-  const totals=emptyCounts(),goodBySource={staff:0,automator:0};
-  for(const group of groups){const state=dashboardStates.find(s=>s===group.state)!;const row=rows.get(group.subject)??emptyCounts();row[state]+=group.count;row.total+=group.count;rows.set(group.subject,row);totals[state]+=group.count;totals.total+=group.count;if(state==='assigned_good'||state==='unassigned_good')goodBySource[group.source==='staff'||group.staff_upload?'staff':'automator']+=group.count;}
+  const totals=emptyCounts(),goodBySource={staff:0,automator:0,unverified:0};
+  for(const group of groups){const state=dashboardStates.find(s=>s===group.state)!;const row=rows.get(group.subject)??emptyCounts();row[state]+=group.count;row.total+=group.count;rows.set(group.subject,row);totals[state]+=group.count;totals.total+=group.count;if(state==='assigned_good'||state==='unassigned_good')goodBySource[group.origin==='staff'?'staff':group.origin==='automator'?'automator':'unverified']+=group.count;}
   return {rows:Array.from(rows,([subject,counts])=>({subject,...counts})).sort((a,b)=>a.subject.localeCompare(b.subject)),totals,goodBySource};
  }
  async dashboardDatasets(q:z.infer<typeof dashboardQuery>){
@@ -123,19 +135,21 @@ export class WorkspaceRepository {
    this.statement(this.dashboardInventory+', page AS MATERIALIZED (SELECT * FROM inventory'+where+order+' LIMIT ? OFFSET ?)'+dashboardEnrichment+' SELECT * FROM enriched'+order,...args,q.pageSize,(q.page-1)*q.pageSize)
   ]);const count=countResult.results[0],datasets=pageResult.results;
   const progress=await this.progressForRuns(datasets.filter(p=>p.dashboard_state==='in_progress'&&p.current_run_id).map(p=>p.current_run_id));
-  return {datasets:datasets.map(p=>({...p,progress:progress.jobs.find((r:Row)=>r.id===p.current_run_id)??null})),total:count?.total??0,page:q.page,pageSize:q.pageSize};
+  return {datasets:datasets.map(p=>({...identified(p),progress:progress.jobs.find((r:Row)=>r.id===p.current_run_id)??null})),total:count?.total??0,page:q.page,pageSize:q.pageSize};
  }
  async datasets(q:z.infer<typeof listQuery>){
  const conditions=['(p.dataset_key IS NOT NULL OR ed.decision IS NOT NULL)'],args:unknown[]=[];
  const from=' FROM dataset_projects p LEFT JOIN publication_catalog_decisions ed ON ed.project_id=p.id';
  if(q.archived!=='all')conditions.push(q.archived==='yes'?'p.archived_at IS NOT NULL':'p.archived_at IS NULL');
- if(q.search){conditions.push('(p.name LIKE ? ESCAPE \'\\\' OR p.source_repository LIKE ? ESCAPE \'\\\')');const s='%'+q.search.replace(/[\\%_]/g,'\\$&')+'%';args.push(s,s);}
+ const autoId=projectIdFromAutomatorCode(q.search);
+ if(autoId){conditions.push(`p.id=? AND (${datasetOrigin})='automator'`);args.push(autoId);}
+ else if(q.search){conditions.push('(p.name LIKE ? ESCAPE \'\\\' OR p.source_repository LIKE ? ESCAPE \'\\\')');const s='%'+q.search.replace(/[\\%_]/g,'\\$&')+'%';args.push(s,s);}
  if(q.subject){conditions.push('p.subject_area=?');args.push(q.subject);}
  const filters:Record<string,string>={ready:"(ed.decision='good' OR (ed.decision IS NULL AND p.stage='completed' AND p.feasibility='good')) AND p.assigned_to IS NULL",needs:"ed.decision IS NULL AND p.stage='fetched' AND NOT EXISTS(SELECT 1 FROM feasibility_runs x WHERE x.project_id=p.id AND x.job_kind='analysis' AND x.status IN ('queued','running','completed','failed'))",running:"p.stage IN ('fetch_queued','fetching','analysis_queued','analyzing')",good:"ed.decision='good' OR (ed.decision IS NULL AND p.feasibility='good')",weak:"ed.decision='weak'",poor:"ed.decision IS NULL AND p.feasibility='poor'",failed:"ed.decision='failed' OR (ed.decision IS NULL AND p.stage='failed')",unassigned:"p.stage='completed' AND p.assigned_to IS NULL"};
  if(q.filter)conditions.push('('+filters[q.filter]+')');const where=conditions.join(' AND ');
  const count=await this.first('SELECT COUNT(*) AS n'+from+' WHERE '+where,...args);
- const rows=await this.all(`SELECT p.*,${datasetSizeFields},u.display_name AS assigned_name,r.status AS run_status,r.job_kind,r.error AS run_error,${measuredAccuracy} AS accuracy,ed.decision AS catalog_decision,ed.reason AS catalog_reason,ed.report_url AS catalog_report_url,ed.dataset_url AS catalog_dataset_url,ed.target_name AS catalog_target_name,ed.target_url AS catalog_target_url${from} LEFT JOIN app_users u ON u.email=p.assigned_to LEFT JOIN feasibility_runs r ON r.id=p.current_run_id WHERE ${where} ORDER BY p.${q.sort} ${q.direction},p.id ${q.direction} LIMIT ? OFFSET ?`,...args,q.pageSize,(q.page-1)*q.pageSize);
- return {datasets:rows,total:count?.n??0,page:q.page,pageSize:q.pageSize};
+ const rows=await this.all(`SELECT p.*,${datasetSizeFields},u.display_name AS assigned_name,r.status AS run_status,r.job_kind,r.error AS run_error,${measuredAccuracy} AS accuracy,ed.decision AS catalog_decision,ed.reason AS catalog_reason,ed.report_url AS catalog_report_url,ed.dataset_url AS catalog_dataset_url,ed.target_name AS catalog_target_name,ed.target_url AS catalog_target_url,${datasetOrigin} AS dataset_origin${from} LEFT JOIN app_users u ON u.email=p.assigned_to LEFT JOIN feasibility_runs r ON r.id=p.current_run_id WHERE ${where} ORDER BY p.${q.sort} ${q.direction},p.id ${q.direction} LIMIT ? OFFSET ?`,...args,q.pageSize,(q.page-1)*q.pageSize);
+ return {datasets:rows.map(identified),total:count?.n??0,page:q.page,pageSize:q.pageSize};
  }
  async detail(id:string,page=1){const p=await this.dataset(id);if(!p)return null;const [ideas,extensions,snapshots,runs,count]=await this.env.DB.batch<Row>([
  this.statement('SELECT * FROM dataset_project_ideas WHERE project_id=? AND run_id=?',id,p.current_run_id),

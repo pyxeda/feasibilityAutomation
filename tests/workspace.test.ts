@@ -1,3 +1,4 @@
+import {automatorProjectCode,projectIdFromAutomatorCode} from '../src/shared/automator-project-code';
 import {WorkshopPublicationRepository} from '../src/worker/repositories/workshop-publication';
 import {describe,it,expect,vi} from 'vitest';
 import {DatabaseSync} from 'node:sqlite';
@@ -35,7 +36,7 @@ describe('shared dataset workflow',()=>{
   for(let i=0;i<states.length;i++){await f.project('matrix'+i);const [stage,quality,assigned,archived]=states[i];await f.service.repo.run('UPDATE dataset_projects SET stage=?,feasibility=?,assigned_to=?,archived_at=?,subject_area=?,dataset_key=NULL WHERE id=?',stage,quality,assigned,archived,i%2?'Legacy':'Plants','matrix'+i);}
   const matrix=await (await f.request('/dashboard')).json() as any;
   expect(matrix.totals).toEqual({unassigned_good:1,needs_publication_review:0,in_progress:1,unprocessed:2,failed:1,weak:0,poor:1,assigned_good:1,archived:1,total:8});
-  expect(matrix.goodBySource).toEqual({staff:0,automator:2});
+  expect(matrix.goodBySource).toEqual({staff:0,automator:0,unverified:2});
   expect(matrix.rows.some((r:any)=>r.total===0)).toBe(true);
   for(const row of [...matrix.rows,{subject:undefined,...matrix.totals}]){
    for(const state of ['unassigned_good','needs_publication_review','in_progress','unprocessed','failed','weak','poor','assigned_good','archived',undefined]){
@@ -861,7 +862,7 @@ it('reconciles both dashboard and dataset views, without overwriting jobs or hum
  ['curated-weak','weak',null,null,null,null],['curated-failed','failed',null,null,null,null]
  ])await f.service.repo.run(insert,id,status,'Review decision',report,folder,target,url,'2026-12-18','test');
  expect(f.sqlite.prepare("SELECT * FROM dataset_projects ORDER BY id").all()).toEqual(before);
- const view=await (await f.request('/dashboard')).json() as any;expect(view.totals).toMatchObject({unassigned_good:2,weak:1,failed:1,unprocessed:1,total:5});expect(view.goodBySource).toEqual({staff:1,automator:1});
+ const view=await (await f.request('/dashboard')).json() as any;expect(view.totals).toMatchObject({unassigned_good:2,weak:1,failed:1,unprocessed:1,total:5});expect(view.goodBySource).toEqual({staff:1,automator:0,unverified:1});
  for(const [state,id] of [['weak','curated-weak'],['failed','curated-failed']]){
   const dash=await (await f.request('/dashboard/datasets?state='+state)).json() as any;
   const list=await (await f.request('/datasets?filter='+state)).json() as any;
@@ -884,4 +885,32 @@ it('isolates dashboard totals and selected Good rows from unrelated malformed ru
  const matrix=await summary.json() as any;expect(matrix.totals).toMatchObject({failed:1,unassigned_good:1,total:2});
  const drill=await f.request('/dashboard/datasets?state=unassigned_good&pageSize=1');expect(drill.status).toBe(200);
  const reviewed=await drill.json() as any;expect(reviewed.total).toBe(1);expect(reviewed.datasets.map((x:any)=>x.id)).toEqual(['healthy-good']);
+});
+
+it('assigns one immutable exact-searchable AUTO ID only when creation provenance is confirmed',async()=>{
+ const f=fixture();await f.interest();
+ const exact='import-'+('0'.repeat(63))+'1',direct='import-'+('0'.repeat(63))+'2',batch='00000000-0000-4000-8000-000000000001',upload='upload-test';
+ for(const id of [exact,direct,upload])await f.project(id);
+ await f.service.repo.run("UPDATE dataset_projects SET source_provider='upload' WHERE id=?",upload);
+ await f.service.repo.run("INSERT INTO publication_catalog_decisions(project_id,decision,reason,reviewed_at,review_ref) VALUES (?,'weak','Reviewed','2026-12-18','reconciled-publication-inventory-2026-12-18-v1')",exact);
+ const job=await f.service.repo.createBatch('origin-test','alice@example.com',{},null);
+ await f.service.repo.importCandidate(job!,batch,'origin-run','Batch Flower',{id:'plants',name:'Plants'},{provider:'huggingface',repository:'origin/test'},{},'origin-test-source');
+ await f.service.repo.run("UPDATE dataset_projects SET dataset_key='fixture' WHERE id=?",batch);
+ const dash=await (await f.request('/dashboard/datasets')).json() as any;
+ expect(dash.datasets.find((p:any)=>p.id===exact)).toMatchObject({dataset_origin:'automator',automator_project_code:automatorProjectCode(exact)});
+ expect(dash.datasets.find((p:any)=>p.id===batch)).toMatchObject({dataset_origin:'automator',automator_project_code:automatorProjectCode(batch)});
+ expect(dash.datasets.find((p:any)=>p.id===direct)).toMatchObject({dataset_origin:'unverified'});
+ expect(dash.datasets.find((p:any)=>p.id===direct)).not.toHaveProperty('automator_project_code');
+ expect(dash.datasets.find((p:any)=>p.id===upload)).toMatchObject({dataset_origin:'staff_upload'});
+ const url='/datasets?search='+encodeURIComponent(automatorProjectCode(exact).toLowerCase());
+ expect((await (await f.request(url)).json() as any).datasets.map((p:any)=>p.id)).toEqual([exact]);
+ expect((await (await f.request('/datasets?search='+automatorProjectCode(direct))).json() as any).total).toBe(0);
+ const read=async()=>await (await f.request('/datasets/'+exact)).json() as any;
+ expect((await read()).dataset.automator_project_code).toBe(automatorProjectCode(exact));
+ await f.service.repo.run("UPDATE dataset_projects SET name='Renamed',current_run_id=NULL WHERE id=?",exact);
+ expect((await read()).dataset.automator_project_code).toBe(automatorProjectCode(exact));
+ const encoded=[exact,direct,batch,'00000000-0000-4000-8000-000000000002','legacy-∆'].map(automatorProjectCode);
+ expect(new Set(encoded).size).toBe(5);
+ for(const [i,id] of [exact,direct,batch,'00000000-0000-4000-8000-000000000002','legacy-∆'].entries())expect(projectIdFromAutomatorCode(encoded[i])).toBe(id);
+ expect(projectIdFromAutomatorCode(encoded[2].slice(0,-1)+'1')).toBeNull();
 });
