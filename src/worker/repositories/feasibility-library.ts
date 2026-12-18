@@ -33,9 +33,23 @@ type CompletedFeasibility=import('../../shared/feasibility-library').CompletedFe
 type OutcomeTotals=import('../../shared/feasibility-library').OutcomeTotals;
 const columns='id,project_code,title,modality,domain,report_url,dataset_url,summary,created_at,updated_at,student_name,outcome,revision,performed_by,tie_months,keywords,resource_links,modalities_json,complexity,submitted_at,pitch_status';
 export async function listCompletedStudies(db:D1Database,actor:string,f:StudyFilters,pageSize:number){
+ if(f.projectCode){
+  // Deep links are handoffs to one exact study, not full-library filtered searches.
+  const row=await db.prepare('SELECT '+columns+',p.effective_expiry,p.model_venue,p.staff_venue,'+
+    '(SELECT count(*) FROM feasibility_email_outbox e WHERE e.project_id=completed_feasibilities.id AND completed_feasibilities.owner=?) AS email_total,'+
+    "(SELECT count(*) FROM feasibility_email_outbox e WHERE e.project_id=completed_feasibilities.id AND completed_feasibilities.owner=? AND e.state='accepted') AS email_accepted,"+
+    "(SELECT count(*) FROM feasibility_email_outbox e WHERE e.project_id=completed_feasibilities.id AND completed_feasibilities.owner=? AND e.state IN ('failed','uncertain')) AS email_issue,"+
+    '(SELECT count(*) FROM feasibility_study_comments cm WHERE cm.project_id=completed_feasibilities.id) AS comment_count FROM completed_feasibilities '+
+    'LEFT JOIN (SELECT project_id,effective_expiry,model_venue,staff_venue FROM feasibility_publication) p ON p.project_id=completed_feasibilities.id WHERE project_code=?')
+   .bind(actor,actor,actor,f.projectCode.toUpperCase()).first<CompletedFeasibility&{modalities_json:string|null}>();
+  const totals:OutcomeTotals={successful:0,unsuccessful:0,not_assessed:0};
+  if(!row)return {items:[],hasNext:false,totals};
+  const {modalities_json,...record}=row;
+  if(Object.hasOwn(totals,record.outcome))totals[record.outcome]=1;
+  return {items:[{...record,modalities:modalities_json===null?[record.modality]:JSON.parse(modalities_json)}],hasNext:false,totals};
+ }
  const args:(string|number)[]=[];
  const filters:string[]=[];
- if(f.projectCode){filters.push('project_code=? COLLATE NOCASE');args.push(f.projectCode);}
  for(const term of f.q.normalize('NFKC').split(/\s+/).filter(Boolean)){
   filters.push("instr(lower(project_code || ' ' || title || ' ' || domain || ' ' || summary || ' ' || keywords || ' ' || resource_links),lower(?))>0");
   args.push(term);

@@ -118,19 +118,29 @@ export function CompletedFeasibilities(){
   const sp=new URLSearchParams({q:exactCode?'':q,domain,page:String(page)});if(exactCode)sp.set('projectCode',linkedCode);if(modality)sp.set('modality',modality);if(complexity)sp.set('complexity',complexity);if(status)sp.set('status',status);if(outcomeFilter)sp.set('outcome',outcomeFilter);for(const [key,val] of Object.entries({tieMin,tieMax,conferenceFrom,conferenceTo}))if(val)sp.set(key,val);
   for(const [key,val] of Object.entries({expiryFrom,expiryTo,targetVenue}))if(val)sp.set(key,val);if(expiringSoon)sp.set('expiringSoon','true');
   const timer=setTimeout(()=>{if(exactCode){setNativeReports([]);setNativeNext(false);setNativeError('');}else void request<{items:typeof nativeReports;hasNext:boolean}>('/native-reports?'+sp,{signal:controller.signal}).then(data=>{if(!controller.signal.aborted){setNativeReports(data.items);setNativeNext(data.hasNext);setNativeError('');}}).catch(()=>{if(!controller.signal.aborted){setNativeReports([]);setNativeNext(false);setNativeError('Could not load native reports.');}});
-  void request<{items:CompletedFeasibility[];hasNext:boolean;totals:OutcomeTotals}>('?'+sp,{signal:controller.signal})
+  const load=async()=>{
+   try{return await request<{items:CompletedFeasibility[];hasNext:boolean;totals:OutcomeTotals}>('?'+sp,{signal:controller.signal});}
+   catch(error){
+    if(!exactCode||controller.signal.aborted)throw error;
+    await new Promise(resolve=>setTimeout(resolve,650));
+    if(controller.signal.aborted)throw error;
+    return request<{items:CompletedFeasibility[];hasNext:boolean;totals:OutcomeTotals}>('?'+sp,{signal:controller.signal});
+   }
+  };
+  void load()
    .then(data=>{if(!controller.signal.aborted){setItems(data.items);setHasNext(data.hasNext);setTotals(data.totals);}})
    .catch(e=>{if(!controller.signal.aborted){setItems([]);setHasNext(false);setTotals(null);setError(message(e));}})
    .finally(()=>{if(!controller.signal.aborted)setLoading(false);});},170);
   return()=>{clearTimeout(timer);controller.abort();};
  },[q,linkedCode,domain,modality,complexity,status,outcomeFilter,page,revision,tieMin,tieMax,conferenceFrom,conferenceTo,expiryFrom,expiryTo,targetVenue,expiringSoon]);
  useEffect(()=>{
+  if(linkedCode&&linkedCode===q)return;
   const controller=new AbortController();
   const refresh=()=>void request<{items:FeasibilityNotice[]}>('/notices',{signal:controller.signal})
    .then(data=>{if(!controller.signal.aborted){setNotices(data.items);setInboxError('');}})
    .catch(()=>{if(!controller.signal.aborted)setInboxError('Could not load notifications.');});
   refresh();const timer=setInterval(refresh,30000);return()=>{controller.abort();clearInterval(timer);};
- },[revision]);
+ },[revision,linkedCode,Boolean(linkedCode&&linkedCode===q)]);
  const resetFilters=()=>{setQ('');setDomain('');setModality('');setComplexity('');setStatus('');setOutcomeFilter('');setTieMin('');setTieMax('');setConferenceFrom('');setConferenceTo('');setExpiryFrom('');setExpiryTo('');setTargetVenue('');setExpiringSoon(false);setPage(1);};
  const unread=notices.filter(n=>n.read_at===null).length;
  async function add(event:FormEvent<HTMLFormElement>){
