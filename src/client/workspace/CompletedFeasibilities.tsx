@@ -4,7 +4,9 @@ import {basisLabels} from '../../shared/study-publication';
 import {StudyPublication} from './StudyPublication';
 import {FeasibilityPlanning} from './FeasibilityPlanning';
 import {useEffect,useState,type FormEvent} from 'react';
-import {modalities,complexities,outcomes,type OutcomeTotals,type FeasibilityOutcome,type CompletedFeasibility,type FeasibilityNotice,type StudyComment,studyEmailText,studyEmailNeedsLinkOnly,linkOnlyStudyEmail} from '../../shared/feasibility-library';
+import {modalities,complexities,outcomes,staffQualities,type StaffQuality,type OutcomeTotals,type FeasibilityOutcome,type CompletedFeasibility,type FeasibilityNotice,type StudyComment,studyEmailText,studyEmailNeedsLinkOnly,linkOnlyStudyEmail} from '../../shared/feasibility-library';
+const staffQualityOptions=Object.entries(staffQualities).map(([value,label])=><option key={value} value={value}>{label}</option>);
+const rating=(r:CompletedFeasibility):StaffQuality=>r.staff_quality??(r.outcome==='unsuccessful'?'poor':'good');
 const outcomeOptions=Object.entries(outcomes).map(([value,label])=><option key={value} value={value}>{label}</option>);
 const root='/api/completed-feasibilities';
 async function request<T>(suffix='',init?:RequestInit):Promise<T>{
@@ -85,7 +87,7 @@ export function CompletedFeasibilities(){
   setError('');setBusy(true);
   try{
    if((event.nativeEvent as SubmitEvent).submitter?.getAttribute('value')!=='review'){
-    const result=await request<{projectCode:string;intakeReview:string[]}>('',json('POST',{quickImport:true,reportUrl,datasetUrl,excerpt:value(v,'excerpt')||undefined,title:value(v,'title').trim()||undefined,domain:value(v,'domain').trim()||undefined}));
+    const result=await request<{projectCode:string;intakeReview:string[]}>('',json('POST',{quickImport:true,staffQuality:value(v,'staffQuality'),reportUrl,datasetUrl,excerpt:value(v,'excerpt')||undefined,title:value(v,'title').trim()||undefined,domain:value(v,'domain').trim()||undefined}));
     setCreating(false);setPaste(false);setPdfText('');setPdfNote('');resetFilters();setQ(result.projectCode);setFeedback([result.projectCode+' added.',...result.intakeReview].join(' '));setRevision(x=>x+1);return;
    }
    const draft=await request<NonNullable<typeof intake>>('/report-intake',json('POST',{reportUrl,datasetUrl,excerpt:value(v,'excerpt')||undefined}));
@@ -115,7 +117,7 @@ export function CompletedFeasibilities(){
  useEffect(()=>{
   const controller=new AbortController();setLoading(true);setError('');
   const exactCode=linkedCode&&linkedCode===q;
-  const sp=new URLSearchParams({q:exactCode?'':q,domain,page:String(page)});if(exactCode)sp.set('projectCode',linkedCode);if(modality)sp.set('modality',modality);if(complexity)sp.set('complexity',complexity);if(status)sp.set('status',status);if(outcomeFilter)sp.set('outcome',outcomeFilter);for(const [key,val] of Object.entries({tieMin,tieMax,conferenceFrom,conferenceTo}))if(val)sp.set(key,val);
+  const sp=new URLSearchParams({q:exactCode?'':q,domain,page:String(page)});if(exactCode)sp.set('projectCode',linkedCode);if(modality)sp.set('modality',modality);if(complexity)sp.set('complexity',complexity);if(status)sp.set('status',status);if(outcomeFilter)sp.set('staffQuality',outcomeFilter);for(const [key,val] of Object.entries({tieMin,tieMax,conferenceFrom,conferenceTo}))if(val)sp.set(key,val);
   for(const [key,val] of Object.entries({expiryFrom,expiryTo,targetVenue}))if(val)sp.set(key,val);if(expiringSoon)sp.set('expiringSoon','true');
   const timer=setTimeout(()=>{if(exactCode){setNativeReports([]);setNativeNext(false);setNativeError('');}else void request<{items:typeof nativeReports;hasNext:boolean}>('/native-reports?'+sp,{signal:controller.signal}).then(data=>{if(!controller.signal.aborted){setNativeReports(data.items);setNativeNext(data.hasNext);setNativeError('');}}).catch(()=>{if(!controller.signal.aborted){setNativeReports([]);setNativeNext(false);setNativeError('Could not load native reports.');}});
   const load=async()=>{
@@ -184,18 +186,18 @@ export function CompletedFeasibilities(){
   setBusy(true);setError('');setFeedback('');
   try{
    await request('/'+selected.id+'/assignment',json('PATCH',{studentName,revision:selected.revision,comment:value(form,'comment')}));
-   setFeedback(studentName?'Assigned '+selected.project_code+'.':selected.project_code+(selected.outcome==='unsuccessful'?' was released and remains available for reference.':' is available again.'));
+   setFeedback(studentName?'Assigned '+selected.project_code+'.':selected.project_code+(rating(selected)!=='good'?' was released and remains available for reference.':' is available again.'));
    setSelected(null);setRevision(x=>x+1);
   }catch(e){setError(message(e));}finally{setBusy(false);}
  }
  async function saveOutcome(event:FormEvent<HTMLFormElement>){
   event.preventDefault();if(!editingOutcome)return;
-  const form=new FormData(event.currentTarget);const outcome=form.get('outcome') as FeasibilityOutcome;
-  if(outcome===editingOutcome.outcome&&!value(form,'comment')){setEditingOutcome(null);return;}
+  const form=new FormData(event.currentTarget);const staffQuality=form.get('staffQuality') as StaffQuality;
+  if(staffQuality===rating(editingOutcome)&&!value(form,'comment')){setEditingOutcome(null);return;}
   setBusy(true);setError('');setFeedback('');
   try{
-   await request('/'+editingOutcome.id+'/outcome',json('PATCH',{outcome,revision:editingOutcome.revision,comment:value(form,'comment')}));
-   setFeedback(editingOutcome.project_code+' marked '+outcomes[outcome]+'.');
+   await request('/'+editingOutcome.id+'/outcome',json('PATCH',{staffQuality,revision:editingOutcome.revision,comment:value(form,'comment')}));
+   setFeedback(editingOutcome.project_code+' marked '+staffQualities[staffQuality]+'.');
    setEditingOutcome(null);setPage(1);setRevision(x=>x+1);
   }catch(e){setError(message(e));}finally{setBusy(false);}
  }
@@ -229,9 +231,10 @@ export function CompletedFeasibilities(){
      {(pdfReading||pdfNote)&&<p role="status">{pdfReading?'Reading PDF…':pdfNote}</p>}
      <label>Report excerpt<textarea name="excerpt" maxLength={16000} value={pdfText} onChange={e=>setPdfText(e.target.value)}/></label>
     </>}
+    <label>Staff rating<select name="staffQuality" required defaultValue=""><option value="" disabled>Choose Good, Poor, Failed, or Weak</option>{staffQualityOptions}</select></label>
     <details><summary>Enter title or category (optional)</summary><label>Project title<input name="title" maxLength={160}/></label><label>Category<input name="domain" maxLength={80}/></label></details>
     <button className="primary" disabled={busy||pdfReading}>{busy?'Working…':'Submit feasibility'}</button>
-    <button className="quiet" type="submit" value="review" disabled={busy||pdfReading}>Review before submitting</button>
+    <button className="quiet" type="submit" value="review" formNoValidate disabled={busy||pdfReading}>Review before submitting</button>
     <button className="quiet" type="button" disabled={busy} onClick={()=>{setError('');setManual(true);}}>Use manual entry</button>
    </form>}
   {creating&&(manual||intake)&&<form className="panel" onSubmit={add} aria-label="Add completed study">
@@ -284,7 +287,7 @@ export function CompletedFeasibilities(){
    <label>Complexity<select value={complexity} onChange={e=>{setComplexity(e.target.value);setPage(1);}}><option value="">All complexity levels</option>{complexities.map(c=><option key={c}>{c}</option>)}</select></label>
    <label>Domain<input value={domain} maxLength={80} onChange={e=>{setDomain(e.target.value);setPage(1);}} placeholder="All domains"/></label>
    <label>Status<select aria-label="Assignment status" value={status} onChange={e=>{setStatus(e.target.value);setPage(1);}}><option value="">All statuses</option><option value="available">Ready to assign</option><option value="assigned">Assigned</option></select></label>
-   <label>Outcome<select aria-label="Filter by outcome" value={outcomeFilter} onChange={e=>{setOutcomeFilter(e.target.value);setPage(1);}}><option value="">All outcomes</option>{outcomeOptions}</select></label>
+   <label>Outcome<select aria-label="Filter by staff rating" value={outcomeFilter} onChange={e=>{setOutcomeFilter(e.target.value);setPage(1);}}><option value="">All ratings</option>{staffQualityOptions}</select></label>
    <label>Minimum legacy TIE (months)<input type="number" min="0.1" max="120" step="any" value={tieMin} onChange={e=>{setTieMin(e.target.value);setPage(1);}}/></label>
    <label>Maximum legacy TIE (months)<input type="number" min="0.1" max="120" step="any" value={tieMax} onChange={e=>{setTieMax(e.target.value);setPage(1);}}/></label>
    <label>Conference deadline from<input type="date" value={conferenceFrom} onChange={e=>{setConferenceFrom(e.target.value);setPage(1);}}/></label>
@@ -308,15 +311,15 @@ export function CompletedFeasibilities(){
   </form>}
   {editingOutcome&&<form className="panel" onSubmit={saveOutcome} aria-label="Edit outcome" key={editingOutcome.id}>
    <h2>Edit outcome</h2><p>{editingOutcome.title} · {editingOutcome.project_code}</p>
-   <label>Outcome<select name="outcome" aria-label="Outcome" defaultValue={editingOutcome.outcome} disabled={busy}>{outcomeOptions}</select></label>
+   <label>Staff rating<select name="staffQuality" defaultValue={rating(editingOutcome)} disabled={busy}>{staffQualityOptions}</select></label>
    <label>Comment on this update<textarea name="comment" maxLength={1200}/></label>
-   <p className="muted">Unsuccessful studies stay searchable for reference and cannot be newly assigned. This does not release existing assignments.</p>
+   <p className="muted">Poor, Failed, and Weak studies stay searchable for reference and cannot be newly assigned. This does not release existing assignments.</p>
    <div className="toolbar"><button className="primary" disabled={busy}>{busy?'Saving…':'Save outcome'}</button><button type="button" className="quiet" disabled={busy} onClick={()=>setEditingOutcome(null)}>Cancel</button></div>
   </form>}
   {selected&&<form className="panel" onSubmit={assign} aria-label="Student assignment">
    <h2>{selected.student_name?'Release assignment':'Assign to a student'}</h2>
    <p>{selected.title} · {selected.project_code}</p>
-   {selected.student_name?<p>Release the assignment for <strong>{selected.student_name}</strong>{selected.outcome==='unsuccessful'?'?':' and make this study available again?'}</p>:<label>Student name<input name="student" required maxLength={120}/></label>}
+   {selected.student_name?<p>Release the assignment for <strong>{selected.student_name}</strong>{rating(selected)!=='good'?'?':' and make this study available again?'}</p>:<label>Student name<input name="student" required maxLength={120}/></label>}
    <label>Comment on this update<textarea name="comment" maxLength={1200}/></label>
    <p className="muted">This records the assignment in Feasibility only. It does not contact the student or give them file access.</p>
    <div className="toolbar"><button className="primary" disabled={busy}>{selected.student_name?'Release assignment':'Confirm assignment'}</button><button type="button" className="quiet" disabled={busy} onClick={()=>setSelected(null)}>Cancel</button></div>
@@ -324,19 +327,19 @@ export function CompletedFeasibilities(){
   {publication&&<StudyPublication key={publication.id} project={publication} close={()=>setPublication(null)} changed={()=>setRevision(x=>x+1)}/>}
   {planning&&<FeasibilityPlanning key={planning.id} project={planning} close={()=>setPlanning(null)} saved={()=>{setPlanning(null);setPublication(null);setFeedback(planning.project_code+' planning saved.');setRevision(x=>x+1);}}/>}
   {!loading&&totals&&<section className="panel" aria-label="Completed project totals"><strong>Listed projects matching filters</strong>
-   <p className="muted">{totals.successful} Successful · {totals.unsuccessful} Unsuccessful · {totals.not_assessed} Not assessed</p></section>}
+   <p className="muted">{totals.successful+totals.unsuccessful+totals.not_assessed} projects</p></section>}
   {loading?<p role="status">Loading studies…</p>:!items.length?<p className="panel muted">No completed studies match these filters.</p>:<div className="table-wrap"><table><thead>
    <tr><th>Project</th><th>Domain &amp; modality</th><th>Materials</th><th>Outcome</th><th>Assignment</th><th>Actions</th></tr></thead><tbody>
    {items.map(r=><tr key={r.id}><td><strong>{r.title}</strong><p className="muted">{r.project_code}</p>{r.summary&&<p>{r.summary}</p>}{(r.comment_count??0)>0&&<p className="muted">{r.comment_count} update comment(s)</p>}{r.keywords&&<details><summary>Search keywords</summary><p>{r.keywords.split(' ').join(' · ')}</p></details>}{r.performed_by&&<p>Feasibility by {r.performed_by}</p>}{r.tie_months!==null&&r.tie_months!==undefined&&<p>Legacy estimate: {r.tie_months} {r.tie_months===1?'month':'months'}</p>}
     {r.effective_expiry&&<p><strong>TIE expiry:</strong> <time dateTime={r.effective_expiry}>{r.effective_expiry}</time></p>}{(r.staff_venue||r.model_venue)&&<p>Target venue: {r.staff_venue??r.model_venue}{r.staff_venue&&r.model_venue&&r.staff_venue!==r.model_venue?' · Automator: '+r.model_venue:''}</p>}{r.email_total>0&&<div><p className="muted">Email: {r.email_accepted}/{r.email_total} accepted by mail service{r.email_issue>0?' · '+r.email_issue+' need checking':''}.</p>
      {r.email_accepted+r.email_issue<r.email_total&&<button className="quiet" type="button" onClick={()=>setRevision(x=>x+1)}>Refresh email status</button>}</div>}</td><td>{r.domain}<p className="muted">{(r.modalities??[r.modality]).join(' · ')}</p>{r.complexity&&<p className="muted">Complexity: {r.complexity}</p>}</td>
     <td><a href={r.report_url} target="_blank" rel="noopener noreferrer">Report</a>{' · '}<a href={r.dataset_url} target="_blank" rel="noopener noreferrer">Dataset</a>{linked(r.resource_links).length>0&&<ul>{linked(r.resource_links).map((l,i)=><li key={i}><a href={l.url} target="_blank" rel="noopener noreferrer">{l.label}</a></li>)}</ul>}<TeacherPrep project={r}/></td>
-    <td>{outcomes[r.outcome]}</td><td>{r.student_name?'Assigned to '+r.student_name:r.outcome==='unsuccessful'?'Reference only':'Available'}{!r.student_name&&r.outcome==='successful'&&<PitchStatus id={r.id} source="staff" value={r.pitch_status??null} onSaved={()=>setRevision(x=>x+1)}/>}</td>
-    <td>{(r.student_name||r.outcome!=='unsuccessful')&&<button className="quiet" type="button" disabled={busy} aria-label={(r.student_name?'Release ':'Assign ')+r.title} onClick={()=>{setSelected(r);setPlanning(null);setPublication(null);setEditingOutcome(null);setCreating(false);setDetails(null);setError('');}}>{r.student_name?'Release':'Assign'}</button>}
+    <td>{staffQualities[rating(r)]}</td><td>{r.student_name?'Assigned to '+r.student_name:rating(r)!=='good'?'Reference only':'Available'}{!r.student_name&&rating(r)==='good'&&<PitchStatus id={r.id} source="staff" value={r.pitch_status??null} onSaved={()=>setRevision(x=>x+1)}/>}</td>
+    <td>{(r.student_name||rating(r)==='good')&&<button className="quiet" type="button" disabled={busy} aria-label={(r.student_name?'Release ':'Assign ')+r.title} onClick={()=>{setSelected(r);setPlanning(null);setPublication(null);setEditingOutcome(null);setCreating(false);setDetails(null);setError('');}}>{r.student_name?'Release':'Assign'}</button>}
     <button className="quiet" type="button" disabled={busy} aria-label={'Edit details for '+r.title} onClick={()=>{setDetails(r);setPlanning(null);setPublication(null);setSelected(null);setEditingOutcome(null);setCreating(false);setError('');}}>Edit details</button>
     <button className="quiet" type="button" disabled={busy} aria-label={'Edit outcome for '+r.title} onClick={()=>{setEditingOutcome(r);setPlanning(null);setPublication(null);setSelected(null);setCreating(false);setDetails(null);setError('');}}>Edit outcome</button>
     <button className="quiet" type="button" aria-label={'TIE and publication for '+r.title} onClick={()=>{setPlanning(null);setPublication(r);setEditingOutcome(null);setSelected(null);setCreating(false);setDetails(null);setError('');}}>TIE &amp; publication</button>
-    {r.outcome==='successful'&&<button className="quiet" type="button" disabled={busy} aria-label={'Plan '+r.title} onClick={()=>{setPublication(null);setPlanning(r);setEditingOutcome(null);setSelected(null);setCreating(false);setDetails(null);setError('');}}>Plan TIE &amp; conferences</button>}</td></tr>)}</tbody></table></div>}
+    {rating(r)==='good'&&<button className="quiet" type="button" disabled={busy} aria-label={'Plan '+r.title} onClick={()=>{setPublication(null);setPlanning(r);setEditingOutcome(null);setSelected(null);setCreating(false);setDetails(null);setError('');}}>Plan TIE &amp; conferences</button>}</td></tr>)}</tbody></table></div>}
   {nativeError&&<p role="status">{nativeError}</p>}
   {!loading&&nativeReports.length>0&&<section className="panel" aria-label="Native feasibility reports"><h2>Successful runs not yet listed</h2><p className="muted">These reports keep their existing access. The owner can add a study to the library using its existing ID.</p>
    <ul>{nativeReports.map(r=><li key={r.id}><strong>{r.code}</strong>{' · '}{r.name}{' · '}<a href={'/api/feasibility/runs/'+encodeURIComponent(r.id)+'/deliverables/feasibility-report.pdf'}>PDF report</a>

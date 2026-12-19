@@ -440,11 +440,11 @@ describe('TIE and publication',()=>{
 it('saves two links in one step, attributes to the signed-in user, and optionally queues one link-only group notice',async()=>{
  const {send,env,sqlite}=scenario({send:async()=>({messageId:'fixture'})} as unknown as Env['STUDY_EMAIL']);
  env.COMPLETED_STUDY_UPLOAD_NOTIFY_TO='feasibility-uploads@pyxeda.ai';
- const added=await send('','POST',{quickImport:true,reportUrl:'https://docs.google.com/document/d/example-document-id/edit',datasetUrl:'https://example.test/dataset',excerpt:'Project title: EdTech Fixture\nModalities: Image, Text\nTIE basis: one public dataset + machine learning'});
+ const added=await send('','POST',{quickImport:true,staffQuality:"good",reportUrl:'https://docs.google.com/document/d/example-document-id/edit',datasetUrl:'https://example.test/dataset',excerpt:'Project title: EdTech Fixture\nModalities: Image, Text\nTIE basis: one public dataset + machine learning'});
  expect(added.status).toBe(201);
  const body=await added.json() as {id:string;emailQueued:number};
  expect(body.emailQueued).toBe(1);
- const duplicate=await send('','POST',{quickImport:true,reportUrl:'https://docs.google.com/document/d/example-document-id/edit',datasetUrl:'https://example.test/dataset',excerpt:'Duplicate content'});
+ const duplicate=await send('','POST',{quickImport:true,staffQuality:"good",reportUrl:'https://docs.google.com/document/d/example-document-id/edit',datasetUrl:'https://example.test/dataset',excerpt:'Duplicate content'});
  expect(await duplicate.json()).toMatchObject({id:body.id,emailQueued:0});
  expect(sqlite.prepare('SELECT owner,title,tie_months,modalities_json FROM completed_feasibilities WHERE id=?').get(body.id)).toMatchObject({owner:'ops@example.test',title:'EdTech Fixture',tie_months:3,modalities_json:'["Image","Text"]'});
  expect(sqlite.prepare('SELECT recipient,approved_text FROM feasibility_email_outbox WHERE project_id=?').all(body.id)).toEqual([{recipient:'feasibility-uploads@pyxeda.ai',approved_text:null}]);
@@ -455,11 +455,29 @@ it('saves two links in one step, attributes to the signed-in user, and optionall
 
 it('keeps explicit upload title/category, saves staff corrections, and preserves them on duplicate submission',async()=>{
  const {send,sqlite}=scenario();
- const payload={quickImport:true,title:'My staff title',domain:'Manual category',reportUrl:'https://docs.google.com/document/d/example-document-id/edit',datasetUrl:'https://example.test/dataset',excerpt:'Project Title: Conflicting report title\nDomain: Astronomy & space science'};
+ const payload={quickImport:true,staffQuality:"good",title:'My staff title',domain:'Manual category',reportUrl:'https://docs.google.com/document/d/example-document-id/edit',datasetUrl:'https://example.test/dataset',excerpt:'Project Title: Conflicting report title\nDomain: Astronomy & space science'};
  const added=await send('','POST',payload);expect(added.status).toBe(201);
  const {id}=await added.json() as {id:string};
  expect(sqlite.prepare('SELECT title,domain FROM completed_feasibilities WHERE id=?').get(id)).toMatchObject({title:'My staff title',domain:'Manual category'});
  expect((await send('/'+id+'/details','PATCH',{revision:0,domain:'Corrected category'})).status).toBe(200);
  await send('','POST',{...payload,title:'Retry title'});
  expect(sqlite.prepare('SELECT title,domain FROM completed_feasibilities WHERE id=?').get(id)).toMatchObject({title:'My staff title',domain:'Corrected category'});
+});
+
+it('requires an explicit quick-upload rating, preserves historical assessment, and filters each rating',async()=>{
+ const {send,sqlite}=scenario();
+ const common={quickImport:true,reportUrl:'https://docs.google.com/document/d/example-document-id/edit',excerpt:'Project Title: Staff review fixture'};
+ for(const staffQuality of [undefined,'unknown'])expect((await send('','POST',{...common,datasetUrl:'https://example.test/invalid',staffQuality})).status).toBe(400);
+ for(const staffQuality of ['good','poor','failed','weak']){
+  const result=await send('','POST',{...common,datasetUrl:'https://example.test/'+staffQuality,staffQuality});
+  expect(result.status).toBe(201);const {id}=await result.json() as {id:string};
+  expect(sqlite.prepare('SELECT outcome,staff_quality FROM completed_feasibilities WHERE id=?').get(id)).toMatchObject({outcome:'not_assessed',staff_quality:staffQuality});
+  expect((await (await send('?staffQuality='+staffQuality)).json() as any).items.some((item:any)=>item.id===id&&item.staff_quality===staffQuality)).toBe(true);
+  if(staffQuality!=='good')expect((await send('/'+id+'/assignment','PATCH',{revision:0,studentName:'Student'})).status).toBe(409);
+ }
+ const legacy=await send('','POST',{title:'Unrated legacy',domain:'Fixture',modality:'Text',reportUrl:common.reportUrl,datasetUrl:'https://example.test/legacy'});
+ expect(legacy.status).toBe(201);const {id}=await legacy.json() as {id:string};
+ expect((await (await send('?staffQuality=good')).json() as any).items.some((item:any)=>item.id===id&&item.outcome==='not_assessed'&&item.staff_quality==='good')).toBe(true);
+ expect((await send('/'+id+'/outcome','PATCH',{revision:0,staffQuality:'weak'})).status).toBe(200);
+ expect(sqlite.prepare('SELECT outcome,staff_quality FROM completed_feasibilities WHERE id=?').get(id)).toMatchObject({outcome:'not_assessed',staff_quality:'weak'});
 });

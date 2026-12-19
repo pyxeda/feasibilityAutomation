@@ -1,3 +1,5 @@
+import {effectiveStaffQuality} from './staff-quality';
+import type {StaffQuality} from '../../shared/feasibility-library';
 import {tieExpiry,tieMonths} from './tie-calendar';
 import {daysAfter} from '../../shared/study-publication';
 import {feasibilityPlan,type FeasibilityPlan,type FeasibilityOutcome} from '../../shared/feasibility-library';
@@ -8,9 +10,9 @@ export async function changeWithComment(db:D1Database,statement:D1PreparedStatem
  .bind(crypto.randomUUID(),id,note.author.toLowerCase(),note.body,now)]);
  return result;
 }
-export async function updateOutcome(db:D1Database,id:string,outcome:FeasibilityOutcome,revision:number,now:string,note?:{body:string;author:string}){
- const statement=db.prepare('UPDATE completed_feasibilities SET outcome=?,updated_at=?,revision=revision+1 WHERE id=? AND revision=?')
-  .bind(outcome,now,id,revision);
+export async function updateOutcome(db:D1Database,id:string,outcome:FeasibilityOutcome|undefined,staffQuality:StaffQuality|undefined,revision:number,now:string,note?:{body:string;author:string}){
+ const statement=db.prepare('UPDATE completed_feasibilities SET outcome=COALESCE(?,outcome),staff_quality=?,updated_at=?,revision=revision+1 WHERE id=? AND revision=?')
+  .bind(outcome??null,staffQuality??null,now,id,revision);
  const result=await changeWithComment(db,statement,id,now,note);
  if(result.meta.changes)return 'saved';
  return await db.prepare('SELECT id FROM completed_feasibilities WHERE id=?').bind(id).first()?'stale':'missing';
@@ -21,18 +23,18 @@ export function decodePlan(value:string|null):FeasibilityPlan|null{
  try{const parsed=feasibilityPlan.safeParse(JSON.parse(value));return parsed.success?parsed.data:null;}catch{return null;}
 }
 export async function updatePlan(db:D1Database,id:string,plan:FeasibilityPlan,revision:number,now:string,note?:{body:string;author:string}){
- const statement=db.prepare("UPDATE completed_feasibilities SET planning_json=?,updated_at=?,revision=revision+1 WHERE id=? AND revision=? AND outcome='successful'")
+ const statement=db.prepare("UPDATE completed_feasibilities SET planning_json=?,updated_at=?,revision=revision+1 WHERE id=? AND revision=? AND "+effectiveStaffQuality('completed_feasibilities')+"='good'")
   .bind(JSON.stringify(plan),now,id,revision);
  const result=await changeWithComment(db,statement,id,now,note);
  if(result.meta.changes)return 'saved';
- const row=await db.prepare('SELECT outcome FROM completed_feasibilities WHERE id=?').bind(id).first<{outcome:string}>();
- return !row?'missing':row.outcome!=='successful'?'not_successful':'stale';
+ const row=await db.prepare('SELECT '+effectiveStaffQuality('completed_feasibilities')+' AS rating FROM completed_feasibilities WHERE id=?').bind(id).first<{rating:string}>();
+ return !row?'missing':row.rating!=='good'?'not_successful':'stale';
 }
 
 type StudyFilters=import('zod').output<typeof import('../../shared/feasibility-library').completedFeasibilityFilter>;
 type CompletedFeasibility=import('../../shared/feasibility-library').CompletedFeasibility;
 type OutcomeTotals=import('../../shared/feasibility-library').OutcomeTotals;
-const columns='id,project_code,title,modality,domain,report_url,dataset_url,summary,created_at,updated_at,student_name,outcome,revision,performed_by,tie_months,keywords,resource_links,modalities_json,complexity,submitted_at,pitch_status';
+const columns='id,project_code,title,modality,domain,report_url,dataset_url,summary,created_at,updated_at,student_name,outcome,revision,performed_by,tie_months,keywords,resource_links,modalities_json,complexity,submitted_at,pitch_status,'+effectiveStaffQuality('completed_feasibilities')+' AS staff_quality';
 const seedAnchor="coalesce(nullif(substr(completed_feasibilities.submitted_at,1,10),''),p.submission_date,legacy.anchor_date)";
 const tiedExpiry= "coalesce(p.override_expiry,p.effective_expiry,"+tieExpiry(seedAnchor,'p.tie_basis')+")";
 const libraryTIEExpiry="(SELECT "+tiedExpiry+" FROM feasibility_publication p LEFT JOIN staff_project_legacy_tie legacy ON legacy.project_id=p.project_id WHERE p.project_id=completed_feasibilities.id)";
@@ -77,7 +79,8 @@ export async function listCompletedStudies(db:D1Database,actor:string,f:StudyFil
  if(f.modality){filters.push("(CASE WHEN modalities_json IS NULL THEN modality=? ELSE EXISTS (SELECT 1 FROM json_each(modalities_json) m WHERE m.value=? UNION ALL SELECT 1 WHERE ?='Multimodal' AND json_array_length(modalities_json)>1) END)");args.push(f.modality,f.modality,f.modality);}
  if(f.complexity){filters.push('complexity=?');args.push(f.complexity);}
  if(f.domain){filters.push('instr(lower(domain),lower(?))>0');args.push(f.domain);}
- if(f.status)filters.push(f.status==='assigned'?'student_name IS NOT NULL':"student_name IS NULL AND outcome!='unsuccessful'");
+ if(f.status)filters.push(f.status==='assigned'?'student_name IS NOT NULL':"student_name IS NULL AND "+effectiveStaffQuality('completed_feasibilities')+"='good'");
+ if(f.staffQuality){filters.push(effectiveStaffQuality('completed_feasibilities')+'=?');args.push(f.staffQuality);}
  if(f.outcome){filters.push('outcome=?');args.push(f.outcome);}
  const where=filters.length?' WHERE '+filters.join(' AND '):'';
  const count=(extra:string)=>"(SELECT count(*) FROM feasibility_email_outbox e WHERE e.project_id=completed_feasibilities.id AND completed_feasibilities.owner=?"+extra+")";

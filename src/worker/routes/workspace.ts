@@ -1,3 +1,4 @@
+import {effectiveStaffQuality} from '../repositories/staff-quality';
 import {sourceCitations} from '../adapters/dataset-citations';
 import {pitchStatus} from '../../shared/pitch-status';
 import {inspectDatasetTask,previewDatasetLiterature} from '../services/dataset-task';
@@ -37,7 +38,7 @@ workspace.patch('/pitch-status/:source/:id',async c=>{
  const id=c.req.param('id'),repo=new WorkspaceService(c.env).repo;
  // The source enum selects static SQL; updating provenance never touches assignment, outcome or email.
  const table=source==='staff'?'completed_feasibilities':'dataset_projects';
- const guard=source==='staff'?"student_name IS NULL AND outcome='successful'":"NULLIF(TRIM(assigned_to),'') IS NULL AND archived_at IS NULL AND stage='completed' AND feasibility='good'";
+ const guard=source==='staff'?"student_name IS NULL AND "+effectiveStaffQuality('completed_feasibilities')+"='good'":"NULLIF(TRIM(assigned_to),'') IS NULL AND archived_at IS NULL AND stage='completed' AND feasibility='good'";
  const saved=await repo.run('UPDATE '+table+' SET pitch_status=? WHERE id=? AND '+guard,status,id);
  if(saved.meta.changes)return c.json({id,pitchStatus:status});
  if(await repo.first('SELECT id FROM '+table+' WHERE id=?',id))return fail('Only unassigned successful studies can change pitch status. Refresh and try again.',409);

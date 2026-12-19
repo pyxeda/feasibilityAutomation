@@ -1,5 +1,6 @@
+import {effectiveStaffQuality} from '../repositories/staff-quality';
 import {fetchReportText,reportDraft} from '../services/report-intake';
-import {reportIntakeInput} from '../../shared/feasibility-library';
+import {reportIntakeInput,staffQualitySchema} from '../../shared/feasibility-library';
 import {expiryDate,tieBases} from '../../shared/study-publication';
 import {studyPublication} from './study-publication';
 import {Hono} from 'hono';
@@ -35,7 +36,9 @@ feasibilityLibrary.post('/',async c=>{
  let intakeReview:string[]=[];
  const isQuick=submitted?.quickImport===true;
  if(isQuick){
-  const {quickImport:_,...links}=submitted;
+  const {quickImport:_,staffQuality,...links}=submitted;
+  const rating=staffQualitySchema.safeParse(staffQuality);
+  if(!rating.success)return c.json({error:'Choose Good, Poor, Failed, or Weak before submitting a quick upload.'},400);
   const quick=reportIntakeInput.safeParse(links);
   if(!quick.success)return c.json({error:quick.error.issues[0]?.message??'Check the links.'},400);
   const {reportUrl,datasetUrl,excerpt,title,domain}=quick.data;
@@ -45,7 +48,7 @@ feasibilityLibrary.post('/',async c=>{
   const named=title?reportDraft(title,interests.results.map(row=>row.name)).domain:'';
   intakeReview=[...(!draft?['Report link saved. The app could not read it without sign-in; edit the study to add metadata.']:[]),
    ...(!title&&!draft?.title?['Title needs review.']:[]),...(!domain&&!draft?.domain&&!named?['Category needs review.']:[]),...(!draft?.modalities.length?['Modality needs review.']:[]),...(!draft?.basis?['TIE needs review.']:[])];
-  submitted={reportUrl,datasetUrl,title:title||draft?.title||'Untitled uploaded feasibility',domain:domain||draft?.domain||named||'Uncategorized',modalities:draft?.modalities.length?draft.modalities:['Other'],summary:draft?.summary||'',
+  submitted={reportUrl,datasetUrl,staffQuality:rating.data,title:title||draft?.title||'Untitled uploaded feasibility',domain:domain||draft?.domain||named||'Uncategorized',modalities:draft?.modalities.length?draft.modalities:['Other'],summary:draft?.summary||'',
    performedBy:draft?.performedBy||'',tieBasis:draft?.basis??undefined,tieEvidence:draft?.basisEvidence??'',tieMonths:draft?.basis?tieBases[draft.basis]:null};
  }
  if(!isQuick&&submitted&&typeof submitted==='object'){
@@ -94,8 +97,8 @@ feasibilityLibrary.post('/',async c=>{
  const selected=input.modalities??[input.modality!];
  const primary=selected.length>1?'Multimodal':selected[0];
  const keywords=studyKeywords(input.title,input.domain,selected.join(' '),input.summary,input.reportText,input.uploadedReport?.content??'');
- statements.push(db.prepare('INSERT INTO completed_feasibilities (id,project_code,title,modality,domain,report_url,dataset_url,summary,outcome,owner,created_at,updated_at,performed_by,tie_months,keywords,resource_links,modalities_json,complexity,submitted_at) SELECT ?,'+codeExpr+',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM feasibility_project_ids WHERE code=? AND (study_id IS NOT NULL OR (run_id IS NOT NULL AND reserved_by<>?))) AND (?=0 OR EXISTS (SELECT 1 FROM feasibility_project_ids WHERE code=? AND study_id IS NULL)) AND (?=0 OR EXISTS (SELECT 1 FROM feasibility_project_ids WHERE allocation=?)) ON CONFLICT(project_code) DO NOTHING')
-  .bind(id,supplied,input.title,primary,input.domain,reportUrl,input.datasetUrl,input.summary,input.outcome,actor,now,now,input.performedBy,input.tieMonths,keywords,JSON.stringify(input.resources),JSON.stringify(selected),input.complexity??null,now,input.projectCode??'',actor,Number(reserved),input.projectCode??'',Number(isQuick),id));
+ statements.push(db.prepare('INSERT INTO completed_feasibilities (id,project_code,title,modality,domain,report_url,dataset_url,summary,outcome,owner,created_at,updated_at,performed_by,tie_months,keywords,resource_links,modalities_json,complexity,submitted_at,staff_quality) SELECT ?,'+codeExpr+',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM feasibility_project_ids WHERE code=? AND (study_id IS NOT NULL OR (run_id IS NOT NULL AND reserved_by<>?))) AND (?=0 OR EXISTS (SELECT 1 FROM feasibility_project_ids WHERE code=? AND study_id IS NULL)) AND (?=0 OR EXISTS (SELECT 1 FROM feasibility_project_ids WHERE allocation=?)) ON CONFLICT(project_code) DO NOTHING')
+  .bind(id,supplied,input.title,primary,input.domain,reportUrl,input.datasetUrl,input.summary,input.outcome,actor,now,now,input.performedBy,input.tieMonths,keywords,JSON.stringify(input.resources),JSON.stringify(selected),input.complexity??null,now,input.staffQuality??null,input.projectCode??'',actor,Number(reserved),input.projectCode??'',Number(isQuick),id));
  if(input.tieBasis){
   const day=now.slice(0,10),expiry=expiryDate(day,input.tieBasis);
   statements.push(db.prepare('INSERT INTO feasibility_publication(project_id,submission_date,tie_basis,calculated_expiry,effective_expiry,evidence) SELECT id,?,?,?,?,? FROM completed_feasibilities WHERE id=?')
@@ -190,7 +193,7 @@ feasibilityLibrary.get('/:id/plan',async c=>{
  const row=await c.env.DB.prepare('SELECT revision,outcome,planning_json FROM completed_feasibilities WHERE id=?')
   .bind(c.req.param('id')).first<{revision:number;outcome:string;planning_json:string|null}>();
  if(!row)return c.json({error:'Project not found.'},404);
- if(row.outcome!=='successful')return c.json({error:'Planning is available for Successful projects.'},409);
+ if(row.outcome!=='successful')return c.json({error:'Planning is available for Good projects.'},409);
  return c.json({revision:row.revision,plan:decodePlan(row.planning_json)});
 });
 feasibilityLibrary.patch('/:id/plan',async c=>{
@@ -201,15 +204,15 @@ feasibilityLibrary.patch('/:id/plan',async c=>{
  if(plan.conferences.some(v=>v.verifiedOn&&v.verifiedOn>today))return c.json({error:'Verification cannot be dated in the future.'},400);
  const state=await updatePlan(c.env.DB,c.req.param('id'),plan,revision,new Date().toISOString(),{body:comment,author:c.get('identity').email});
  if(state==='missing')return c.json({error:'Project not found.'},404);
- if(state==='not_successful')return c.json({error:'Planning is available for Successful projects.'},409);
+ if(state==='not_successful')return c.json({error:'Planning is available for Good projects.'},409);
  if(state==='stale')return c.json({error:'This study changed. Close planning, refresh the list, and reopen it.'},409);
  return c.json({ok:true,revision:revision+1});
 });
 feasibilityLibrary.patch('/:id/outcome',async c=>{
  const parsed=completedFeasibilityOutcome.safeParse(await c.req.json());
  if(!parsed.success)return c.json({error:'Choose a valid outcome.'},400);
- const {outcome,revision,comment}=parsed.data,id=c.req.param('id');
- const state=await updateOutcome(c.env.DB,id,outcome,revision,new Date().toISOString(),{body:comment,author:c.get('identity').email});
+ const {outcome,staffQuality,revision,comment}=parsed.data,id=c.req.param('id');
+ const state=await updateOutcome(c.env.DB,id,outcome,staffQuality,revision,new Date().toISOString(),{body:comment,author:c.get('identity').email});
  if(state==='stale')return c.json({error:'This study changed. Refresh the list before trying again.'},409);
  if(state==='missing')return c.json({error:'Project not found.'},404);
  return c.json({ok:true,revision:revision+1});
@@ -218,12 +221,12 @@ feasibilityLibrary.patch('/:id/assignment',async c=>{
  const parsed=completedFeasibilityAssignment.safeParse(await c.req.json());
  if(!parsed.success)return c.json({error:'Provide a student name or release the current assignment.'},400);
  const {studentName,revision,comment}=parsed.data,id=c.req.param('id'),db=c.env.DB,now=new Date().toISOString();
- const statement=db.prepare('UPDATE completed_feasibilities SET student_name=?,assigned_by=?,assigned_at=?,updated_at=?,revision=revision+1 WHERE id=? AND revision=? AND '+(studentName===null?'student_name IS NOT NULL':"student_name IS NULL AND outcome!='unsuccessful'"))
+ const statement=db.prepare('UPDATE completed_feasibilities SET student_name=?,assigned_by=?,assigned_at=?,updated_at=?,revision=revision+1 WHERE id=? AND revision=? AND '+(studentName===null?'student_name IS NOT NULL':"student_name IS NULL AND "+effectiveStaffQuality('completed_feasibilities')+"='good'"))
   .bind(studentName,studentName===null?null:c.get('identity').email,studentName===null?null:now,now,id,revision);
  const result=await changeWithComment(db,statement,id,now,{body:comment,author:c.get('identity').email});
  if(!result.meta.changes){
-  const exists=await db.prepare('SELECT outcome FROM completed_feasibilities WHERE id=?').bind(id).first<{outcome:string}>();
-  if(exists?.outcome==='unsuccessful'&&studentName!==null)return c.json({error:'Unsuccessful studies are retained for reference and cannot be assigned.'},409);
+  const exists=await db.prepare('SELECT '+effectiveStaffQuality('completed_feasibilities')+' AS rating FROM completed_feasibilities WHERE id=?').bind(id).first<{rating:string}>();
+  if((exists&&exists.rating!=='good')&&studentName!==null)return c.json({error:'Only Good studies can be newly assigned; other ratings stay available for reference.'},409);
   return exists?c.json({error:'The study or assignment changed. Refresh before trying again.'},409):c.json({error:'Project not found.'},404);
  }
  return c.json({ok:true,revision:revision+1});

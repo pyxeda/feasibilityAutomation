@@ -7,6 +7,9 @@ const modalityList=z.array(z.enum(modalities)).min(1,'Choose at least one modali
 const classificationFields={modalities:modalityList.optional(),complexity:z.enum(complexities).nullable().optional()};
 export type FeasibilityComplexity=(typeof complexities)[number];
 export const outcomes={successful:'Successful',unsuccessful:'Unsuccessful',not_assessed:'Not assessed'} as const;
+export const staffQualities={good:'Good',poor:'Poor',failed:'Failed',weak:'Weak'} as const;
+export const staffQualitySchema=z.enum(['good','poor','failed','weak']);
+export type StaffQuality=z.infer<typeof staffQualitySchema>;
 const outcomeSchema=z.enum(['successful','unsuccessful','not_assessed']);
 export type FeasibilityOutcome=z.infer<typeof outcomeSchema>;
 const text=(max:number)=>z.string().trim().min(1).max(max);
@@ -59,14 +62,14 @@ export const completedFeasibilityInput=z.object({
  projectCode:z.string().trim().min(3).max(64).regex(/^[a-z0-9][a-z0-9_-]*$/i,'Use letters, numbers, hyphens or underscores.').transform(s=>s.toUpperCase()).optional(),
  title:text(160),modality:z.enum(modalities).optional(),...classificationFields,domain:text(80),reportUrl:report.optional(),datasetUrl:dataset,
  uploadedReport:z.object({filename:text(100).regex(/^[\w .()-]+\.(txt|md)$/i,'Choose a .txt or .md file with a simple name.'),content:z.string().min(1).max(16000).refine(s=>!!s.trim(),'The report must contain text.')}).strict().optional(),
- outcome:outcomeSchema.default('not_assessed'),summary:z.string().trim().max(1600).default(''),
+ staffQuality:staffQualitySchema.optional(),outcome:outcomeSchema.default('not_assessed'),summary:z.string().trim().max(1600).default(''),
  ...attributionFields,tieBasis:tieBasis.optional(),tieEvidence:z.string().trim().max(600).default(''),notify:emailList,emailNotify:emailList,comment:studyComment,reportText,resources:resources.default([]),
  emailMode:z.enum(['link','details']).default('link'),emailPreview:z.string().max(6000).optional(),skipEmailPreview:z.boolean().optional(),
 }).strict().refine(v=>Boolean(v.modalities||v.modality),'Choose at least one modality.').refine(v=>!(v.reportUrl&&v.uploadedReport),'Enter a Google Doc link or upload a report, not both.').refine(v=>!v.tieBasis||!!v.tieEvidence,'Record the evidence for the selected TIE basis.');
 export const completedFeasibilityFilter=z.object({
  projectCode:z.string().trim().min(1).max(64).regex(/^[a-z0-9][a-z0-9_-]*$/i).optional(),q:z.string().trim().max(120).default(''),modality:z.enum(modalities).optional(),complexity:z.enum(complexities).optional(),
  domain:z.string().trim().max(80).default(''),status:z.enum(['available','assigned']).optional(),
- outcome:outcomeSchema.optional(),tieMin:z.coerce.number().min(0.1).max(120).optional(),tieMax:z.coerce.number().min(0.1).max(120).optional(),
+ staffQuality:staffQualitySchema.optional(),outcome:outcomeSchema.optional(),tieMin:z.coerce.number().min(0.1).max(120).optional(),tieMax:z.coerce.number().min(0.1).max(120).optional(),
  conferenceFrom:date.optional(),conferenceTo:date.optional(),expiryFrom:date.optional(),expiryTo:date.optional(),expiringSoon:z.enum(['true']).optional(),targetVenue:z.string().trim().max(120).optional(),page:z.coerce.number().int().min(1).max(10000).default(1),
 }).refine(f=>f.tieMin===undefined||f.tieMax===undefined||f.tieMin<=f.tieMax,'Minimum TIE must not exceed maximum TIE.')
 .refine(f=>!f.conferenceFrom||!f.conferenceTo||f.conferenceFrom<=f.conferenceTo,'Start date must not be after the end date.')
@@ -74,11 +77,11 @@ export const completedFeasibilityFilter=z.object({
 export const completedFeasibilityAssignment=z.object({
  studentName:text(120).nullable(),revision:z.number().int().nonnegative(),comment:studyComment,
 }).strict();
-export const completedFeasibilityOutcome=z.object({outcome:outcomeSchema,revision:z.number().int().nonnegative(),comment:studyComment}).strict();
+export const completedFeasibilityOutcome=z.object({outcome:outcomeSchema.optional(),staffQuality:staffQualitySchema.optional(),revision:z.number().int().nonnegative(),comment:studyComment}).strict().refine(x=>Boolean(x.outcome)!==Boolean(x.staffQuality));
 export type CompletedFeasibility={
  pitch_status?:import('./pitch-status').PitchStatus|null;
  id:string;project_code:string;title:string;modality:string;domain:string;report_url:string;dataset_url:string;
- summary:string;created_at:string;updated_at:string;student_name:string|null;outcome:FeasibilityOutcome;revision:number;performed_by:string;tie_months:number|null;
+ summary:string;created_at:string;updated_at:string;student_name:string|null;outcome:FeasibilityOutcome;staff_quality?:StaffQuality;revision:number;performed_by:string;tie_months:number|null;
  effective_expiry?:string|null; model_venue?:string|null; staff_venue?:string|null; submitted_at?:string|null;
  modalities?: (typeof modalities)[number][]; complexity?:FeasibilityComplexity|null;
  keywords?:string;resource_links?:string;comment_count?:number;email_total:number;email_accepted:number;email_issue:number;plan?:FeasibilityPlan|null;

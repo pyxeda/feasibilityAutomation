@@ -59,9 +59,9 @@ describe('shared dataset workflow',()=>{
   await add('staff-linked','WORKSHOP-5','Plants','successful',null);
   f.sqlite.exec("UPDATE feasibility_project_ids SET run_id='linked-run' WHERE code='WORKSHOP-5'");
   const matrix=await (await f.request('/dashboard')).json() as any;
-  expect(matrix.rows.find((row:any)=>row.subject==='Plants')).toMatchObject({total:5,unassigned_good:1,assigned_good:1,poor:1,unprocessed:1,in_progress:1});
+  expect(matrix.rows.find((row:any)=>row.subject==='Plants')).toMatchObject({total:5,unassigned_good:2,assigned_good:1,poor:1,unprocessed:0,in_progress:1});
   const ready=await (await f.request('/dashboard/datasets?subject=Plants&state=unassigned_good')).json() as any;
-  expect(ready.datasets).toEqual([expect.objectContaining({id:'staff-ready',project_code:'WORKSHOP-1',subject_area:'Plants',source:'staff',accuracy:null})]);
+  expect(ready.datasets).toEqual([expect.objectContaining({id:'staff-ready',project_code:'WORKSHOP-1',subject_area:'Plants',source:'staff',accuracy:null}),expect.objectContaining({id:'staff-unknown',staff_quality:'good',feasibility:'not_assessed'})]);
   const all=await (await f.request('/dashboard/datasets?subject=Plants')).json() as any;
   expect(all.total).toBe(5);
   expect(all.datasets).toContainEqual(expect.objectContaining({id:p.id,project_code:'WORKSHOP-5',library_study_id:'staff-linked',source:'automator'}));
@@ -975,9 +975,21 @@ it('finds all Biology outcomes and retains a linked staff category and title wit
  await add('540a3149-b4f0-4e5a-a8fb-14926154ed54','FEAS-5E8CF90D-E477','Image Processing','Verified staff topic');
  await add('unrelated-staff','STAFF-OTHER','Image Processing','Unrelated project');
  const summary=await (await f.request('/dashboard')).json() as any;
- expect(summary.rows.find((r:any)=>r.subject==='Biology & drug discovery')).toMatchObject({total:3,weak:1,unprocessed:1,unassigned_good:1});
+ expect(summary.rows.find((r:any)=>r.subject==='Biology & drug discovery')).toMatchObject({total:3,weak:1,unprocessed:0,unassigned_good:2});
  const resp=await (await f.request('/dashboard/datasets?subject=Biology&q=STAFF-BIOLOGY')).json() as any;
  expect(resp.total).toBe(1);
  expect(resp.datasets[0]).toMatchObject({id:'biology-linked',linked_study_title:'Staff project title',project_code:'STAFF-BIOLOGY'});
  expect((await f.service.repo.first("SELECT domain FROM completed_feasibilities WHERE id='540a3149-b4f0-4e5a-a8fb-14926154ed54'"))?.domain).toBe('Image Processing');
+});
+
+it('applies the editorial staff default without rewriting technical Poor or auto-rating incomplete uploads',async()=>{
+ const f=fixture();
+ for(const id of ['staff-saved','staff-incomplete','automator-poor'])await f.project(id);
+ await f.service.repo.run("UPDATE dataset_projects SET source_provider='upload',dataset_key='saved',stage='failed',feasibility='poor' WHERE id='staff-saved'");
+ await f.service.repo.run("UPDATE dataset_projects SET source_provider='upload',dataset_key=NULL,stage='failed',feasibility='poor' WHERE id='staff-incomplete'");
+ await f.service.repo.run("UPDATE dataset_projects SET stage='completed',feasibility='poor' WHERE id='automator-poor'");
+ const get=async(state:string)=>(await (await f.request('/dashboard/datasets?state='+state)).json() as any).datasets;
+ expect(await get('unassigned_good')).toEqual([expect.objectContaining({id:'staff-saved',staff_quality:'good',stage:'failed',feasibility:'poor'})]);
+ expect(await get('failed')).toEqual([expect.objectContaining({id:'staff-incomplete',staff_quality:null})]);
+ expect(await get('poor')).toEqual([expect.objectContaining({id:'automator-poor',staff_quality:null})]);
 });

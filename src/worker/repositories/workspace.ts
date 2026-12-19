@@ -1,3 +1,4 @@
+import {effectiveStaffQuality} from './staff-quality';
 import {tieExpiry,tieMonths} from './tie-calendar';
 import {automatorProjectCode,projectIdFromAutomatorCode} from '../../shared/automator-project-code';
 import {AssignmentReadinessRepository,currentExperiment,verifiedOrigin,rejectedOrigin} from './assignment-readiness';
@@ -26,12 +27,17 @@ const dashboardExcludedSubjects="'release verification'";
 const dashboardVisible=`LOWER(COALESCE(p.name,'')) NOT LIKE 'release smoke%' AND LOWER(TRIM(COALESCE(p.subject_area,''))) NOT IN (${dashboardExcludedSubjects})`;
 // Used by both matrix and drill-downs: every visible record belongs to exactly one state.
 const invalidResult=`EXISTS (SELECT 1 FROM project_audit audit WHERE audit.project_id=p.id AND audit.action='invalid_result_quarantined' AND json_extract(audit.details,'$.runId')=p.current_run_id)`;
+const staffState=(rating:string,assignee:string)=>`CASE ${rating}
+ WHEN 'good' THEN CASE WHEN NULLIF(TRIM(${assignee}),'') IS NOT NULL THEN 'assigned_good' ELSE 'unassigned_good' END
+ ELSE ${rating} END`;
 const dashboardState=`CASE
  WHEN p.archived_at IS NOT NULL THEN 'archived'
  WHEN p.stage IN ('fetch_queued','fetching','analysis_queued','analyzing') THEN 'in_progress'
+ WHEN linked_study.id IS NOT NULL THEN ${staffState(effectiveStaffQuality('linked_study'),'coalesce(linked_study.student_name,p.assigned_to)')}
  WHEN ed.decision='good' THEN CASE WHEN NULLIF(TRIM(p.assigned_to),'') IS NOT NULL THEN 'assigned_good' ELSE 'unassigned_good' END
  WHEN ed.decision='weak' THEN 'weak'
  WHEN ed.decision='failed' THEN 'failed'
+ WHEN p.source_provider='upload' AND p.dataset_key IS NOT NULL THEN ${staffState("'good'",'p.assigned_to')}
  WHEN ${invalidResult} THEN 'needs_publication_review'
  WHEN p.stage='failed' THEN 'failed'
  WHEN p.stage='completed' AND p.feasibility='good' THEN
@@ -64,8 +70,7 @@ const staffCategory=(table:string)=>`CASE
  WHEN ${table}.project_code='PRJ-000138' AND lower(trim(${table}.domain))='environmental ai' THEN 'Climate, environment & biodiversity'
  WHEN ${table}.project_code='PRJ-000158' AND lower(trim(${table}.domain))='environmental health ai' THEN 'Climate, environment & biodiversity'
  ELSE ${table}.domain END`;
-const staffDashboardState=`CASE c.outcome WHEN 'successful' THEN CASE WHEN c.student_name IS NOT NULL THEN 'assigned_good' ELSE 'unassigned_good' END
- WHEN 'unsuccessful' THEN 'poor' ELSE 'unprocessed' END`;
+const staffDashboardState=staffState(effectiveStaffQuality('c'),'c.student_name');
 const staffProductionVisible=(table:string)=>`LOWER(${table}.title) NOT LIKE 'release smoke%' AND LOWER(TRIM(${table}.domain)) NOT IN (${dashboardExcludedSubjects})`;
 const staffDashboardVisible=`${staffProductionVisible('c')}
  AND NOT EXISTS (SELECT 1 FROM feasibility_project_ids linked JOIN dataset_projects p ON p.current_run_id=linked.run_id
@@ -77,7 +82,7 @@ const nativeAnchor="coalesce(nullif(substr(linked_study.submitted_at,1,10),''),l
 const staffBasis='pub.tie_basis',nativeBasis='coalesce(lp.tie_basis,nt.basis)';
 const dashboardInventory=`WITH inventory AS (
  SELECT p.id,p.name,${category(`CASE WHEN LOWER(TRIM(COALESCE(p.subject_area,''))) IN ('','uncategorized','unknown') THEN COALESCE(NULLIF(TRIM(${staffCategory('linked_study')}),''),p.subject_area) ELSE p.subject_area END`)} subject_area,${dashboardState} dashboard_state,
- 'automator' AS source,wr.status AS publication_review_status,p.source_provider='upload' AS staff_upload,treg.code AS project_code,linked_study.title AS staff_title,
+ 'automator' AS source,wr.status AS publication_review_status,(p.source_provider='upload' OR linked_study.id IS NOT NULL) AS staff_upload,CASE WHEN linked_study.id IS NOT NULL THEN ${effectiveStaffQuality('linked_study')} WHEN p.source_provider='upload' AND p.dataset_key IS NOT NULL AND ed.decision IS NULL THEN 'good' END AS staff_quality,treg.code AS project_code,linked_study.title AS staff_title,
  ${nativeAnchor} AS tie_anchor,CASE WHEN linked_study.submitted_at IS NOT NULL THEN 'submitted' WHEN lp.submission_date IS NOT NULL THEN 'staff_confirmed' ELSE nt.anchor_kind END AS tie_anchor_kind,
  ${tieMonths(nativeBasis)} AS tie_months,coalesce(lp.override_expiry,lp.effective_expiry,${tieExpiry(nativeAnchor,nativeBasis)}) AS tie_expiry,
  coalesce(lp.evidence,nt.evidence) AS tie_evidence
@@ -89,7 +94,7 @@ const dashboardInventory=`WITH inventory AS (
  LEFT JOIN feasibility_publication lp ON lp.project_id=linked_study.id
  WHERE ${dashboardVisible}
  UNION ALL
- SELECT c.id,c.title,${category(staffCategory('c'))},${staffDashboardState},'staff',NULL,1,c.project_code,NULL,
+ SELECT c.id,c.title,${category(staffCategory('c'))},${staffDashboardState},'staff',NULL,1,${effectiveStaffQuality('c')},c.project_code,NULL,
  ${staffAnchor},CASE WHEN c.submitted_at IS NOT NULL THEN 'submitted' WHEN pub.submission_date IS NOT NULL THEN 'staff_confirmed' WHEN legacy.anchor_date IS NOT NULL THEN 'legacy_policy' END,
  coalesce(${tieMonths(staffBasis)},c.tie_months),coalesce(pub.override_expiry,pub.effective_expiry,${tieExpiry(staffAnchor,staffBasis)}),pub.evidence
  FROM completed_feasibilities c LEFT JOIN feasibility_publication pub ON pub.project_id=c.id LEFT JOIN staff_project_legacy_tie legacy ON legacy.project_id=c.id WHERE ${staffDashboardVisible}
@@ -106,18 +111,18 @@ const datasetOrigin=`CASE WHEN p.source_provider='upload' THEN 'staff_upload'
 const identified=(row:Row):Row=>row.dataset_origin==='automator'
  ?{...row,automator_project_code:automatorProjectCode(row.id)}:row;
 const dashboardEnrichment=`, enriched AS (
- SELECT ${datasetSizeFields},page.id,page.name,page.subject_area,p.stage,p.feasibility,p.assigned_to,
+ SELECT ${datasetSizeFields},page.id,page.name,page.subject_area,p.stage,p.feasibility,COALESCE(linked_study.student_name,p.assigned_to) AS assigned_to,
  COALESCE(p.error,r.error) AS error,p.archived_at,p.current_run_id,p.dataset_key,p.quality_override,
  r.job_kind AS current_run_kind,r.status AS current_run_status,r.input_spec,r.config,${measuredAccuracy} AS accuracy,
  page.dashboard_state,page.source,reg.code AS project_code,linked_study.id AS library_study_id,linked_study.report_url,linked_study.title AS linked_study_title,${invalidResult} AS invalid_result,page.publication_review_status,p.pitch_status,
- ed.decision AS catalog_decision,ed.reason AS catalog_reason,ed.report_url AS catalog_report_url,ed.dataset_url AS catalog_dataset_url,ed.target_name AS catalog_target_name,ed.target_url AS catalog_target_url,page.staff_upload, ${datasetOrigin} AS dataset_origin,page.tie_anchor,page.tie_anchor_kind,page.tie_months,page.tie_expiry,page.tie_evidence
+ ed.decision AS catalog_decision,ed.reason AS catalog_reason,ed.report_url AS catalog_report_url,ed.dataset_url AS catalog_dataset_url,ed.target_name AS catalog_target_name,ed.target_url AS catalog_target_url,page.staff_upload,page.staff_quality, ${datasetOrigin} AS dataset_origin,page.tie_anchor,page.tie_anchor_kind,page.tie_months,page.tie_expiry,page.tie_evidence
  FROM page JOIN dataset_projects p ON page.source='automator' AND page.id=p.id LEFT JOIN feasibility_runs r ON r.id=p.current_run_id
  LEFT JOIN publication_catalog_decisions ed ON ed.project_id=p.id LEFT JOIN feasibility_project_ids reg ON reg.run_id=r.id
  LEFT JOIN completed_feasibilities linked_study ON linked_study.id=reg.study_id AND ${staffProductionVisible('linked_study')}
  UNION ALL
  SELECT NULL,NULL,page.id,page.name,page.subject_area,'completed',c.outcome,c.student_name,
  NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
- page.dashboard_state,page.source,c.project_code,c.id,c.report_url,NULL,0,NULL,c.pitch_status,NULL,NULL,NULL,NULL,NULL,NULL,page.staff_upload,NULL,page.tie_anchor,page.tie_anchor_kind,page.tie_months,page.tie_expiry,page.tie_evidence
+ page.dashboard_state,page.source,c.project_code,c.id,c.report_url,NULL,0,NULL,c.pitch_status,NULL,NULL,NULL,NULL,NULL,NULL,page.staff_upload,page.staff_quality,NULL,page.tie_anchor,page.tie_anchor_kind,page.tie_months,page.tie_expiry,page.tie_evidence
  FROM page JOIN completed_feasibilities c ON page.source='staff' AND page.id=c.id
 )`;
 const emptyCounts=():DashboardCounts=>({unassigned_good:0,needs_publication_review:0,in_progress:0,unprocessed:0,failed:0,weak:0,poor:0,assigned_good:0,archived:0,total:0});
