@@ -1,3 +1,4 @@
+import {projectTIEStatus,TIESummary} from './ProjectTIE';
 import {DatasetOrigin} from './DatasetOrigin';
 import {CatalogLinks,catalogReport} from './CatalogLinks';
 import {WorkshopSourcing} from './WorkshopSourcing';
@@ -65,13 +66,13 @@ export function DashboardDatasetTable({datasets,state,onClose,onSaved}:{datasets
  const failed=state==='failed',running=state==='in_progress';
  const open=(event:MouseEvent<HTMLAnchorElement>)=>followDashboardLink(event,onClose);
  const studyLink=(dataset:any)=>'#completed?study='+encodeURIComponent(dataset.project_code);
- const columns=failed?['Dataset','Type','Stored sample','Category','Primary metric','Failure reason','Recovery']:running?['Dataset','Type','Stored sample','Category','Primary metric','Status','ETA remaining','Last step completed']:['Project','Category','Status','Student','Manage'];
+ const columns=failed?['Dataset','Type','Stored sample','Category','Primary metric','Failure reason','Recovery']:running?['Dataset','Type','Stored sample','Category','Primary metric','Status','ETA remaining','Last step completed']:['Project','Category','Status','TIE','Student','Manage'];
  return <>{recovering&&<FailureRecoveryEditor key={recovering.current_run_id} dataset={recovering} onCancel={()=>setRecovering(null)} onSaved={()=>{setRecovering(null);onSaved();}}/>}<div className="table-wrap"><table><thead><tr>{columns.map((label,i)=><th key={i}>{label}</th>)}</tr></thead><tbody>{datasets.map(p=><tr key={(p.source??'automator')+':'+p.id}>
  <td><a className="dashboard-project-title" onClick={open} href={p.source==='staff'?studyLink(p):'#datasets/'+encodeURIComponent(p.id)}>{p.name}</a>
  {dashboardReport(p)&&<small><a href={dashboardReport(p)!} target="_blank" rel="noopener noreferrer" aria-label={'Open feasibility report for '+p.name}>Feasibility report ↗</a></small>}
  <CatalogLinks row={p} showReport={false}/><DatasetOrigin row={p}/>{p.source==='staff'&&<small>Staff study · {p.project_code}</small>}</td>
  {(failed||running)&&<><td>{datasetType(p)}</td><td><DatasetSize dataset={p}/></td></>}<td>{p.subject_area}</td>{(failed||running)&&<td><PrimaryMetric dataset={p} onClick={open}/></td>}
- {failed?<><td className="failure-reason">{p.catalog_decision==='failed'?p.catalog_reason:(p.error||'Failure details unavailable')}</td><td>{p.catalog_decision!=='failed'&&recoveryAction(p)?<button className="secondary" onClick={()=>setRecovering(p)}>{recoveryAction(p)}</button>:<a onClick={open} href={'#datasets/'+encodeURIComponent(p.id)+'?tab=settings'}>Inspect dataset</a>}</td></>:<><td>{p.catalog_decision?title(p.catalog_decision):p.source==='staff'?title(p.feasibility):title(p.stage)}{p.catalog_decision==='weak'&&<small>{p.catalog_reason}</small>}{!running&&p.source!=='staff'&&typeof p.accuracy==='number'&&<small>Holdout accuracy: {(100*p.accuracy).toFixed(1)}%</small>}{!p.catalog_decision&&p.publication_review_status&&<small>{publicationReviewLabel[p.publication_review_status]}</small>}{p.source==='automator'&&p.dashboard_state==='unassigned_good'&&!p.publication_review_status&&<small>Workshop review not started</small>}{p.quality_override&&<small>Manual override</small>}</td>{running?<><td title={p.progress?.eta?.basis}>{etaLabel(p.progress?.eta)}</td><td>{lastCompletedStep(p.progress?.lastCompletedEvent)}<small><a onClick={open} href={'#datasets/'+encodeURIComponent(p.id)}>View progress</a></small></td></>:<><td>{p.assigned_to??'—'}{p.dashboard_state==='unassigned_good'&&<PitchStatus id={p.id} source={p.source==='staff'?'staff':'automator'} value={p.pitch_status??null} onSaved={onSaved}/>}</td><td>{p.source==='staff'?<a onClick={open} href={studyLink(p)}>Manage study</a>:<><a onClick={open} href={'#datasets/'+encodeURIComponent(p.id)}>Manage dataset</a>{p.library_study_id&&<small><a onClick={open} href={studyLink(p)}>Manage linked study</a></small>}<QualityOverride dataset={p} onSaved={onSaved}/></>}</td></>}</>}
+ {failed?<><td className="failure-reason">{p.catalog_decision==='failed'?p.catalog_reason:(p.error||'Failure details unavailable')}</td><td>{p.catalog_decision!=='failed'&&recoveryAction(p)?<button className="secondary" onClick={()=>setRecovering(p)}>{recoveryAction(p)}</button>:<a onClick={open} href={'#datasets/'+encodeURIComponent(p.id)+'?tab=settings'}>Inspect dataset</a>}</td></>:<><td>{p.catalog_decision?title(p.catalog_decision):p.source==='staff'?title(p.feasibility):title(p.stage)}{p.catalog_decision==='weak'&&<small>{p.catalog_reason}</small>}{!running&&p.source!=='staff'&&typeof p.accuracy==='number'&&<small>Holdout accuracy: {(100*p.accuracy).toFixed(1)}%</small>}{!p.catalog_decision&&p.publication_review_status&&<small>{publicationReviewLabel[p.publication_review_status]}</small>}{p.source==='automator'&&p.dashboard_state==='unassigned_good'&&!p.publication_review_status&&<small>Workshop review not started</small>}{p.quality_override&&<small>Manual override</small>}</td>{running?<><td title={p.progress?.eta?.basis}>{etaLabel(p.progress?.eta)}</td><td>{lastCompletedStep(p.progress?.lastCompletedEvent)}<small><a onClick={open} href={'#datasets/'+encodeURIComponent(p.id)}>View progress</a></small></td></>:<><td><TIESummary project={p}/></td><td>{p.assigned_to??'—'}{p.dashboard_state==='unassigned_good'&&<PitchStatus id={p.id} source={p.source==='staff'?'staff':'automator'} value={p.pitch_status??null} onSaved={onSaved}/>}</td><td>{p.source==='staff'?<a onClick={open} href={studyLink(p)}>Manage study</a>:<><a onClick={open} href={'#datasets/'+encodeURIComponent(p.id)}>Manage dataset</a>{p.library_study_id&&<small><a onClick={open} href={studyLink(p)}>Manage linked study</a></small>}<QualityOverride dataset={p} onSaved={onSaved}/></>}</td></>}</>}
  </tr>)}{!datasets.length&&<tr><td colSpan={columns.length}>No datasets</td></tr>}</tbody></table></div></>;
 }
 
@@ -101,13 +102,43 @@ function AssignmentInventory({revision}:{revision:number}){
  {data.items?.length?<ul>{data.items.map((x:{id:string;title:string;venue:string;deadline:string})=><li key={x.id}><a href={'#datasets/'+encodeURIComponent(x.id)}>{x.title}</a> · {x.venue} · {x.deadline}</li>)}</ul>:<p>No unassigned Automator project has verified evidence that meets this standard yet.</p>}
  <p className="muted">{counts.failed??0} failed publication feasibility · {(counts.inconclusive??0)+(counts.needs_evidence??0)+(counts.not_screened??0)} still need evidence or testing. Staff submissions and existing assignments are unchanged.</p></section>;
 }
+function TIEDashboard({revision,soon}:{revision:number;soon:boolean}){
+ const [page,setPage]=useState(1),[months,setMonths]=useState(''),[status,setStatus]=useState(''),[from,setFrom]=useState(''),[to,setTo]=useState('');
+ const query=new URLSearchParams({page:String(page)});
+ if(soon)query.set('expiringSoon','true');
+ else for(const [key,val] of Object.entries({tieMonths:months,tieStatus:status,expiryFrom:from,expiryTo:to}))if(val)query.set(key,val);
+ const {data,error}=useData('/dashboard/datasets?'+query,revision);
+ const change=(setter:(v:string)=>void,value:string)=>{setter(value);setPage(1);};
+ return <section className="panel" aria-label={soon?'Expiring Soon':'TIE search'}><h2>{soon?'Expiring Soon':'Search by TIE'}</h2>
+ <p className="muted">{soon?'Good projects with a recorded expiry from today through the next 30 days (UTC).':'Search all visible projects, from Automator and staff studies alike. A legacy policy date is not a historical submission date.'}</p>
+ {!soon&&<div className="toolbar">
+  <label>TIE duration<select value={months} onChange={e=>change(setMonths,e.target.value)}><option value="">Any duration</option>{[3,6,9,12].map(n=><option value={n} key={n}>{n} months</option>)}</select></label>
+  <label>TIE status<select value={status} onChange={e=>change(setStatus,e.target.value)}><option value="">Any status</option><option value="active">Active</option><option value="expired">Expired</option><option value="needs_review">Needs review</option></select></label>
+  <label>Expires from<input type="date" value={from} onChange={e=>change(setFrom,e.target.value)} /></label>
+  <label>Expires through<input type="date" value={to} onChange={e=>change(setTo,e.target.value)} /></label>
+ </div>}
+ <Notice error={error}/>{!data&&!error&&<p role="status">Loading…</p>}
+ {data&&<><p>{data.total} projects</p><div className="table-wrap"><table><thead><tr><th scope="col">Project</th><th scope="col">Category</th><th scope="col">TIE start date</th><th scope="col">Duration</th><th scope="col">Effective expiry</th><th scope="col">TIE status</th><th scope="col">Evidence</th></tr></thead><tbody>
+ {data.datasets.map((p:any)=><tr key={p.source+':'+p.id}><td><a href={p.source==='staff'?'#completed?study='+encodeURIComponent(p.project_code):'#datasets/'+encodeURIComponent(p.id)}>{p.name}</a></td><td>{p.subject_area}</td>
+ <td>{p.tie_anchor??'—'}{p.tie_anchor_kind==='legacy_policy'&&<small>Legacy policy date · not a submission</small>}</td><td>{p.tie_months?p.tie_months+' months':'Needs review'}</td>
+ <td>{p.tie_expiry??'—'}</td><td>{projectTIEStatus(p.tie_expiry)}</td><td>{p.tie_evidence??(p.tie_expiry?'—':'A supported TIE basis or expiry is not recorded.')}</td></tr>)}
+ {!data.datasets.length&&<tr><td colSpan={7}>{soon?'No Good projects expire in the next 30 days.':'No matching projects.'}</td></tr>}</tbody></table></div>
+ <div className="dashboard-pagination"><button disabled={page===1} onClick={()=>setPage(page-1)}>Previous</button><span>Page {page} of {Math.max(1,Math.ceil(data.total/data.pageSize))}</span><button disabled={page*data.pageSize>=data.total} onClick={()=>setPage(page+1)}>Next</button></div></>}
+ </section>;
+}
 export function Dashboard(){
- const [revision,setRevision]=useState(0),[showAssignment,setShowAssignment]=useState(false),[showSourcing,setShowSourcing]=useState(false);
+ const [revision,setRevision]=useState(0),[view,setView]=useState<'overview'|'tie'|'soon'>('overview'),[showAssignment,setShowAssignment]=useState(false),[showSourcing,setShowSourcing]=useState(false);
  const {data,error}=useData('/dashboard',revision,false),[selection,setSelection]=useState<Selection|null>(null);
- return <><Header title="Dashboard"><button onClick={()=>setRevision(n=>n+1)}>Refresh</button></Header><p className="muted">Browse Automator datasets and staff studies together. Reviewed projects show their publication decision without changing technical results. Weak means the study was reviewed and did not make the shortlist. Failed includes studies that did not pass publication review or had an execution problem.</p><Notice error={error}/>
+ return <><Header title="Dashboard"><button onClick={()=>setRevision(n=>n+1)}>Refresh</button></Header><nav className="toolbar" aria-label="Dashboard view">
+ <button type="button" aria-pressed={view==='overview'} onClick={()=>setView('overview')}>Overview</button>
+ <button type="button" aria-pressed={view==='tie'} onClick={()=>setView('tie')}>TIE search</button>
+ <button type="button" aria-pressed={view==='soon'} onClick={()=>setView('soon')}>Expiring Soon</button></nav>
+ {view!=='overview'?<TIEDashboard key={view} revision={revision} soon={view==='soon'}/>:<>
+ <p className="muted">Browse Automator datasets and staff studies together. Reviewed projects show their publication decision without changing technical results. Weak means the study was reviewed and did not make the shortlist. Failed includes studies that did not pass publication review or had an execution problem.</p><Notice error={error}/>
   {!data&&!error?<p role="status">Loading…</p>:data&&<DashboardMatrix dashboard={data} onSelect={setSelection}/>}
   <details onToggle={e=>setShowAssignment(e.currentTarget.open)}><summary>Assignment readiness</summary>{showAssignment&&<AssignmentInventory revision={revision}/>}</details>
   <details onToggle={e=>setShowSourcing(e.currentTarget.open)}><summary>Automated project sourcing</summary>{showSourcing&&<WorkshopSourcing/>}</details>
   {selection&&<DatasetList selection={selection} onClose={()=>setSelection(null)} onChanged={()=>setRevision(n=>n+1)}/>}
+ </>}
  </>;
 }

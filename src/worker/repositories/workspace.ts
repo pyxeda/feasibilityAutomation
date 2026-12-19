@@ -1,3 +1,4 @@
+import {tieExpiry,tieMonths} from './tie-calendar';
 import {automatorProjectCode,projectIdFromAutomatorCode} from '../../shared/automator-project-code';
 import {AssignmentReadinessRepository,currentExperiment,verifiedOrigin,rejectedOrigin} from './assignment-readiness';
 import {assignmentStatus,evidenceFor,verifyMetrics} from '../services/assignment-readiness';
@@ -59,15 +60,27 @@ const staffDashboardVisible=`LOWER(c.title) NOT LIKE '%release smoke%' AND LOWER
  WHERE linked.study_id=c.id AND ${dashboardVisible})`;
 // The dashboard matrix and pagination count must never evaluate snapshots, metrics, or run JSON
 // to classify the complete inventory. Those fields are projected only for the requested page.
+const staffAnchor="coalesce(nullif(substr(c.submitted_at,1,10),''),pub.submission_date,legacy.anchor_date)";
+const nativeAnchor="coalesce(nullif(substr(linked_study.submitted_at,1,10),''),lp.submission_date,nt.anchor_date)";
+const staffBasis='pub.tie_basis',nativeBasis='coalesce(lp.tie_basis,nt.basis)';
 const dashboardInventory=`WITH inventory AS (
  SELECT p.id,p.name,${category('p.subject_area')} subject_area,${dashboardState} dashboard_state,
- 'automator' AS source,wr.status AS publication_review_status,p.source_provider='upload' AS staff_upload
+ 'automator' AS source,wr.status AS publication_review_status,p.source_provider='upload' AS staff_upload,
+ ${nativeAnchor} AS tie_anchor,CASE WHEN linked_study.submitted_at IS NOT NULL THEN 'submitted' WHEN lp.submission_date IS NOT NULL THEN 'staff_confirmed' ELSE nt.anchor_kind END AS tie_anchor_kind,
+ ${tieMonths(nativeBasis)} AS tie_months,coalesce(lp.override_expiry,lp.effective_expiry,${tieExpiry(nativeAnchor,nativeBasis)}) AS tie_expiry,
+ coalesce(lp.evidence,nt.evidence) AS tie_evidence
  FROM dataset_projects p LEFT JOIN publication_catalog_decisions ed ON ed.project_id=p.id
  LEFT JOIN workshop_publication_reviews wr ON wr.project_id=p.id AND wr.run_id=p.current_run_id
+ LEFT JOIN dataset_project_tie nt ON nt.project_id=p.id
+ LEFT JOIN feasibility_project_ids treg ON treg.run_id=p.current_run_id
+ LEFT JOIN completed_feasibilities linked_study ON linked_study.id=treg.study_id
+ LEFT JOIN feasibility_publication lp ON lp.project_id=linked_study.id
  WHERE ${dashboardVisible}
  UNION ALL
- SELECT c.id,c.title,${category('c.domain')},${staffDashboardState},'staff',NULL,1
- FROM completed_feasibilities c WHERE ${staffDashboardVisible}
+ SELECT c.id,c.title,${category('c.domain')},${staffDashboardState},'staff',NULL,1,
+ ${staffAnchor},CASE WHEN c.submitted_at IS NOT NULL THEN 'submitted' WHEN pub.submission_date IS NOT NULL THEN 'staff_confirmed' WHEN legacy.anchor_date IS NOT NULL THEN 'legacy_policy' END,
+ coalesce(${tieMonths(staffBasis)},c.tie_months),coalesce(pub.override_expiry,pub.effective_expiry,${tieExpiry(staffAnchor,staffBasis)}),pub.evidence
+ FROM completed_feasibilities c LEFT JOIN feasibility_publication pub ON pub.project_id=c.id LEFT JOIN staff_project_legacy_tie legacy ON legacy.project_id=c.id WHERE ${staffDashboardVisible}
 )`;
 // A source URL or a completed run alone cannot distinguish staff import from creation by the Automator.
 // This review ref was written only after exact non-staff origin reconciliation.
@@ -85,14 +98,14 @@ const dashboardEnrichment=`, enriched AS (
  COALESCE(p.error,r.error) AS error,p.archived_at,p.current_run_id,p.dataset_key,p.quality_override,
  r.job_kind AS current_run_kind,r.status AS current_run_status,r.input_spec,r.config,${measuredAccuracy} AS accuracy,
  page.dashboard_state,page.source,reg.code AS project_code,reg.study_id AS library_study_id,linked_study.report_url,${invalidResult} AS invalid_result,page.publication_review_status,p.pitch_status,
- ed.decision AS catalog_decision,ed.reason AS catalog_reason,ed.report_url AS catalog_report_url,ed.dataset_url AS catalog_dataset_url,ed.target_name AS catalog_target_name,ed.target_url AS catalog_target_url,page.staff_upload, ${datasetOrigin} AS dataset_origin
+ ed.decision AS catalog_decision,ed.reason AS catalog_reason,ed.report_url AS catalog_report_url,ed.dataset_url AS catalog_dataset_url,ed.target_name AS catalog_target_name,ed.target_url AS catalog_target_url,page.staff_upload, ${datasetOrigin} AS dataset_origin,page.tie_anchor,page.tie_anchor_kind,page.tie_months,page.tie_expiry,page.tie_evidence
  FROM page JOIN dataset_projects p ON page.source='automator' AND page.id=p.id LEFT JOIN feasibility_runs r ON r.id=p.current_run_id
  LEFT JOIN publication_catalog_decisions ed ON ed.project_id=p.id LEFT JOIN feasibility_project_ids reg ON reg.run_id=r.id
  LEFT JOIN completed_feasibilities linked_study ON linked_study.id=reg.study_id
  UNION ALL
  SELECT NULL,NULL,page.id,page.name,page.subject_area,'completed',c.outcome,c.student_name,
  NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
- page.dashboard_state,page.source,c.project_code,c.id,c.report_url,0,NULL,c.pitch_status,NULL,NULL,NULL,NULL,NULL,NULL,page.staff_upload,NULL
+ page.dashboard_state,page.source,c.project_code,c.id,c.report_url,0,NULL,c.pitch_status,NULL,NULL,NULL,NULL,NULL,NULL,page.staff_upload,NULL,page.tie_anchor,page.tie_anchor_kind,page.tie_months,page.tie_expiry,page.tie_evidence
  FROM page JOIN completed_feasibilities c ON page.source='staff' AND page.id=c.id
 )`;
 const emptyCounts=():DashboardCounts=>({unassigned_good:0,needs_publication_review:0,in_progress:0,unprocessed:0,failed:0,weak:0,poor:0,assigned_good:0,archived:0,total:0});
@@ -113,7 +126,13 @@ export class WorkspaceRepository {
  async saveSetting(id:string,kind:string,config:Row,actor:string){const existing=await this.first('SELECT kind FROM workspace_settings WHERE id=?',id);if(existing&&existing.kind!==kind)throw new AppError(409,'conflict','This identifier is already used by another setting');const now=timestamp();await this.env.DB.batch([this.statement('INSERT INTO workspace_settings(id,kind,name,config,created_at,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,config=excluded.config,updated_at=excluded.updated_at WHERE kind=excluded.kind',id,kind,config.name,JSON.stringify(config),now,now),this.statement('INSERT INTO workspace_activity(entity_id,actor,action,status,details,created_at) VALUES(?,?,?,\'completed\',?,?)',id,actor,kind+'_saved',JSON.stringify(config),now)]);return {id,...config};}
  async dataset(id:string){const row=await this.first(`SELECT p.*,${invalidResult} AS invalid_result,${datasetSizeFields},${measuredAccuracy} AS accuracy,r.status AS current_run_status,r.job_kind AS current_run_kind,COALESCE(json_extract(r.input_spec,'$.qualityThreshold'),p.quality_threshold) AS measured_threshold,
  ed.decision AS catalog_decision,ed.reason AS catalog_reason,ed.report_url AS catalog_report_url,ed.dataset_url AS catalog_dataset_url,ed.target_name AS catalog_target_name,ed.target_url AS catalog_target_url, ${datasetOrigin} AS dataset_origin
- FROM dataset_projects p LEFT JOIN feasibility_runs r ON r.id=p.current_run_id LEFT JOIN publication_catalog_decisions ed ON ed.project_id=p.id WHERE p.id=?`,id);return row?identified(row):null;}
+ ,
+ ${nativeAnchor} AS tie_anchor,CASE WHEN linked_study.submitted_at IS NOT NULL THEN 'submitted' WHEN lp.submission_date IS NOT NULL THEN 'staff_confirmed' ELSE nt.anchor_kind END AS tie_anchor_kind,
+ ${tieMonths(nativeBasis)} AS tie_months,coalesce(lp.override_expiry,lp.effective_expiry,${tieExpiry(nativeAnchor,nativeBasis)}) AS tie_expiry,
+ coalesce(lp.evidence,nt.evidence) AS tie_evidence
+ FROM dataset_projects p LEFT JOIN feasibility_runs r ON r.id=p.current_run_id
+ LEFT JOIN dataset_project_tie nt ON nt.project_id=p.id LEFT JOIN feasibility_project_ids treg ON treg.run_id=p.current_run_id
+ LEFT JOIN completed_feasibilities linked_study ON linked_study.id=treg.study_id LEFT JOIN feasibility_publication lp ON lp.project_id=linked_study.id LEFT JOIN publication_catalog_decisions ed ON ed.project_id=p.id WHERE p.id=?`,id);return row?identified(row):null;}
  async dashboard():Promise<DashboardData>{
   const [groupResult,interestResult]=await this.env.DB.batch<Row>([
    this.statement(`${this.dashboardInventory} SELECT i.subject_area subject,i.dashboard_state state,CASE WHEN i.staff_upload THEN 'staff' WHEN p.id IS NOT NULL THEN ${datasetOrigin} END AS origin,COUNT(*) count FROM inventory i LEFT JOIN dataset_projects p ON i.source='automator' AND i.staff_upload=0 AND i.dashboard_state IN ('assigned_good','unassigned_good') AND p.id=i.id LEFT JOIN publication_catalog_decisions ed ON ed.project_id=p.id GROUP BY subject,state,origin`),
@@ -128,8 +147,19 @@ export class WorkspaceRepository {
   const conditions:string[]=[],args:unknown[]=[];
   if(q.subject){conditions.push('subject_area=?');args.push(q.subject);}
   if(q.state){conditions.push('dashboard_state=?');args.push(q.state);}
+  const today=new Date().toISOString().slice(0,10);
+  if(q.tieMonths!==undefined){conditions.push('tie_months=?');args.push(q.tieMonths);}
+  if(q.tieStatus==='needs_review')conditions.push('tie_expiry IS NULL');
+  if(q.tieStatus==='active'){conditions.push('tie_expiry>=?');args.push(today);}
+  if(q.tieStatus==='expired'){conditions.push('tie_expiry<?');args.push(today);}
+  if(q.expiryFrom){conditions.push('tie_expiry>=?');args.push(q.expiryFrom);}
+  if(q.expiryTo){conditions.push('tie_expiry<=?');args.push(q.expiryTo);}
+  if(q.expiringSoon){
+   const end=new Date(Date.parse(today+'T00:00:00Z')+30*86400000).toISOString().slice(0,10);
+   conditions.push("dashboard_state IN ('unassigned_good','assigned_good')",'tie_expiry BETWEEN ? AND ?');args.push(today,end);
+  }
   const where=conditions.length?' WHERE '+conditions.join(' AND '):'';
-  const order=' ORDER BY name COLLATE NOCASE,source,id';
+  const order=' ORDER BY '+(q.expiringSoon?'tie_expiry,':'')+'name COLLATE NOCASE,source,id';
   const [countResult,pageResult]=await this.env.DB.batch<Row>([
    this.statement(this.dashboardInventory+' SELECT COUNT(*) total FROM inventory'+where,...args),
    this.statement(this.dashboardInventory+', page AS MATERIALIZED (SELECT * FROM inventory'+where+order+' LIMIT ? OFFSET ?)'+dashboardEnrichment+' SELECT * FROM enriched'+order,...args,q.pageSize,(q.page-1)*q.pageSize)

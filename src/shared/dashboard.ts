@@ -6,6 +6,11 @@ export const dashboardLabels:Record<DashboardState,string>={unassigned_good:'Goo
 export const dashboardQuery=z.object({
  subject:z.string().min(1).max(150).optional(),
  state:z.enum(dashboardStates).optional(),
+ tieMonths:z.coerce.number().int().min(1).max(120).optional(),
+ tieStatus:z.enum(['needs_review','active','expired']).optional(),
+ expiryFrom:z.iso.date().optional(),
+ expiryTo:z.iso.date().optional(),
+ expiringSoon:z.enum(['true']).optional(),
  page:z.coerce.number().int().min(1).max(1000000).default(1),
  pageSize:z.coerce.number().int().min(1).max(100).default(25),
 }).strict();

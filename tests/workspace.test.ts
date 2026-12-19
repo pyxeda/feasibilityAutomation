@@ -914,3 +914,37 @@ it('assigns one immutable exact-searchable AUTO ID only when creation provenance
  for(const [i,id] of [exact,direct,batch,'00000000-0000-4000-8000-000000000002','legacy-∆'].entries())expect(projectIdFromAutomatorCode(encoded[i])).toBe(id);
  expect(projectIdFromAutomatorCode(encoded[2].slice(0,-1)+'1')).toBeNull();
 });
+
+it('filters native and staff Good TIE dates without promoting unknown or changing assignment state',async()=>{
+ const f=fixture();vi.useFakeTimers({toFake:['Date']});vi.setSystemTime(new Date('2026-12-18T17:00:00Z'));
+ try{
+  await f.project('tie-native');await f.markTechnicalGood('tie-native');
+  await f.project('tie-unknown');await f.markTechnicalGood('tie-unknown');
+  const recorded=f.sqlite.prepare("SELECT anchor_date,anchor_kind,recorded_at FROM dataset_project_tie WHERE project_id='tie-native'").get();
+  expect(recorded).toMatchObject({anchor_date:'2026-12-18',anchor_kind:'recorded_creation'});
+  f.sqlite.exec("UPDATE dataset_project_tie SET anchor_date='2026-09-30',basis='public_ml',evidence='Single public dataset with ML' WHERE project_id='tie-native'");
+  f.sqlite.exec("INSERT INTO completed_feasibilities(id,project_code,title,modality,domain,report_url,dataset_url,summary,owner,created_at,updated_at,outcome,student_name,assigned_by,assigned_at) VALUES('tie-staff','TIE-101','Staff original','Image','Plants','https://example.com/r','https://example.com/d','summary','alice','2026-09-15','2026-09-15','successful','Assigned Student','alice','2026-09-15')");
+  f.sqlite.exec("INSERT INTO feasibility_publication(project_id,submission_date,tie_basis,calculated_expiry,effective_expiry,override_expiry,override_reason,evidence) VALUES('tie-staff','2026-09-15','public_ml','2026-12-15','2026-12-24','2026-12-24','Reviewed change','Staff evidence')");
+  const list=async(q:string)=>(await f.request('/dashboard/datasets?'+q)).json() as Promise<any>;
+  const soon=await list('expiringSoon=true');
+  expect(soon.datasets.map((r:any)=>[r.id,r.tie_expiry,r.dashboard_state])).toEqual([['tie-staff','2026-12-24','assigned_good'],['tie-native','2026-12-30','unassigned_good']]);
+  expect((await list('tieMonths=3&expiryFrom=2026-12-29&expiryTo=2026-12-30')).datasets.map((r:any)=>r.id)).toEqual(['tie-native']);
+  expect((await list('tieStatus=needs_review')).datasets.map((r:any)=>r.id)).toEqual(['tie-unknown']);
+ }finally{vi.useRealTimers();}
+});
+
+it('backfills missing legacy anchors without rewriting real submission, creation, outcome, or staff override fields',()=>{
+ const db=new DatabaseSync(':memory:');
+ for(const p of readdirSync('migrations').filter(x=>x.endsWith('.sql')&&x<'0039').sort())db.exec(readFileSync('migrations/'+p,'utf8'));
+ db.exec("INSERT INTO dataset_projects(id,name,subject_area,source_provider,source_repository,source_spec,fetch_limits,analysis_config,created_by,created_at,updated_at,feasibility) VALUES('native','Native','Plants','zip','https://example.com/data.zip','{}','{}','{}','staff','2025-01-01','2025-01-02','good')");
+ for(const [id,submitted] of [['old',null],['known','2025-05-03T05:23:00Z'],['confirmed',null]])
+  db.prepare("INSERT INTO completed_feasibilities(id,project_code,title,modality,domain,report_url,dataset_url,summary,owner,created_at,updated_at,outcome,submitted_at) VALUES(?,?,?,'Image','Plants','https://example.com/r','https://example.com/d','summary','alice','2025-05-01','2025-05-01','successful',?)").run(id,'STUDY-'+id,id,submitted);
+ db.exec("INSERT INTO feasibility_publication(project_id,submission_date,override_expiry) VALUES('confirmed','2025-05-02','2026-01-01')");
+ db.exec(readFileSync('migrations/0039_project_tie_register.sql','utf8'));
+ expect(db.prepare("SELECT anchor_date,anchor_kind,basis FROM dataset_project_tie WHERE project_id='native'").get()).toMatchObject({anchor_date:'2026-12-18',anchor_kind:'legacy_policy',basis:null});
+ expect(db.prepare("SELECT created_at,feasibility FROM dataset_projects WHERE id='native'").get()).toMatchObject({created_at:'2025-01-01',feasibility:'good'});
+ expect(db.prepare('SELECT project_id,anchor_date FROM staff_project_legacy_tie').all()).toMatchObject([{project_id:'old',anchor_date:'2026-12-18'}]);
+ expect(db.prepare("SELECT submitted_at FROM completed_feasibilities WHERE id='known'").get()).toMatchObject({submitted_at:'2025-05-03T05:23:00Z'});
+ expect(db.prepare("SELECT submission_date,override_expiry FROM feasibility_publication WHERE project_id='confirmed'").get()).toMatchObject({submission_date:'2025-05-02',override_expiry:'2026-01-01'});
+ db.close();
+});

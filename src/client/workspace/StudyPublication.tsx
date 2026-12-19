@@ -44,6 +44,7 @@ export function StudyPublication({project,close,changed}:{project:CompletedFeasi
     <p className="muted">TIE is a novelty review window, not the estimated finish or a submission deadline. Existing studies need a confirmed submission date; creation time is not used.</p>
     {data.submittedAt&&<p>Submitted <time dateTime={data.submittedAt}>{new Date(data.submittedAt).toLocaleString()} ({data.submittedAt.slice(0,10)} UTC)</time></p>}
     <div className="toolbar">
+    {data.legacyAnchorDate&&<p className="muted">TIE uses the legacy policy date {data.legacyAnchorDate} until a confirmed submission date is recorded. This is not a historical submission.</p>}
     <label>Submission date (UTC)<input type="date" value={day} disabled={!!data.submittedAt} max={new Date().toISOString().slice(0,10)} onChange={e=>setDay(e.target.value)}/></label>
     <label>Project basis<select value={basis??''} onChange={e=>setBasis((e.target.value||null) as Publication['basis'])}><option value="">Needs evidence</option>{Object.entries(basisLabels).map(([k,l])=><option key={k} value={k}>{l}</option>)}</select></label>
     <p><strong>Calculated expiry:</strong> {expiryDate(day||null,basis)??'Needs submission date and project basis'}<br/><strong>Effective expiry:</strong> {override||expiryDate(day||null,basis)||'Not yet set'}</p>

@@ -13,7 +13,7 @@ export const modelAnswer=z.object({basis:tieBasis.nullable(),quote:z.string().tr
 export type Assessment=z.infer<typeof assessment>;
 export type ModelReview=Assessment&{basis:z.infer<typeof tieBasis>|null;quote:string;generatedAt:string;deadline:string|null;timing:string};
 export type TIEAudit={actor:string;created_at:string;old_override:string|null;new_override:string|null;calculated_expiry:string|null;reason:string};
-export type Publication={revision:number;submittedAt:string|null;submissionDate:string|null;basis:z.infer<typeof tieBasis>|null;evidence:string;calculatedExpiry:string|null;effectiveExpiry:string|null;overrideExpiry:string|null;overrideReason:string;model:ModelReview|null;staff:Assessment|null;history:TIEAudit[];venues:import('./feasibility-library').FeasibilityPlan['conferences'];estimatedFinish:string|null};
+export type Publication={revision:number;submittedAt:string|null;submissionDate:string|null;legacyAnchorDate?:string|null;basis:z.infer<typeof tieBasis>|null;evidence:string;calculatedExpiry:string|null;effectiveExpiry:string|null;overrideExpiry:string|null;overrideReason:string;model:ModelReview|null;staff:Assessment|null;history:TIEAudit[];venues:import('./feasibility-library').FeasibilityPlan['conferences'];estimatedFinish:string|null};
 export function addCalendarMonths(day:string,months:number){
  const [y,m,d]=day.split('-').map(Number), month=m-1+months;
  return new Date(Date.UTC(y,month,Math.min(d,new Date(Date.UTC(y,month+1,0)).getUTCDate()))).toISOString().slice(0,10);

@@ -1,3 +1,4 @@
+import {tieExpiry,tieMonths} from './tie-calendar';
 import {daysAfter} from '../../shared/study-publication';
 import {feasibilityPlan,type FeasibilityPlan,type FeasibilityOutcome} from '../../shared/feasibility-library';
 
@@ -32,10 +33,14 @@ type StudyFilters=import('zod').output<typeof import('../../shared/feasibility-l
 type CompletedFeasibility=import('../../shared/feasibility-library').CompletedFeasibility;
 type OutcomeTotals=import('../../shared/feasibility-library').OutcomeTotals;
 const columns='id,project_code,title,modality,domain,report_url,dataset_url,summary,created_at,updated_at,student_name,outcome,revision,performed_by,tie_months,keywords,resource_links,modalities_json,complexity,submitted_at,pitch_status';
+const seedAnchor="coalesce(nullif(substr(completed_feasibilities.submitted_at,1,10),''),p.submission_date,legacy.anchor_date)";
+const tiedExpiry= "coalesce(p.override_expiry,p.effective_expiry,"+tieExpiry(seedAnchor,'p.tie_basis')+")";
+const libraryTIEExpiry="(SELECT "+tiedExpiry+" FROM feasibility_publication p LEFT JOIN staff_project_legacy_tie legacy ON legacy.project_id=p.project_id WHERE p.project_id=completed_feasibilities.id)";
+const libraryTIEMonths="coalesce((SELECT "+tieMonths('pub.tie_basis')+" FROM feasibility_publication pub WHERE pub.project_id=completed_feasibilities.id),tie_months)";
 export async function listCompletedStudies(db:D1Database,actor:string,f:StudyFilters,pageSize:number){
  if(f.projectCode){
   // Deep links are handoffs to one exact study, not full-library filtered searches.
-  const row=await db.prepare('SELECT '+columns+',p.effective_expiry,p.model_venue,p.staff_venue,'+
+  const row=await db.prepare('SELECT '+columns+','+libraryTIEExpiry+' AS effective_expiry,p.model_venue,p.staff_venue,'+
     '(SELECT count(*) FROM feasibility_email_outbox e WHERE e.project_id=completed_feasibilities.id AND completed_feasibilities.owner=?) AS email_total,'+
     "(SELECT count(*) FROM feasibility_email_outbox e WHERE e.project_id=completed_feasibilities.id AND completed_feasibilities.owner=? AND e.state='accepted') AS email_accepted,"+
     "(SELECT count(*) FROM feasibility_email_outbox e WHERE e.project_id=completed_feasibilities.id AND completed_feasibilities.owner=? AND e.state IN ('failed','uncertain')) AS email_issue,"+
@@ -54,9 +59,9 @@ export async function listCompletedStudies(db:D1Database,actor:string,f:StudyFil
   filters.push("instr(lower(project_code || ' ' || title || ' ' || domain || ' ' || summary || ' ' || keywords || ' ' || resource_links),lower(?))>0");
   args.push(term);
  }
- if(f.tieMin!==undefined){filters.push('tie_months>=?');args.push(f.tieMin);}
- if(f.tieMax!==undefined){filters.push('tie_months<=?');args.push(f.tieMax);}
- const expiry='(SELECT p.effective_expiry FROM feasibility_publication p WHERE p.project_id=completed_feasibilities.id)';
+ if(f.tieMin!==undefined){filters.push(libraryTIEMonths+'>=?');args.push(f.tieMin);}
+ if(f.tieMax!==undefined){filters.push(libraryTIEMonths+'<=?');args.push(f.tieMax);}
+ const expiry=libraryTIEExpiry;
  const modelVenue='(SELECT p.model_venue FROM feasibility_publication p WHERE p.project_id=completed_feasibilities.id)';
  const staffVenue='(SELECT p.staff_venue FROM feasibility_publication p WHERE p.project_id=completed_feasibilities.id)';
  if(f.targetVenue){filters.push("(instr(lower(coalesce("+modelVenue+",'')),lower(?))>0 OR instr(lower(coalesce("+staffVenue+",'')),lower(?))>0)");args.push(f.targetVenue,f.targetVenue);}
