@@ -5,6 +5,7 @@ export type DashboardState=typeof dashboardStates[number];
 export const dashboardLabels:Record<DashboardState,string>={unassigned_good:'Good · unassigned',needs_publication_review:'Needs publication review',in_progress:'In progress',unprocessed:'Unprocessed',failed:'Failed',weak:'Weak',poor:'Poor',assigned_good:'Good · assigned',archived:'Archived'};
 export const dashboardQuery=z.object({
  subject:z.string().min(1).max(150).optional(),
+ q:z.string().trim().max(150).optional(),
  state:z.enum(dashboardStates).optional(),
  tieMonths:z.coerce.number().int().min(1).max(120).optional(),
  tieStatus:z.enum(['needs_review','active','expired']).optional(),
