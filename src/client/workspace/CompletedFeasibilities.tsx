@@ -4,7 +4,7 @@ import {basisLabels} from '../../shared/study-publication';
 import {StudyPublication} from './StudyPublication';
 import {FeasibilityPlanning} from './FeasibilityPlanning';
 import {useEffect,useState,type FormEvent} from 'react';
-import {modalities,complexities,outcomes,staffQualities,type StaffQuality,type OutcomeTotals,type FeasibilityOutcome,type CompletedFeasibility,type FeasibilityNotice,type StudyComment,studyEmailText,studyEmailNeedsLinkOnly,linkOnlyStudyEmail} from '../../shared/feasibility-library';
+import {modalities,complexities,outcomes,staffQualities,staffQualitySchema,type StaffQuality,type OutcomeTotals,type FeasibilityOutcome,type CompletedFeasibility,type FeasibilityNotice,type StudyComment,studyEmailText,studyEmailNeedsLinkOnly,linkOnlyStudyEmail} from '../../shared/feasibility-library';
 const staffQualityOptions=Object.entries(staffQualities).map(([value,label])=><option key={value} value={value}>{label}</option>);
 const rating=(r:CompletedFeasibility):StaffQuality=>r.staff_quality??(r.outcome==='unsuccessful'?'poor':'good');
 const outcomeOptions=Object.entries(outcomes).map(([value,label])=><option key={value} value={value}>{label}</option>);
@@ -42,7 +42,7 @@ const parseResources=(value:FormDataEntryValue|null)=>String(value??'').split('\
  return split<0?{label:'Resource',url:line.trim()}:{label:line.slice(0,split).trim(),url:line.slice(split+1).trim()};
 });
 const value=(form:FormData,key:string)=>String(form.get(key)??'').trim();
-const previewInput=(form:FormData)=>({projectCode:value(form,'code').toUpperCase()||undefined,title:value(form,'title'),domain:value(form,'domain'),summary:value(form,'summary'),performedBy:value(form,'performedBy'),comment:value(form,'comment'),outcome:(value(form,'outcome')||'not_assessed') as FeasibilityOutcome});
+const previewInput=(form:FormData)=>({projectCode:value(form,'code').toUpperCase()||undefined,title:value(form,'title'),domain:value(form,'domain'),summary:value(form,'summary'),performedBy:value(form,'performedBy'),comment:value(form,'comment'),outcome:'not_assessed' as FeasibilityOutcome,staffQuality:staffQualitySchema.safeParse(value(form,'staffQuality')).data});
 function SearchMaterials({study}:{study?:CompletedFeasibility}){
  const [reportText,setReportText]=useState(''),[fileError,setFileError]=useState('');
  return <details className="panel"><summary>Search keywords and related resources</summary>
@@ -69,7 +69,7 @@ export function CompletedFeasibilities(){
  const [q,setQ]=useState(()=>linkedCode),[domain,setDomain]=useState(''),[modality,setModality]=useState(''),[complexity,setComplexity]=useState(''),[status,setStatus]=useState(''),[outcomeFilter,setOutcomeFilter]=useState(''),[page,setPage]=useState(1),[hasNext,setHasNext]=useState(false);
  const [totals,setTotals]=useState<OutcomeTotals|null>(null);
  const [revision,setRevision]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState(''),[inboxError,setInboxError]=useState(''),[feedback,setFeedback]=useState('');
- const [manual,setManual]=useState(false),[intake,setIntake]=useState<{title:string;domain:string;domains:string[];modalities:string[];summary:string;performedBy:string;review:string[];reportUrl:string;datasetUrl:string}|null>(null),[paste,setPaste]=useState(false);
+ const [manual,setManual]=useState(false),[intake,setIntake]=useState<{title:string;domain:string;domains:string[];modalities:string[];summary:string;performedBy:string;review:string[];reportUrl:string;datasetUrl:string;staffQuality?:string}|null>(null),[paste,setPaste]=useState(false);
  const [pdfText,setPdfText]=useState(''),[pdfNote,setPdfNote]=useState(''),[pdfReading,setPdfReading]=useState(false);
  const readPdf=async(file?:File)=>{
   if(!file)return;
@@ -91,7 +91,7 @@ export function CompletedFeasibilities(){
     setCreating(false);setPaste(false);setPdfText('');setPdfNote('');resetFilters();setQ(result.projectCode);setFeedback([result.projectCode+' added.',...result.intakeReview].join(' '));setRevision(x=>x+1);return;
    }
    const draft=await request<NonNullable<typeof intake>>('/report-intake',json('POST',{reportUrl,datasetUrl,excerpt:value(v,'excerpt')||undefined}));
-   setIntake({...draft,reportUrl,datasetUrl});
+   setIntake({...draft,reportUrl,datasetUrl,staffQuality:value(v,'staffQuality')});
   }catch(e){setError(message(e));setPaste(true);}finally{setBusy(false);}
  };
  const [creating,setCreating]=useState(false),[code,setCode]=useState(''),[busy,setBusy]=useState(false);
@@ -156,12 +156,14 @@ export function CompletedFeasibilities(){
     const content=await file.text();if(!content.trim()||content.length>16000)throw new Error('The report must be 1–16,000 characters, or link a Google Doc.');
     uploadedReport={filename:file.name,content};
    }
+   const choice=staffQualitySchema.safeParse(val('staffQuality'));
+   if(!choice.success)throw new Error('Choose Good, Poor, Failed, or Weak before saving the report.');
    const email=recipients(val('emailNotify')),previewFields=previewInput(values);
    const draft=rich&&email.length&&!studyEmailNeedsLinkOnly(previewFields)?studyEmailText(previewFields):undefined;
    if(draft&&preview&&(preview.text!==draft||preview.to!==email.join(', '))){setError('Review the email preview before saving with details.');return;}
    const result=await request<{id:string;projectCode:string;notified:number;emailQueued:number;detailsReplacedWithLink?:boolean}>('',json('POST',{
     projectCode:val('code').trim()||undefined,title:val('title'),modalities:values.getAll('modalities'),complexity:val('complexity')||null,domain:val('domain'),reportUrl:val('report').trim()||undefined,uploadedReport,
-    datasetUrl:val('dataset'),outcome:val('outcome'),summary:val('summary'),performedBy:val('performedBy'),tieMonths:tie(values.get('tieMonths')),tieBasis:val('tieBasis')||undefined,tieEvidence:val('tieEvidence'),
+    datasetUrl:val('dataset'),staffQuality:choice.data,summary:val('summary'),performedBy:val('performedBy'),tieMonths:tie(values.get('tieMonths')),tieBasis:val('tieBasis')||undefined,tieEvidence:val('tieEvidence'),
     notify:recipients(val('notify')),emailNotify:email,emailMode:rich?'details':'link',emailPreview:preview?draft:undefined,skipEmailPreview:rich&&!preview,
     comment:val('comment'),reportText:val('reportText'),resources:parseResources(values.get('resources')),
    }));
@@ -246,7 +248,7 @@ export function CompletedFeasibilities(){
     <label>Domain{intake?<select name="domain" aria-label="Domain" required defaultValue={intake.domain}><option value="">Choose a catalog domain</option>{intake.domains.map(d=><option key={d}>{d}</option>)}</select>:<input name="domain" maxLength={80} placeholder="e.g., Edge AI"/>}</label>
    </div>
    <ClassificationFields suggested={intake?.modalities}/>
-   <label>Outcome<select name="outcome" aria-label="Outcome" defaultValue="not_assessed" onChange={()=>setPreview(null)}>{outcomeOptions}</select></label>
+   <label>Staff rating<select name="staffQuality" required defaultValue={intake?.staffQuality??''} onChange={()=>setPreview(null)}><option value="" disabled>Choose Good, Poor, Failed, or Weak</option>{staffQualityOptions}</select></label>
    <StudyDetailsFields performedBy={intake?.performedBy}/>
    <div className="toolbar">
     <label>Project basis for TIE<select name="tieBasis"><option value="">Needs review</option>{Object.entries(basisLabels).map(([k,l])=><option key={k} value={k}>{l}</option>)}</select></label>

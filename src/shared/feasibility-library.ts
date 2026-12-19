@@ -144,8 +144,8 @@ export const linkOnlyStudyEmail='A staff member added a completed study. View th
 export function studyEmailNeedsLinkOnly(v:{title:string;domain:string;summary:string;performedBy:string;comment:string}){
  return /https?:\/\/|AIza[\w-]{20}|sk-[\w-]{12,}|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test([v.title,v.domain,v.summary,v.performedBy,v.comment].join(' '));
 }
-export function studyEmailText(v:{projectCode?:string;title:string;domain:string;summary:string;performedBy:string;comment:string;outcome:FeasibilityOutcome}){
- return ['Project ID: '+(v.projectCode||'(assigned on save)'), 'Project title: '+v.title, 'Feasibility outcome: '+outcomes[v.outcome], 'Domain: '+v.domain,
+export function studyEmailText(v:{projectCode?:string;title:string;domain:string;summary:string;performedBy:string;comment:string;outcome:FeasibilityOutcome;staffQuality?:StaffQuality}){
+ return ['Project ID: '+(v.projectCode||'(assigned on save)'), 'Project title: '+v.title, 'Feasibility outcome: '+(v.staffQuality?staffQualities[v.staffQuality]:outcomes[v.outcome]), 'Domain: '+v.domain,
   'Feasibility performed by: '+(v.performedBy||'Not provided'), 'Summary: '+(v.summary||'Not provided'),
   'Comment: '+(v.comment||'None'), '', 'View the study using your staff sign-in: '+studyLibraryUrl,
   'This email does not grant access to the app or linked files.'].join('\n');
