@@ -83,3 +83,8 @@ it('extracts only title and category for a restricted-topic report, without invo
  expect(r).toMatchObject({title:'Rocket guidance review',domain:'Rockets and Parachutes',summary:'',basis:null,basisEvidence:''});
  expect(model).not.toHaveBeenCalled();
 });
+
+it.each(['EVOS','KUB-STONEX','HIVERESILIENCE'])('ignores %s staff-template cover labels and joins wrapped headlines',banner=>{
+ const source=banner+' / PUBLICATION FEASIBILITY\nREPORT\nRadiograph Stone Detection\vwith a CPU Budget\nCASE FOR PUBLISHABILITY\nThe project investigates screening.';
+ expect(reportDraft(source,['Healthcare & medical imaging'])).toMatchObject({title:'Radiograph Stone Detection with a CPU Budget',domain:'Healthcare & medical imaging'});
+});

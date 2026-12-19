@@ -39,26 +39,36 @@ export function uploadTitle(input:string){
 }
 export function reportDraft(content:string,domains:string[]){
  domains=[...new Map(domains.map(name=>[name.trim().toLowerCase(),name.trim()])).values()].filter(Boolean);
- const source=content.replace(/^\uFEFF/,'').replace(/\r/g,'').trim();
+ const source=content.replace(/^\uFEFF/,'').replace(/\r\n?|[\v\f]/g,'\n').trim();
  const paragraphs=source.split(/\n\s*\n/).map(p=>p.trim()).filter(Boolean);
  const label=(re:RegExp)=>source.split('\n').map(l=>re.exec(l.trim())?.[1]).find(Boolean)?.trim()??'';
  const cover=(paragraphs.find(p=>p.length>120&&!/^https?:\/\//.test(p))??'').replace(/\s+/g,' ').slice(0,1600);
  const lines=source.split('\n').map(l=>l.trim().replace(/^#+\s*/, '').replace(/^\*\*(.+)\*\*$/,'$1').trim());
- const heading=lines.slice(0,12).find(l=>l.length>=5&&l.length<=160&&!/[.!?]$/.test(l)&&!l.includes('://')&&!/^(?:(?:project |publication )?feasibility (?:study|report)(?:\s*$)|case for publishability|target conference|paper pitch|executive summary|project overview|introduction(?:\s*$)|abstract(?:\s*$)|(?:project title|title|category|domain|modalit(?:y|ies)|author|prepared by|summary|data(?:set)?|TIE basis|project basis)\s*:)/i.test(l))??'';
- const title=(label(/^(?:project title|project name|title)\s*:\s*(.+)$/i)||heading).replace(/^#+\s*/,'').trim().slice(0,160);
+ const boilerplate=(line:string)=>/^(?:report|summary|project|introduction|abstract|proposal|overview|project overview|table of contents|outcome|results|methodology|feasibility|research feasibility)$/i.test(line)||
+  /(?:^|[\/|:–—-]\s*)publication feasibility(?: (?:study|report))?$|^(?:project )?feasibility (?:study|report)$/i.test(line)||
+  /^(?:case for publishability|target conference|paper pitch|executive summary|dataset overview|methods and results|(?:project title|project name|title|category|domain|modalit(?:y|ies)|author|prepared by|summary|data(?:set)?|TIE basis|project basis)\s*:)/i.test(line);
+ const position=lines.slice(0,16).findIndex(l=>l.length>=5&&l.length<=160&&!/[.!?]$/.test(l)&&!l.includes('://')&&!boilerplate(l));
+ const explicitPosition=lines.findIndex(l=>/^(?:project title|project name|title)\s*:\s*\S/i.test(l));
+ const start=explicitPosition<0?position:explicitPosition;
+ const first=start>=0?lines[start].replace(/^(?:project title|project name|title)\s*:\s*/i,''):'';
+ const second=start>=0?lines[start+1]??'':'';
+ // PDF extraction preserves visual line breaks. Join clear continuations, not a new section or description.
+ const continuation=second&&!boilerplate(second)&&!/[.!?]$/.test(second)&&!second.includes('://')&&
+  /^(?:with|using|from|for|under|of|on|in|by|and|through|via|to|across|without)\s+/i.test(second)&&first.length+second.length<160;
+ const title=boilerplate(first)?'':(first+(continuation?' '+second:'')).trim().slice(0,160);
  const evidence=source.slice(0,4000).toLowerCase();
  const explicit=label(/^(?:domain|category)\s*:\s*(.+)$/i);
  const hints:Record<string,RegExp>={
- astronomy:/\b(astronomy|astronomical|lunar|craters?|galax(?:y|ies)|mars|cubesat)\b/,
-  biology:/\b(biology|biofilm|protein structures?|molecular docking|drug discovery|phenotyp\w*)\b/,
+ astronomy:/\b(astronomy|astronomical|lunar|craters?|galax(?:y|ies)|mars|cubesat|spacecraft|space missions?|planetary)\b/,
+  biology:/\b(biology|biofilm|protein structures?|molecular docking|drug discovery|fungal taxonomy|fungal (?:species|classification)|phenotyp\w*)\b/,
   healthcare:/\b(healthcare|retinal|histopathology|medical imaging|radiographs?|mri|glioblastoma|dermoscop\w*|lesion segmentation)\b/,
-  agriculture:/\b(agriculture|crops?|plant disease|leaf disease|potato disease|wheat head|fruit ripeness|pest detection)\b/,
- climate:/\b(climate|wildfire|biodiversity|landfill)\b/,
+  agriculture:/\b(agriculture|crops?|plant disease|leaf disease|potato disease|wheat head|fruit ripeness|pest detection|aquaculture|fish farm)\b/,
+ climate:/\b(climate|wildfire|biodiversity|landfill|nitrogen monitoring|nitrate monitoring)\b/,
  clean:/\b(solar panels?|photovoltaic|textile defect|recycl\w*)\b/,
  transportation:/\b(potholes?|traffic signs?|road damage|vehicle rout(?:e|ing))\b/,
   accessibility:/\b(accessibility|braille|sign language|assistive|screen readers?)\b/,
  education:/\b(handwritten characters?|educational diagram|edtech)\b/,
- arts:/\b(musical instruments?|sports action|painting style|competitive swimming|swimming strokes?)\b/,
+ arts:/\b(musical instruments?|orchestral instruments?|instrument families|cello|piano|trombone|sports action|painting style|competitive swimming|swimming strokes?)\b/,
   earth:/\b(land cover|land use|eurosat|satellite imagery|earth observation|remote sensing|above.ground biomass)\b/,
  oil:/\b(?:oil|petroleum) spills? (?:in|on) (?:a |the )?rivers?\b/,
  rockets:/\b(rockets?|parachutes?)\b/,
@@ -120,7 +130,7 @@ export async function inferReportMetadata(env:Env,source:string,domains:string[]
   if(answer.title&&hasQuote(answer.titleQuote)&&!/^(?:untitled\b|(?:publication )?feasibility (?:report|study)$|uncategorized$|case for publishability$|target conference$|paper pitch$)|\.(?:txt|pdf|zip|md)$/i.test(answer.title)){
    if(!draft.title||!/^.{4,160}$/u.test(draft.title)||/^(?:project overview|introduction|abstract|proposal)$/i.test(draft.title))draft.title=answer.title;
   }
-  if(!draft.domain&&hasQuote(answer.categoryQuote))draft.domain=draft.domains.find(d=>d===answer.category)??'';
+  if(!draft.domain&&hasQuote(answer.categoryQuote))draft.domain=draft.domains.find(d=>d.toLowerCase()===answer.category?.toLowerCase())??'';
   if(!draft.basis&&answer.basis&&hasQuote(answer.basisQuote)){
    draft.basis=answer.basis;draft.basisEvidence=answer.basisQuote;
    draft.review=draft.review.filter(t=>!t.startsWith('TIE needs review'));
