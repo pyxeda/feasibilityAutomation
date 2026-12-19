@@ -440,7 +440,7 @@ describe('TIE and publication',()=>{
 it('saves two links in one step, attributes to the signed-in user, and optionally queues one link-only group notice',async()=>{
  const {send,env,sqlite}=scenario({send:async()=>({messageId:'fixture'})} as unknown as Env['STUDY_EMAIL']);
  env.COMPLETED_STUDY_UPLOAD_NOTIFY_TO='feasibility-uploads@pyxeda.ai';
- const added=await send('','POST',{quickImport:true,staffQuality:"good",reportUrl:'https://docs.google.com/document/d/example-document-id/edit',datasetUrl:'https://example.test/dataset',excerpt:'Project title: EdTech Fixture\nModalities: Image, Text\nTIE basis: one public dataset + machine learning'});
+ const added=await send('','POST',{quickImport:true,staffQuality:"good",reportUrl:'https://docs.google.com/document/d/example-document-id/edit',datasetUrl:'https://example.test/dataset',domain:'Education & learning',excerpt:'Project title: EdTech Fixture\nModalities: Image, Text\nTIE basis: one public dataset + machine learning'});
  expect(added.status).toBe(201);
  const body=await added.json() as {id:string;emailQueued:number};
  expect(body.emailQueued).toBe(1);
@@ -466,7 +466,7 @@ it('keeps explicit upload title/category, saves staff corrections, and preserves
 
 it('requires an explicit quick-upload rating, preserves historical assessment, and filters each rating',async()=>{
  const {send,sqlite}=scenario();
- const common={quickImport:true,reportUrl:'https://docs.google.com/document/d/example-document-id/edit',excerpt:'Project Title: Staff review fixture'};
+ const common={quickImport:true,reportUrl:'https://docs.google.com/document/d/example-document-id/edit',domain:'Education & learning',excerpt:'Project Title: Staff review fixture'};
  for(const staffQuality of [undefined,'unknown'])expect((await send('','POST',{...common,datasetUrl:'https://example.test/invalid',staffQuality})).status).toBe(400);
  for(const staffQuality of ['good','poor','failed','weak']){
   const result=await send('','POST',{...common,datasetUrl:'https://example.test/'+staffQuality,staffQuality});
@@ -480,4 +480,23 @@ it('requires an explicit quick-upload rating, preserves historical assessment, a
  expect((await (await send('?staffQuality=good')).json() as any).items.some((item:any)=>item.id===id&&item.outcome==='not_assessed'&&item.staff_quality==='good')).toBe(true);
  expect((await send('/'+id+'/outcome','PATCH',{revision:0,staffQuality:'weak'})).status).toBe(200);
  expect(sqlite.prepare('SELECT outcome,staff_quality FROM completed_feasibilities WHERE id=?').get(id)).toMatchObject({outcome:'not_assessed',staff_quality:'weak'});
+});
+
+it('blocks unreadable reports without a placeholder, ID, or outbox item',async()=>{
+ const {send,sqlite}=scenario();
+ const payload={quickImport:true,staffQuality:'good',reportUrl:'https://drive.google.com/file/d/example-document-id/view',datasetUrl:'https://example.test/freshdata'};
+ expect((await send('','POST',payload)).status).toBe(422);
+ expect(sqlite.prepare('SELECT count(*) AS n FROM completed_feasibilities').get()).toEqual({n:0});
+ expect(sqlite.prepare('SELECT count(*) AS n FROM feasibility_email_outbox').get()).toEqual({n:0});
+ expect((await send('','POST',{...payload,excerpt:'A report is unreadable.'})).status).toBe(422);
+ expect(sqlite.prepare('SELECT count(*) AS n FROM feasibility_project_ids').get()).toEqual({n:0});
+});
+it('persists title, canonical category and deadline for a staff PDF excerpt, without changing its original link or rating',async()=>{
+ const {send,sqlite}=scenario();
+ sqlite.prepare("INSERT INTO workspace_settings(id,kind,name,config,created_at,updated_at) VALUES('a','interest','Astronomy & space science','{}','2026-12-19','2026-12-19')").run();
+ const reportUrl='https://drive.google.com/file/d/example-document-id/view';
+ const added=await send('','POST',{quickImport:true,staffQuality:'weak',reportUrl,datasetUrl:'https://example.test/moon',excerpt:'Publication Feasibility Study\n\nMapping lunar craters\n\nTIE basis: one publicly available dataset + machine learning + planned hardware'});
+ expect(added.status).toBe(201);const {id}=await added.json() as {id:string};
+ expect(sqlite.prepare('SELECT title,domain,tie_months,report_url,staff_quality FROM completed_feasibilities WHERE id=?').get(id)).toEqual({title:'Mapping lunar craters',domain:'Astronomy & space science',tie_months:6,report_url:reportUrl,staff_quality:'weak'});
+ expect(sqlite.prepare('SELECT tie_basis,evidence,effective_expiry FROM feasibility_publication WHERE project_id=?').get(id)).toMatchObject({tie_basis:'public_ml_hw',evidence:'one publicly available dataset + machine learning + planned hardware',effective_expiry:expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/)});
 });

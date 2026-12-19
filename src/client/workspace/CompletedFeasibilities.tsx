@@ -69,12 +69,18 @@ export function CompletedFeasibilities(){
  const [q,setQ]=useState(()=>linkedCode),[domain,setDomain]=useState(''),[modality,setModality]=useState(''),[complexity,setComplexity]=useState(''),[status,setStatus]=useState(''),[outcomeFilter,setOutcomeFilter]=useState(''),[page,setPage]=useState(1),[hasNext,setHasNext]=useState(false);
  const [totals,setTotals]=useState<OutcomeTotals|null>(null);
  const [revision,setRevision]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState(''),[inboxError,setInboxError]=useState(''),[feedback,setFeedback]=useState('');
- const [manual,setManual]=useState(false),[intake,setIntake]=useState<{title:string;domain:string;domains:string[];modalities:string[];summary:string;performedBy:string;review:string[];reportUrl:string;datasetUrl:string;staffQuality?:string}|null>(null),[paste,setPaste]=useState(false);
+ const [manual,setManual]=useState(false),[intake,setIntake]=useState<{title:string;domain:string;domains:string[];modalities:string[];summary:string;performedBy:string;basis:keyof typeof basisLabels|null;basisEvidence:string;review:string[];reportUrl:string;datasetUrl:string;staffQuality?:string}|null>(null),[paste,setPaste]=useState(false);
  const [pdfText,setPdfText]=useState(''),[pdfNote,setPdfNote]=useState(''),[pdfReading,setPdfReading]=useState(false);
  const readPdf=async(file?:File)=>{
   if(!file)return;
-  setPdfReading(true);setPdfNote('');setError('');
+  setPdfReading(true);setPdfNote('');setPdfText('');setError('');
   try{
+    if(/\.(txt|md)$/i.test(file.name)){
+    if(file.size>64000)throw new Error('Choose a report of 64 KB or less.');
+    const text=(await file.text()).trim();
+    if(!text)throw new Error('The report has no readable text.');
+    setPdfText(text.slice(0,16000));setPdfNote(text.length>16000?'The first 16,000 characters are ready.':'Report text ready.');return;
+   }
    const {extractReportPdf}=await import('./report-pdf');
    const result=await extractReportPdf(file);
    setPdfText(result.text);
@@ -87,11 +93,11 @@ export function CompletedFeasibilities(){
   setError('');setBusy(true);
   try{
    if((event.nativeEvent as SubmitEvent).submitter?.getAttribute('value')!=='review'){
-    const result=await request<{projectCode:string;intakeReview:string[]}>('',json('POST',{quickImport:true,staffQuality:value(v,'staffQuality'),reportUrl,datasetUrl,excerpt:value(v,'excerpt')||undefined,title:value(v,'title').trim()||undefined,domain:value(v,'domain').trim()||undefined}));
+    const result=await request<{projectCode:string;intakeReview:string[]}>('',json('POST',{quickImport:true,staffQuality:value(v,'staffQuality'),reportUrl,datasetUrl,excerpt:pdfText.trim()||undefined,title:value(v,'title').trim()||undefined,domain:value(v,'domain').trim()||undefined}));
     setCreating(false);setPaste(false);setPdfText('');setPdfNote('');resetFilters();setQ(result.projectCode);setFeedback([result.projectCode+' added.',...result.intakeReview].join(' '));setRevision(x=>x+1);return;
    }
-   const draft=await request<NonNullable<typeof intake>>('/report-intake',json('POST',{reportUrl,datasetUrl,excerpt:value(v,'excerpt')||undefined}));
-   setIntake({...draft,reportUrl,datasetUrl,staffQuality:value(v,'staffQuality')});
+   const draft=await request<NonNullable<typeof intake>>('/report-intake',json('POST',{reportUrl,datasetUrl,excerpt:pdfText.trim()||undefined}));
+   setIntake({...draft,title:value(v,'title').trim()||draft.title,domain:value(v,'domain').trim()||draft.domain,reportUrl,datasetUrl,staffQuality:value(v,'staffQuality')});
   }catch(e){setError(message(e));setPaste(true);}finally{setBusy(false);}
  };
  const [creating,setCreating]=useState(false),[code,setCode]=useState(''),[busy,setBusy]=useState(false);
@@ -223,13 +229,13 @@ export function CompletedFeasibilities(){
   {error&&<p className="notice error" role="alert">{error} <button type="button" className="quiet" disabled={busy} onClick={()=>{setError('');setSelected(null);setEditingOutcome(null);setDetails(null);setRevision(x=>x+1);}}>Refresh list</button></p>}
    {creating&&!manual&&!intake&&<form className="panel" onSubmit={extract} aria-label="Import feasibility report">
     <h2>Import a feasibility report</h2>
-    <p className="muted">Add both links and submit. Your signed-in account is recorded as submitter. Readable reports fill supported fields; missing information is marked for review.</p>
+    <p className="muted">Add both links and choose a staff rating. The app reads the report to fill the title, category, and TIE. For a private link or PDF, add the report file or paste its text below. Your file sharing settings stay unchanged.</p>
     <label>Report URL (Google Doc or Drive file)<input name="report" type="url" required maxLength={1500}/></label>
     <label>Dataset URL<input name="dataset" type="url" required maxLength={1500}/></label>
     <button type="button" className="quiet" onClick={()=>setPaste(!paste)}>{paste?'Hide report excerpt':'Use a private report or PDF'}</button>
     {paste&&<>
-     <label>Read a local PDF<input type="file" accept=".pdf,application/pdf" disabled={busy||pdfReading} onChange={e=>{void readPdf(e.currentTarget.files?.[0]);e.currentTarget.value='';}}/></label>
-     <p className="muted">The PDF stays on this device. Only the excerpt is sent to Feasibility Automator when you submit or review the report.</p>
+     <label>Read a report file<input type="file" accept=".pdf,.txt,.md,application/pdf,text/plain,text/markdown" disabled={busy||pdfReading} onChange={e=>{void readPdf(e.currentTarget.files?.[0]);e.currentTarget.value='';}}/></label>
+     <p className="muted">The report file stays on this device. Only its extracted text is sent to Feasibility Automator when you submit or review the report.</p>
      {(pdfReading||pdfNote)&&<p role="status">{pdfReading?'Reading PDF…':pdfNote}</p>}
      <label>Report excerpt<textarea name="excerpt" maxLength={16000} value={pdfText} onChange={e=>setPdfText(e.target.value)}/></label>
     </>}
@@ -244,15 +250,15 @@ export function CompletedFeasibilities(){
    {intake&&<div role="status"><ul>{intake.review.map(note=><li key={note}>{note}</li>)}</ul><button type="button" className="quiet" onClick={()=>setIntake(null)}>Start over</button></div>}<p className="muted">Save links to the completed feasibility report and dataset, including studies that did not pan out. This does not start training or change file sharing.</p>
    <div className="toolbar">
     <label>Project ID<input name="code" value={code} onChange={e=>setCode(e.target.value)} placeholder="Assigned on save (or enter a reserved or existing ID)" maxLength={64}/></label>
-    <label>Project title<input name="title" defaultValue={intake?.title??''} maxLength={160}/></label>
+    <label>Project title<input name="title" required defaultValue={intake?.title??''} maxLength={160}/></label>
     <label>Domain{intake?<select name="domain" aria-label="Domain" required defaultValue={intake.domain}><option value="">Choose a catalog domain</option>{intake.domains.map(d=><option key={d}>{d}</option>)}</select>:<input name="domain" maxLength={80} placeholder="e.g., Edge AI"/>}</label>
    </div>
    <ClassificationFields suggested={intake?.modalities}/>
    <label>Staff rating<select name="staffQuality" required defaultValue={intake?.staffQuality??''} onChange={()=>setPreview(null)}><option value="" disabled>Choose Good, Poor, Failed, or Weak</option>{staffQualityOptions}</select></label>
    <StudyDetailsFields performedBy={intake?.performedBy}/>
    <div className="toolbar">
-    <label>Project basis for TIE<select name="tieBasis"><option value="">Needs review</option>{Object.entries(basisLabels).map(([k,l])=><option key={k} value={k}>{l}</option>)}</select></label>
-    <label>TIE basis evidence<input name="tieEvidence" maxLength={600} placeholder="For example: two public datasets merged into one training set"/></label>
+    <label>Project basis for TIE<select name="tieBasis" defaultValue={intake?.basis??''}><option value="">Needs review</option>{Object.entries(basisLabels).map(([k,l])=><option key={k} value={k}>{l}</option>)}</select></label>
+    <label>TIE basis evidence<input name="tieEvidence" defaultValue={intake?.basisEvidence??''} maxLength={600} placeholder="For example: two public datasets merged into one training set"/></label>
    </div>
    <p className="muted">If the basis is known, expiry is computed when the study is submitted. Otherwise, review the evidence after saving.</p>
    <p className="muted">If you enter your own native report’s Project ID, you can leave both report fields blank to use the original report.</p>

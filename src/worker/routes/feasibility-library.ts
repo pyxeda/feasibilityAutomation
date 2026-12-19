@@ -1,5 +1,5 @@
 import {effectiveStaffQuality} from '../repositories/staff-quality';
-import {fetchReportText,reportDraft} from '../services/report-intake';
+import {fetchReportText,inferReportMetadata,reportDraft} from '../services/report-intake';
 import {reportIntakeInput,staffQualitySchema} from '../../shared/feasibility-library';
 import {expiryDate,tieBases} from '../../shared/study-publication';
 import {studyPublication} from './study-publication';
@@ -28,8 +28,8 @@ feasibilityLibrary.post('/report-intake',async c=>{
  try{content=parsed.data.excerpt||await fetchReportText(parsed.data.reportUrl);}
  catch(e){return c.json({error:e instanceof Error?e.message:'Report could not be read.'},422);}
  if(!content)return c.json({error:'No readable report text. Paste an excerpt to continue.'},422);
- const {results}=await c.env.DB.prepare("SELECT DISTINCT name FROM workspace_settings WHERE kind='interest' ORDER BY name LIMIT 100").all<{name:string}>();
- return c.json(reportDraft(content,results.map(row=>row.name)));
+ const {results}=await c.env.DB.prepare("SELECT DISTINCT name FROM workspace_settings WHERE kind='interest' AND lower(trim(name))<>'uncategorized' ORDER BY name LIMIT 100").all<{name:string}>();
+ return c.json(await inferReportMetadata(c.env,content,results.map(row=>row.name)));
 });
 feasibilityLibrary.post('/',async c=>{
  let submitted=await c.req.json().catch(()=>null);
@@ -42,20 +42,30 @@ feasibilityLibrary.post('/',async c=>{
   const quick=reportIntakeInput.safeParse(links);
   if(!quick.success)return c.json({error:quick.error.issues[0]?.message??'Check the links.'},400);
   const {reportUrl,datasetUrl,excerpt,title,domain}=quick.data;
-  const content=excerpt||await fetchReportText(reportUrl).catch(()=>null);
-  const interests=await c.env.DB.prepare("SELECT DISTINCT name FROM workspace_settings WHERE kind='interest' ORDER BY name LIMIT 100").all<{name:string}>();
-  const draft=content?reportDraft(content,interests.results.map(row=>row.name)):null;
-  const named=title?reportDraft(title,interests.results.map(row=>row.name)).domain:'';
-  intakeReview=[...(!draft?['Report link saved. The app could not read it without sign-in; edit the study to add metadata.']:[]),
-   ...(!title&&!draft?.title?['Title needs review.']:[]),...(!domain&&!draft?.domain&&!named?['Category needs review.']:[]),...(!draft?.modalities.length?['Modality needs review.']:[]),...(!draft?.basis?['TIE needs review.']:[])];
-  submitted={reportUrl,datasetUrl,staffQuality:rating.data,title:title||draft?.title||'Untitled uploaded feasibility',domain:domain||draft?.domain||named||'Uncategorized',modalities:draft?.modalities.length?draft.modalities:['Other'],summary:draft?.summary||'',
-   performedBy:draft?.performedBy||'',tieBasis:draft?.basis??undefined,tieEvidence:draft?.basisEvidence??'',tieMonths:draft?.basis?tieBases[draft.basis]:null};
+  // Preserve existing staff edits and return stable duplicate receipts without fetching a report.
+  const existing=await c.env.DB.prepare('SELECT id,project_code FROM completed_feasibilities WHERE report_url=? AND dataset_url=? ORDER BY created_at,id LIMIT 1').bind(reportUrl,datasetUrl).first<{id:string;project_code:string}>();
+  if(existing)return c.json({id:existing.id,projectCode:existing.project_code,notified:0,emailQueued:0,intakeReview:['These links were already saved; no duplicate study or email was created.']});
+  let content:string;
+  try{content=excerpt||await fetchReportText(reportUrl);}
+  catch(e){return c.json({error:e instanceof Error?e.message:'The report could not be read. Select a local file or paste report text.'},422);}
+  if(!content.trim())return c.json({error:'No readable report text. Select a local file or paste report text.'},422);
+  const interests=await c.env.DB.prepare("SELECT DISTINCT name FROM workspace_settings WHERE kind='interest' AND lower(trim(name))<>'uncategorized' ORDER BY name LIMIT 100").all<{name:string}>();
+  const draft=await inferReportMetadata(c.env,content,interests.results.map(row=>row.name),{title,domain});
+  const effectiveTitle=title||draft.title;
+  const effectiveCategory=domain||draft.domain;
+  if(!effectiveTitle||/^(?:untitled(?: uploaded feasibility)?|uncategorized|unknown)$/i.test(effectiveTitle)||
+      !effectiveCategory||/^(?:uncategorized|unknown)$/i.test(effectiveCategory)){
+   return c.json({error:'The report did not establish a project title or category. Use Review before submitting to confirm the missing fields.'},422);
+  }
+  intakeReview=[...(!draft.modalities.length?['Modality needs review.']:[]),...(!draft.basis?['TIE needs review: no supported basis in the report.']:[])];
+  submitted={reportUrl,datasetUrl,staffQuality:rating.data,title:effectiveTitle,domain:effectiveCategory,modalities:draft.modalities.length?draft.modalities:['Other'],summary:draft.summary,
+   performedBy:draft.performedBy,tieBasis:draft.basis??undefined,tieEvidence:draft.basisEvidence,tieMonths:draft.basis?tieBases[draft.basis]:null};
  }
  if(!isQuick&&submitted&&typeof submitted==='object'){
   const text=typeof submitted.uploadedReport?.content==='string'?submitted.uploadedReport.content:typeof submitted.reportText==='string'?submitted.reportText:'';
   const missingTitle=typeof submitted.title==='string'&&!submitted.title.trim(),missingDomain=typeof submitted.domain==='string'&&!submitted.domain.trim();
   if(text&&(missingTitle||missingDomain)){
-   const {results}=await c.env.DB.prepare("SELECT DISTINCT name FROM workspace_settings WHERE kind='interest' ORDER BY name LIMIT 100").all<{name:string}>();
+   const {results}=await c.env.DB.prepare("SELECT DISTINCT name FROM workspace_settings WHERE kind='interest' AND lower(trim(name))<>'uncategorized' ORDER BY name LIMIT 100").all<{name:string}>();
    const metadata=reportDraft(text.slice(0,16000),results.map(row=>row.name));
    submitted={...submitted,title:missingTitle?metadata.title:submitted.title,domain:missingDomain?metadata.domain:submitted.domain};
   }
@@ -98,7 +108,7 @@ feasibilityLibrary.post('/',async c=>{
  const primary=selected.length>1?'Multimodal':selected[0];
  const keywords=studyKeywords(input.title,input.domain,selected.join(' '),input.summary,input.reportText,input.uploadedReport?.content??'');
  statements.push(db.prepare('INSERT INTO completed_feasibilities (id,project_code,title,modality,domain,report_url,dataset_url,summary,outcome,owner,created_at,updated_at,performed_by,tie_months,keywords,resource_links,modalities_json,complexity,submitted_at,staff_quality) SELECT ?,'+codeExpr+',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM feasibility_project_ids WHERE code=? AND (study_id IS NOT NULL OR (run_id IS NOT NULL AND reserved_by<>?))) AND (?=0 OR EXISTS (SELECT 1 FROM feasibility_project_ids WHERE code=? AND study_id IS NULL)) AND (?=0 OR EXISTS (SELECT 1 FROM feasibility_project_ids WHERE allocation=?)) ON CONFLICT(project_code) DO NOTHING')
-  .bind(id,supplied,input.title,primary,input.domain,reportUrl,input.datasetUrl,input.summary,input.outcome,actor,now,now,input.performedBy,input.tieMonths,keywords,JSON.stringify(input.resources),JSON.stringify(selected),input.complexity??null,now,input.staffQuality??null,input.projectCode??'',actor,Number(reserved),input.projectCode??'',Number(isQuick),id));
+  .bind(id,supplied,input.title,primary,input.domain,reportUrl,input.datasetUrl,input.summary,input.outcome,actor,now,now,input.performedBy,input.tieBasis?tieBases[input.tieBasis]:input.tieMonths,keywords,JSON.stringify(input.resources),JSON.stringify(selected),input.complexity??null,now,input.staffQuality??null,input.projectCode??'',actor,Number(reserved),input.projectCode??'',Number(isQuick),id));
  if(input.tieBasis){
   const day=now.slice(0,10),expiry=expiryDate(day,input.tieBasis);
   statements.push(db.prepare('INSERT INTO feasibility_publication(project_id,submission_date,tie_basis,calculated_expiry,effective_expiry,evidence) SELECT id,?,?,?,?,? FROM completed_feasibilities WHERE id=?')

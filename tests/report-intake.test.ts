@@ -1,5 +1,5 @@
 import {afterEach,describe,expect,it,vi} from 'vitest';
-import {fetchReportText,reportDraft} from '../src/worker/services/report-intake';
+import {fetchReportText,inferReportMetadata,reportDraft} from '../src/worker/services/report-intake';
 import {reportIntakeInput} from '../src/shared/feasibility-library';
 
 afterEach(()=>vi.unstubAllGlobals());
@@ -25,7 +25,7 @@ describe('two-link report intake',()=>{
  it('leaves unsupported domain and modality unsettled',()=>{
   expect(reportDraft('An exploratory study\nDomain: Unlisted team name',['Astronomy & space science'])).toMatchObject({domain:'',modalities:[]});
  });
- it('reads only the fixed Google export and refuses redirects',async()=>{
+ it('reads only the fixed Google export and refuses foreign redirects',async()=>{
   const f=vi.fn().mockResolvedValue(new Response('Example report',{headers:{'content-type':'text/plain'}}));vi.stubGlobal('fetch',f);
   expect(await fetchReportText(url)).toBe('Example report');
   expect(String(f.mock.calls[0][0])).toBe('https://docs.google.com/document/d/abcdefgh_123456/export?format=txt');
@@ -53,4 +53,33 @@ it('ignores generic report covers and classifies distinctive dataset titles with
 
 it('does not treat case-only category duplicates as competing categories',()=>{
  expect(reportDraft('Classifying lunar craters',['Astronomy & space science','ASTRONOMY & SPACE SCIENCE']).domain.toLowerCase()).toBe('astronomy & space science');
+});
+
+it('only follows signed export redirects on the narrowly scoped Google download host',async()=>{
+ const f=vi.fn().mockResolvedValueOnce(new Response(null,{status:302,headers:{location:'https://doc-00-test.googleusercontent.com/export/example'}}))
+  .mockResolvedValueOnce(new Response('Report Text',{headers:{'content-type':'text/plain'}}));
+ vi.stubGlobal('fetch',f);
+ expect(await fetchReportText(url)).toBe('Report Text');
+ expect(f).toHaveBeenCalledTimes(2);
+ const f2=vi.fn().mockResolvedValue(new Response(null,{status:302,headers:{location:'https://accounts.google.com/signin'}}));
+ vi.stubGlobal('fetch',f2);
+ await expect(fetchReportText(url)).rejects.toThrow(/without sign-in/);
+ expect(f2).toHaveBeenCalledTimes(1);
+});
+it('accepts semantic metadata only with report-derived, verbatim evidence and a catalog category',async()=>{
+ const quote='We train classifiers on a single open institutional archive of sound recordings.';
+ const report='Feasibility Study\n\n'+quote;
+ const model=vi.fn().mockResolvedValue({response:JSON.stringify({title:'Music instrument classification',titleQuote:quote,category:'Arts, music & sports',categoryQuote:quote,basis:'public_ml',basisQuote:quote})});
+ const r=await inferReportMetadata({AI:{run:model}} as never,report,['Arts, music & sports']);
+ expect(r).toMatchObject({title:'Music instrument classification',domain:'Arts, music & sports',basis:'public_ml',basisEvidence:quote});
+ model.mockResolvedValue({response:JSON.stringify({title:'Fake result',titleQuote:'not in this report',category:'New category',categoryQuote:quote,basis:'custom_data',basisQuote:'fabricated evidence'})});
+ expect(await inferReportMetadata({AI:{run:model}} as never,report,['Biology & drug discovery'])).toMatchObject({title:'',domain:'',basis:null});
+});
+
+it('extracts only title and category for a restricted-topic report, without invoking AI or recording its technical evidence',async()=>{
+ const model=vi.fn();
+ const report='Project Title: Rocket guidance review\nTIE basis: one public dataset + machine learning + planned hardware\n\nProject report with private details.';
+ const r=await inferReportMetadata({AI:{run:model}} as never,report,['Rockets and Parachutes']);
+ expect(r).toMatchObject({title:'Rocket guidance review',domain:'Rockets and Parachutes',summary:'',basis:null,basisEvidence:''});
+ expect(model).not.toHaveBeenCalled();
 });
