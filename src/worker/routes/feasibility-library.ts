@@ -38,14 +38,24 @@ feasibilityLibrary.post('/',async c=>{
   const {quickImport:_,...links}=submitted;
   const quick=reportIntakeInput.safeParse(links);
   if(!quick.success)return c.json({error:quick.error.issues[0]?.message??'Check the links.'},400);
-  const {reportUrl,datasetUrl,excerpt}=quick.data;
+  const {reportUrl,datasetUrl,excerpt,title,domain}=quick.data;
   const content=excerpt||await fetchReportText(reportUrl).catch(()=>null);
   const interests=await c.env.DB.prepare("SELECT DISTINCT name FROM workspace_settings WHERE kind='interest' ORDER BY name LIMIT 100").all<{name:string}>();
   const draft=content?reportDraft(content,interests.results.map(row=>row.name)):null;
+  const named=title?reportDraft(title,interests.results.map(row=>row.name)).domain:'';
   intakeReview=[...(!draft?['Report link saved. The app could not read it without sign-in; edit the study to add metadata.']:[]),
-   ...(!draft?.modalities.length?['Modality needs review.']:[]),...(!draft?.basis?['TIE needs review.']:[])];
-  submitted={reportUrl,datasetUrl,title:draft?.title||'Untitled uploaded feasibility',domain:draft?.domain||'Uncategorized',modalities:draft?.modalities.length?draft.modalities:['Other'],summary:draft?.summary||'',
+   ...(!title&&!draft?.title?['Title needs review.']:[]),...(!domain&&!draft?.domain&&!named?['Category needs review.']:[]),...(!draft?.modalities.length?['Modality needs review.']:[]),...(!draft?.basis?['TIE needs review.']:[])];
+  submitted={reportUrl,datasetUrl,title:title||draft?.title||'Untitled uploaded feasibility',domain:domain||draft?.domain||named||'Uncategorized',modalities:draft?.modalities.length?draft.modalities:['Other'],summary:draft?.summary||'',
    performedBy:draft?.performedBy||'',tieBasis:draft?.basis??undefined,tieEvidence:draft?.basisEvidence??'',tieMonths:draft?.basis?tieBases[draft.basis]:null};
+ }
+ if(!isQuick&&submitted&&typeof submitted==='object'){
+  const text=typeof submitted.uploadedReport?.content==='string'?submitted.uploadedReport.content:typeof submitted.reportText==='string'?submitted.reportText:'';
+  const missingTitle=typeof submitted.title==='string'&&!submitted.title.trim(),missingDomain=typeof submitted.domain==='string'&&!submitted.domain.trim();
+  if(text&&(missingTitle||missingDomain)){
+   const {results}=await c.env.DB.prepare("SELECT DISTINCT name FROM workspace_settings WHERE kind='interest' ORDER BY name LIMIT 100").all<{name:string}>();
+   const metadata=reportDraft(text.slice(0,16000),results.map(row=>row.name));
+   submitted={...submitted,title:missingTitle?metadata.title:submitted.title,domain:missingDomain?metadata.domain:submitted.domain};
+  }
  }
  const parsed=completedFeasibilityInput.safeParse(submitted);
  if(!parsed.success)return c.json({error:parsed.error.issues[0]?.message??'Check the project details.'},400);
@@ -162,13 +172,13 @@ feasibilityLibrary.post('/notices/:id/read',async c=>{
 feasibilityLibrary.patch('/:id/details', async c=>{
  const parsed=completedFeasibilityAttribution.safeParse(await c.req.json().catch(()=>null));
  if(!parsed.success)return c.json({error:'Check the selected modalities, complexity, name, and TIE estimate.'},400);
- const {revision,performedBy,tieMonths,comment,reportText,resources,modalities,complexity,title,reportUrl}=parsed.data, db=c.env.DB,id=c.req.param('id'),now=new Date().toISOString();
+ const {revision,performedBy,tieMonths,comment,reportText,resources,modalities,complexity,title,domain,reportUrl}=parsed.data, db=c.env.DB,id=c.req.param('id'),now=new Date().toISOString();
  const row=await db.prepare('SELECT title,summary,domain,modality,modalities_json,tie_months FROM completed_feasibilities WHERE id=?').bind(id).first<{title:string;summary:string;domain:string;modality:string;modalities_json:string|null;tie_months:number|null}>();
  if(!row)return c.json({error:'Project not found.'},404);
  if(tieMonths!==null&&tieMonths>12&&tieMonths!==row.tie_months)return c.json({error:'An updated TIE estimate cannot exceed 12 months.'},400);
- const keywords=reportText?studyKeywords(title??row.title,row.domain,modalities?.join(' ')??row.modalities_json??row.modality,row.summary,reportText):null;
- const statements=[db.prepare('UPDATE completed_feasibilities SET performed_by=?,tie_months=?,keywords=COALESCE(?,keywords),title=COALESCE(?,title),report_url=COALESCE(?,report_url),resource_links=COALESCE(?,resource_links),modality=COALESCE(?,modality),modalities_json=COALESCE(?,modalities_json),complexity=CASE WHEN ? THEN ? ELSE complexity END,updated_at=?,revision=revision+1 WHERE id=? AND revision=?')
-  .bind(performedBy,tieMonths,keywords,title??null,reportUrl??null,resources?JSON.stringify(resources):null,modalities?(modalities.length>1?'Multimodal':modalities[0]):null,modalities?JSON.stringify(modalities):null,Number(complexity!==undefined),complexity??null,now,id,revision)];
+ const keywords=reportText||title||domain?studyKeywords(title??row.title,domain??row.domain,modalities?.join(' ')??row.modalities_json??row.modality,row.summary,reportText):null;
+ const statements=[db.prepare(`UPDATE completed_feasibilities SET performed_by=?,tie_months=?,keywords=CASE WHEN ? IS NULL THEN keywords WHEN ? THEN ? ELSE substr(COALESCE(keywords,'')||' '||?,1,4000) END,title=COALESCE(?,title),domain=COALESCE(?,domain),report_url=COALESCE(?,report_url),resource_links=COALESCE(?,resource_links),modality=COALESCE(?,modality),modalities_json=COALESCE(?,modalities_json),complexity=CASE WHEN ? THEN ? ELSE complexity END,updated_at=?,revision=revision+1 WHERE id=? AND revision=?`)
+  .bind(performedBy,tieMonths,keywords,Number(!!reportText),keywords,keywords,title??null,domain??null,reportUrl??null,resources?JSON.stringify(resources):null,modalities?(modalities.length>1?'Multimodal':modalities[0]):null,modalities?JSON.stringify(modalities):null,Number(complexity!==undefined),complexity??null,now,id,revision)];
  if(comment)statements.push(db.prepare('INSERT INTO feasibility_study_comments (id,project_id,author,body,created_at) SELECT ?,?,?,?,? WHERE changes()>0')
  .bind(crypto.randomUUID(),id,c.get('identity').email.toLowerCase(),comment,now));
  const [result]=await db.batch(statements);

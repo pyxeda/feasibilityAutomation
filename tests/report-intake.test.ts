@@ -41,3 +41,16 @@ it('uses positive, explicit TIE basis evidence and preserves unknowns',()=>{
  expect(r).toMatchObject({basis:'merged_ml_hw',modalities:['Image','Text']});
  expect(reportDraft('One public dataset may be useful; further work is needed.',[]).basis).toBeNull();
 });
+
+it('ignores generic report covers and classifies distinctive dataset titles without guessing among conflicting cues',async()=>{
+ const {uploadTitle}=await import('../src/worker/services/report-intake');
+ const names=['Agriculture & food security','Astronomy & space science'];
+ expect(uploadTitle('Mars_surface_frost-20261216T015519Z-1-001.zip')).toBe('Mars surface frost');
+ expect(uploadTitle('dataset.zip')).toBe('');
+ expect(reportDraft('Publication Feasibility Study\n\nMars surface frost detection\n\nWe use crop images as an analogy.',names)).toMatchObject({title:'Mars surface frost detection',domain:names[1]});
+ expect(reportDraft('Mars surface frost and plant disease images',names).domain).toBe('');
+});
+
+it('does not treat case-only category duplicates as competing categories',()=>{
+ expect(reportDraft('Classifying lunar craters',['Astronomy & space science','ASTRONOMY & SPACE SCIENCE']).domain.toLowerCase()).toBe('astronomy & space science');
+});

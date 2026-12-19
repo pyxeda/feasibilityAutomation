@@ -85,7 +85,7 @@ export function CompletedFeasibilities(){
   setError('');setBusy(true);
   try{
    if((event.nativeEvent as SubmitEvent).submitter?.getAttribute('value')!=='review'){
-    const result=await request<{projectCode:string;intakeReview:string[]}>('',json('POST',{quickImport:true,reportUrl,datasetUrl,excerpt:value(v,'excerpt')||undefined}));
+    const result=await request<{projectCode:string;intakeReview:string[]}>('',json('POST',{quickImport:true,reportUrl,datasetUrl,excerpt:value(v,'excerpt')||undefined,title:value(v,'title').trim()||undefined,domain:value(v,'domain').trim()||undefined}));
     setCreating(false);setPaste(false);setPdfText('');setPdfNote('');resetFilters();setQ(result.projectCode);setFeedback([result.projectCode+' added.',...result.intakeReview].join(' '));setRevision(x=>x+1);return;
    }
    const draft=await request<NonNullable<typeof intake>>('/report-intake',json('POST',{reportUrl,datasetUrl,excerpt:value(v,'excerpt')||undefined}));
@@ -174,7 +174,7 @@ export function CompletedFeasibilities(){
   const form=new FormData(event.currentTarget);
   setBusy(true);setError('');setFeedback('');
   try{
-   await request('/'+details.id+'/details',json('PATCH',{revision:details.revision,title:value(form,'title'),reportUrl:value(form,'reportUrl')||undefined,modalities:form.getAll('modalities'),complexity:value(form,'complexity')||null,performedBy:String(form.get('performedBy')??''),tieMonths:tie(form.get('tieMonths')),comment:value(form,'comment'),reportText:value(form,'reportText'),resources:parseResources(form.get('resources'))}));
+   await request('/'+details.id+'/details',json('PATCH',{revision:details.revision,title:value(form,'title'),domain:value(form,'domain'),reportUrl:value(form,'reportUrl')||undefined,modalities:form.getAll('modalities'),complexity:value(form,'complexity')||null,performedBy:String(form.get('performedBy')??''),tieMonths:tie(form.get('tieMonths')),comment:value(form,'comment'),reportText:value(form,'reportText'),resources:parseResources(form.get('resources'))}));
    setFeedback(details.project_code+' details saved.');setDetails(null);setRevision(x=>x+1);
   }catch(e){setError(message(e));}finally{setBusy(false);}
  }
@@ -229,6 +229,7 @@ export function CompletedFeasibilities(){
      {(pdfReading||pdfNote)&&<p role="status">{pdfReading?'Reading PDF…':pdfNote}</p>}
      <label>Report excerpt<textarea name="excerpt" maxLength={16000} value={pdfText} onChange={e=>setPdfText(e.target.value)}/></label>
     </>}
+    <details><summary>Enter title or category (optional)</summary><label>Project title<input name="title" maxLength={160}/></label><label>Category<input name="domain" maxLength={80}/></label></details>
     <button className="primary" disabled={busy||pdfReading}>{busy?'Working…':'Submit feasibility'}</button>
     <button className="quiet" type="submit" value="review" disabled={busy||pdfReading}>Review before submitting</button>
     <button className="quiet" type="button" disabled={busy} onClick={()=>{setError('');setManual(true);}}>Use manual entry</button>
@@ -238,8 +239,8 @@ export function CompletedFeasibilities(){
    {intake&&<div role="status"><ul>{intake.review.map(note=><li key={note}>{note}</li>)}</ul><button type="button" className="quiet" onClick={()=>setIntake(null)}>Start over</button></div>}<p className="muted">Save links to the completed feasibility report and dataset, including studies that did not pan out. This does not start training or change file sharing.</p>
    <div className="toolbar">
     <label>Project ID<input name="code" value={code} onChange={e=>setCode(e.target.value)} placeholder="Assigned on save (or enter a reserved or existing ID)" maxLength={64}/></label>
-    <label>Project title<input name="title" defaultValue={intake?.title??''} required maxLength={160}/></label>
-    <label>Domain{intake?<select name="domain" aria-label="Domain" required defaultValue={intake.domain}><option value="">Choose a catalog domain</option>{intake.domains.map(d=><option key={d}>{d}</option>)}</select>:<input name="domain" required maxLength={80} placeholder="e.g., Edge AI"/>}</label>
+    <label>Project title<input name="title" defaultValue={intake?.title??''} maxLength={160}/></label>
+    <label>Domain{intake?<select name="domain" aria-label="Domain" required defaultValue={intake.domain}><option value="">Choose a catalog domain</option>{intake.domains.map(d=><option key={d}>{d}</option>)}</select>:<input name="domain" maxLength={80} placeholder="e.g., Edge AI"/>}</label>
    </div>
    <ClassificationFields suggested={intake?.modalities}/>
    <label>Outcome<select name="outcome" aria-label="Outcome" defaultValue="not_assessed" onChange={()=>setPreview(null)}>{outcomeOptions}</select></label>
@@ -296,6 +297,7 @@ export function CompletedFeasibilities(){
   {details&&<form className="panel" onSubmit={saveDetails} aria-label="Edit study details" key={details.id}>
    <h2>Edit study details</h2><p>{details.project_code}</p>
    <label>Project title<input name="title" defaultValue={details.title} maxLength={160} required/></label>
+   <label>Category<input name="domain" defaultValue={details.domain} maxLength={80} required/></label>
    <p><a href={details.report_url} target="_blank" rel="noopener noreferrer">Open feasibility report</a> · <a href={details.dataset_url} target="_blank" rel="noopener noreferrer">Open dataset</a></p>
    <label>Replace report link (optional)<input name="reportUrl" type="url" maxLength={1500}/></label>
    <ClassificationFields study={details}/>

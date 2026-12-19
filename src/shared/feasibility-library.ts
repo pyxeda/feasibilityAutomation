@@ -41,7 +41,7 @@ const dataset=https.transform((url,ctx)=>{
  }
  return url.href;
 });
-export const reportIntakeInput=z.object({reportUrl:report,datasetUrl:dataset,excerpt:z.string().trim().max(16000).optional()}).strict();
+export const reportIntakeInput=z.object({reportUrl:report,datasetUrl:dataset,excerpt:z.string().trim().max(16000).optional(),title:z.string().trim().max(160).optional(),domain:z.string().trim().max(80).optional()}).strict();
 
 const date=z.iso.date().refine(s=>s>='1900-01-01'&&s<='9999-12-31','Enter a date from 1900 onward.');
 export const studyComment=z.string().trim().max(1200).default('');
@@ -54,7 +54,7 @@ const attributionFields={
  tieMonths:z.number().min(0.1).max(120).nullable().default(null),
 };
 const emailList=z.array(z.email().max(254).transform(s=>s.toLowerCase())).max(12).default([]).transform(items=>[...new Set(items)]);
-export const completedFeasibilityAttribution=z.object({revision:z.number().int().nonnegative(),...attributionFields,...classificationFields,title:text(160).optional(),reportUrl:report.optional(),comment:studyComment,reportText,resources:resources.optional()}).strict();
+export const completedFeasibilityAttribution=z.object({revision:z.number().int().nonnegative(),...attributionFields,...classificationFields,title:text(160).optional(),domain:text(80).optional(),reportUrl:report.optional(),comment:studyComment,reportText,resources:resources.optional()}).strict();
 export const completedFeasibilityInput=z.object({
  projectCode:z.string().trim().min(3).max(64).regex(/^[a-z0-9][a-z0-9_-]*$/i,'Use letters, numbers, hyphens or underscores.').transform(s=>s.toUpperCase()).optional(),
  title:text(160),modality:z.enum(modalities).optional(),...classificationFields,domain:text(80),reportUrl:report.optional(),datasetUrl:dataset,

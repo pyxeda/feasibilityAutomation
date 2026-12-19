@@ -452,3 +452,14 @@ it('saves two links in one step, attributes to the signed-in user, and optionall
  expect(sqlite.prepare('SELECT title FROM completed_feasibilities WHERE id=?').get(body.id)).toMatchObject({title:'EdTech revised'});
  expect((await send('/'+body.id+'/details','PATCH',{revision:0,title:'Stale change'})).status).toBe(409);
 });
+
+it('keeps explicit upload title/category, saves staff corrections, and preserves them on duplicate submission',async()=>{
+ const {send,sqlite}=scenario();
+ const payload={quickImport:true,title:'My staff title',domain:'Manual category',reportUrl:'https://docs.google.com/document/d/example-document-id/edit',datasetUrl:'https://example.test/dataset',excerpt:'Project Title: Conflicting report title\nDomain: Astronomy & space science'};
+ const added=await send('','POST',payload);expect(added.status).toBe(201);
+ const {id}=await added.json() as {id:string};
+ expect(sqlite.prepare('SELECT title,domain FROM completed_feasibilities WHERE id=?').get(id)).toMatchObject({title:'My staff title',domain:'Manual category'});
+ expect((await send('/'+id+'/details','PATCH',{revision:0,domain:'Corrected category'})).status).toBe(200);
+ await send('','POST',{...payload,title:'Retry title'});
+ expect(sqlite.prepare('SELECT title,domain FROM completed_feasibilities WHERE id=?').get(id)).toMatchObject({title:'My staff title',domain:'Corrected category'});
+});

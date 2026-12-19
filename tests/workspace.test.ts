@@ -948,3 +948,15 @@ it('backfills missing legacy anchors without rewriting real submission, creation
  expect(db.prepare("SELECT submission_date,override_expiry FROM feasibility_publication WHERE project_id='confirmed'").get()).toMatchObject({submission_date:'2025-05-02',override_expiry:'2026-01-01'});
  db.close();
 });
+
+it('assigns a clear category during raw upload sharing and preserves metadata on repeat',async()=>{
+ const f=fixture();
+ await f.service.repo.run("INSERT INTO workspace_settings(id,kind,name,config,created_at,updated_at) VALUES('astro-fixture','interest','Astronomy & space science','{}','2026-10-01','2026-10-01')");
+ await f.service.repo.run("INSERT INTO feasibility_runs(id,owner,name,status,config,created_at,updated_at) VALUES('metadata-fixture','old@example.com','Mars_surface_frost.zip','uploading','{}','2026-10-01','2026-10-02')");
+ f.objects.set('runs/metadata-fixture/dataset.zip','PKxx');
+ expect(await f.service.shareUpload('metadata-fixture')).toBe('upload-metadata-fixture');
+ expect(await f.service.repo.dataset('upload-metadata-fixture')).toMatchObject({name:'Mars surface frost',subject_area:'Astronomy & space science',stage:'fetched'});
+ await f.service.repo.run("UPDATE dataset_projects SET name='Staff correction',subject_area='Edited by staff' WHERE id='upload-metadata-fixture'");
+ expect(await f.service.shareUpload('metadata-fixture')).toBe('upload-metadata-fixture');
+ expect(await f.service.repo.dataset('upload-metadata-fixture')).toMatchObject({name:'Staff correction',subject_area:'Edited by staff',stage:'fetched'});
+});

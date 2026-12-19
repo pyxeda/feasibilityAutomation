@@ -1,3 +1,4 @@
+import {reportDraft,uploadTitle} from './report-intake';
 import {resolveZenodoRecord} from '../adapters/public-datasets';
 import {importFailureReason} from '../../shared/import-failures';
 import {controls,qualityOverrideInput} from '../../shared/workspace';
@@ -150,7 +151,11 @@ export class WorkspaceService {
  async dispatchExecution(execution:Row){const plan=parseJSON<Row>(execution.plan),rule=plan.rule as RuleConfig;if(plan.downloads)await this.createBatch({interestIds:[rule.interestId],sourceIds:rule.sourceIds,maxDatasets:plan.downloads,maxAttempts:rule.maxAttempts},execution.actor,'batch-'+execution.id,execution.id);for(const id of plan.analysisIds){const runId=execution.id+'-'+id;if(await findRun(this.env,runId))continue;const p=await this.repo.dataset(id);if(p&&p.stage==='fetched'&&!p.archived_at)await this.queue(id,'analysis',execution.actor,runId);}
  await this.repo.completeExecution(execution.id);await this.repo.activity(execution.id,execution.actor,'automation_dispatched',plan,'completed',execution.id+'-dispatched');}
  async shareUpload(runId:string,start=false){const run=await findRun(this.env,runId);if(!run)return fail('Run not found',404);const object=await this.env.ARTIFACTS.head(`runs/${run.id}/dataset.zip`);if(!object)return fail('Upload is not complete',409);
- const p=run.project_id?await this.repo.dataset(run.project_id):await this.repo.insertProject('upload-'+run.id,run.owner,run.name,'Uncategorized',{provider:'upload',repository:run.id},{analysisConfig:parseJSON(run.config)});
+ const interests=run.project_id?[]:await this.repo.settings('interest');
+ const title=uploadTitle(run.name)||run.name;
+ const metadata=reportDraft(title,interests.map(interest=>String(interest.name)));
+ const interest=interests.find(item=>item.name===metadata.domain);
+ const p=run.project_id?await this.repo.dataset(run.project_id):await this.repo.insertProject('upload-'+run.id,run.owner,title,metadata.domain||'Uncategorized',{provider:'upload',repository:run.id},{analysisConfig:parseJSON(run.config)},interest?String(interest.id):null);
  if(!p)return fail('Dataset not found',404);
  if(!run.project_id){let linkedRun=run;const result=parseJSON<Row>(run.result);if(result.artifact==='results.json'){const stored=await this.env.ARTIFACTS.get(`runs/${run.id}/results.json`);if(stored&&stored.size<=16*1024*1024)linkedRun={...run,result:await stored.text()};}await this.repo.linkUpload(linkedRun,p,{...object,uploaded:object.uploaded??new Date(run.updated_at)});}
  await this.repo.snapshot((await this.repo.dataset(p.id))!,run,object);
