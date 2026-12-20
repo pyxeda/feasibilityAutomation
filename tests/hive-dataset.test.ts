@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { readHiveDataset } from "../src/worker/services/hive-dataset";
+import { DiscussionService } from "../src/worker/services/discussions";
 import type { Env } from "../src/worker/types";
 
 const env = {} as Env;
@@ -58,5 +59,20 @@ describe("Hive Dataset RPC", () => {
         reportUrl: null,
       },
     });
+  });
+
+  it("answers a linked study question without reading or saving Feasibility chats", async () => {
+    const first = vi.fn(async () => ({
+      title: "Example study", domain: "Ecology", modality: "Imagery", assigned: 1,
+      rating: "good", summary: "Private assignment summary", updated_at: "2026-12-01",
+    }));
+    const prepare = vi.fn(() => ({ bind: () => ({ first }) }));
+    const run = vi.fn(async (_model: string, _input: unknown) => ({ response: "The study uses imagery." }));
+    const service = new DiscussionService({ DB: { prepare }, AI: { run } } as unknown as Env);
+    await expect(service.answerForHive("study:EXAMPLE", "What modality?")).resolves.toEqual({answer:"The study uses imagery."});
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(prepare.mock.calls.flat().join()).not.toMatch(/dataset_discussion_turns|INSERT|UPDATE/);
+    expect(JSON.stringify(run.mock.calls)).toContain("What modality?");
+    expect(JSON.stringify(run.mock.calls)).not.toContain("Private assignment summary");
   });
 });

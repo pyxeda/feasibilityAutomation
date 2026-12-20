@@ -9,6 +9,7 @@ import {noteAccountPresence} from './services/account-presence';
 import {requireAuth} from './middleware/auth';
 import {WorkerEntrypoint} from 'cloudflare:workers';
 import {readHiveDataset,listHiveGoodProjects} from './services/hive-dataset';
+import {DiscussionService} from './services/discussions';
 
 import {feasibility} from './routes/feasibility';
 import {detection} from './routes/detection';
@@ -26,6 +27,7 @@ export {DetectionHost} from './services/detection-host';
 export class HiveDatasetReader extends WorkerEntrypoint<Env> {
   getDatasetRecord(id:string){return readHiveDataset(this.env,id);}
   listGoodProjects(){return listHiveGoodProjects(this.env);}
+  askDatasetQuestion(id:string,question:string){return new DiscussionService(this.env).answerForHive(id,question);}
 }
 
 const app=new Hono<AppBindings>({strict:false});
