@@ -36,7 +36,7 @@ describe('shared dataset workflow',()=>{
   for(let i=0;i<states.length;i++){await f.project('matrix'+i);const [stage,quality,assigned,archived]=states[i];await f.service.repo.run('UPDATE dataset_projects SET stage=?,feasibility=?,assigned_to=?,archived_at=?,subject_area=?,dataset_key=NULL WHERE id=?',stage,quality,assigned,archived,i%2?'Legacy':'Plants','matrix'+i);}
   const matrix=await (await f.request('/dashboard')).json() as any;
   expect(matrix.totals).toEqual({unassigned_good:1,needs_publication_review:0,in_progress:1,unprocessed:2,failed:1,weak:0,poor:1,assigned_good:1,archived:1,total:8});
-  expect(matrix.goodBySource).toEqual({staff:0,automator:0,unverified:2});
+  expect(matrix.goodBySource).toEqual({staff:0,automator:0,dotReviewed:0,unverified:2});
   expect(matrix.rows.some((r:any)=>r.total===0)).toBe(true);
   for(const row of [...matrix.rows,{subject:undefined,...matrix.totals}]){
    for(const state of ['unassigned_good','needs_publication_review','in_progress','unprocessed','failed','weak','poor','assigned_good','archived',undefined]){
@@ -862,7 +862,7 @@ it('reconciles both dashboard and dataset views, without overwriting jobs or hum
  ['curated-weak','weak',null,null,null,null],['curated-failed','failed',null,null,null,null]
  ])await f.service.repo.run(insert,id,status,'Review decision',report,folder,target,url,'2026-12-18','test');
  expect(f.sqlite.prepare("SELECT * FROM dataset_projects ORDER BY id").all()).toEqual(before);
- const view=await (await f.request('/dashboard')).json() as any;expect(view.totals).toMatchObject({unassigned_good:2,weak:1,failed:1,unprocessed:1,total:5});expect(view.goodBySource).toEqual({staff:1,automator:0,unverified:1});
+ const view=await (await f.request('/dashboard')).json() as any;expect(view.totals).toMatchObject({unassigned_good:2,weak:1,failed:1,unprocessed:1,total:5});expect(view.goodBySource).toEqual({staff:1,automator:0,dotReviewed:0,unverified:1});
  for(const [state,id] of [['weak','curated-weak'],['failed','curated-failed']]){
   const dash=await (await f.request('/dashboard/datasets?state='+state)).json() as any;
   const list=await (await f.request('/datasets?filter='+state)).json() as any;
@@ -992,4 +992,29 @@ it('applies the editorial staff default without rewriting technical Poor or auto
  expect(await get('unassigned_good')).toEqual([expect.objectContaining({id:'staff-saved',staff_quality:'good',stage:'failed',feasibility:'poor'})]);
  expect(await get('failed')).toEqual([expect.objectContaining({id:'staff-incomplete',staff_quality:null})]);
  expect(await get('poor')).toEqual([expect.objectContaining({id:'automator-poor',staff_quality:null})]);
+});
+
+it('recognizes only Dot-created Nature records with matching audit evidence, without changing quality or assigning AUTO IDs',async()=>{
+ const f=fixture();
+ const ref='nature-20261219-fixture';
+ for(const id of ['dot-verified','dot-weak','dot-missing-audit','dot-bad-audit','staff-reviewed']){
+  await f.project(id);
+  if(id!=='staff-reviewed')await f.service.repo.run("UPDATE dataset_projects SET created_by='Dot' WHERE id=?",id);
+  const weak=id==='dot-weak';
+  await f.service.repo.run("INSERT INTO publication_catalog_decisions(project_id,decision,reason,report_url,dataset_url,target_name,target_url,reviewed_at,review_ref) VALUES(?,?,?,?,?,?,?,?,?)",id,weak?'weak':'good','Review',
+   weak?null:'https://docs.google.com/document/d/a/edit',weak?null:'https://drive.google.com/drive/folders/b',weak?null:'IEEE target',weak?null:'https://example.com/cfp','2026-12-19',ref);
+  if(id!=='dot-missing-audit')await f.service.repo.run("INSERT INTO project_audit(id,project_id,actor,action,details,created_at) VALUES(?,?,'Dot','publication_review_recorded',?,'2026-12-19')",id+'-audit',id,
+    id==='dot-bad-audit'?'invalid JSON':JSON.stringify({reviewRef:ref,descriptor:'https://doi.org/10.1038/s41597-026-12345-x'}));
+ }
+ const matrix=await (await f.request('/dashboard')).json() as any;
+ expect(matrix.totals).toMatchObject({unassigned_good:4,weak:1});
+ expect(matrix.goodBySource).toEqual({staff:0,automator:0,dotReviewed:1,unverified:3});
+ const dash=await (await f.request('/dashboard/datasets?state=unassigned_good')).json() as any;
+ const row=dash.datasets.find((p:any)=>p.id==='dot-verified');
+ expect(row).toMatchObject({dataset_origin:'dot_reviewed',catalog_decision:'good'});
+ expect(row).not.toHaveProperty('automator_project_code');
+ expect(dash.datasets.filter((p:any)=>p.dataset_origin==='unverified')).toHaveLength(3);
+ const detail=await (await f.request('/datasets/dot-weak')).json() as any;
+ expect(detail.dataset).toMatchObject({dataset_origin:'dot_reviewed',catalog_decision:'weak'});
+ expect(f.JOBS.send).not.toHaveBeenCalled();
 });

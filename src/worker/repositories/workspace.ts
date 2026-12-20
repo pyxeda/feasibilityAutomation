@@ -107,7 +107,13 @@ const datasetOrigin=`CASE WHEN p.source_provider='upload' THEN 'staff_upload'
    ON item.project_id=p.id AND item.run_id=json_extract(CASE WHEN json_valid(origin.details) THEN origin.details ELSE '{}' END,'$.runId')
    AND item.batch_id=json_extract(CASE WHEN json_valid(origin.details) THEN origin.details ELSE '{}' END,'$.batchId')
   WHERE origin.project_id=p.id AND origin.action='fetch_queued'
- ) THEN 'automator' ELSE 'unverified' END `;
+ ) THEN 'automator'
+ WHEN p.created_by='Dot' AND ed.review_ref GLOB 'nature-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-*' AND EXISTS (
+  SELECT 1 FROM project_audit dot_review WHERE dot_review.project_id=p.id
+    AND dot_review.actor='Dot' AND dot_review.action='publication_review_recorded'
+    AND json_extract(CASE WHEN json_valid(dot_review.details) THEN dot_review.details ELSE '{}' END,'$.reviewRef')=ed.review_ref
+    AND json_extract(CASE WHEN json_valid(dot_review.details) THEN dot_review.details ELSE '{}' END,'$.descriptor') GLOB 'https://doi.org/10.1038/s41597-*'
+ ) THEN 'dot_reviewed' ELSE 'unverified' END `;
 const identified=(row:Row):Row=>row.dataset_origin==='automator'
  ?{...row,automator_project_code:automatorProjectCode(row.id)}:row;
 const dashboardEnrichment=`, enriched AS (
@@ -156,8 +162,8 @@ export class WorkspaceRepository {
    this.statement(`SELECT DISTINCT ${category('outer_interest.name')} name FROM workspace_settings outer_interest WHERE kind='interest' AND LOWER(TRIM(outer_interest.name)) NOT IN (${dashboardExcludedSubjects})`)
   ]);const groups=groupResult.results,interests=interestResult.results;
   const rows=new Map<string,DashboardCounts>();for(const interest of interests)rows.set(interest.name,emptyCounts());
-  const totals=emptyCounts(),goodBySource={staff:0,automator:0,unverified:0};
-  for(const group of groups){const state=dashboardStates.find(s=>s===group.state)!;const row=rows.get(group.subject)??emptyCounts();row[state]+=group.count;row.total+=group.count;rows.set(group.subject,row);totals[state]+=group.count;totals.total+=group.count;if(state==='assigned_good'||state==='unassigned_good')goodBySource[group.origin==='staff'?'staff':group.origin==='automator'?'automator':'unverified']+=group.count;}
+  const totals=emptyCounts(),goodBySource={staff:0,automator:0,dotReviewed:0,unverified:0};
+  for(const group of groups){const state=dashboardStates.find(s=>s===group.state)!;const row=rows.get(group.subject)??emptyCounts();row[state]+=group.count;row.total+=group.count;rows.set(group.subject,row);totals[state]+=group.count;totals.total+=group.count;if(state==='assigned_good'||state==='unassigned_good')goodBySource[group.origin==='staff'?'staff':group.origin==='automator'?'automator':group.origin==='dot_reviewed'?'dotReviewed':'unverified']+=group.count;}
   return {rows:Array.from(rows,([subject,counts])=>({subject,...counts})).sort((a,b)=>a.subject.localeCompare(b.subject)),totals,goodBySource};
  }
  async dashboardDatasets(q:z.infer<typeof dashboardQuery>){
