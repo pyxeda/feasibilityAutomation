@@ -56,3 +56,7 @@ Source options release: bounded official Zenodo metadata and UCI list/record/pag
 ### Detection boundary
 
 Profile advice is computed from a bounded browser inventory and sampled annotation bytes. It is neither trusted training data nor a guarantee about archive safety, labels, or scene independence. The downloadable detector runs outside the Worker, using an explicit manifest, reviewed scene grouping, bounded exact-image inspection, and a pinned, operator-approved local backend. It separates train/validation from test during fit, never scores test for a quick pilot, and only evaluates the selected full-run checkpoint on test. A full run can pause after a saved epoch and resume against the same versioned inputs/checkpoint; user-supplied ZIPs cannot supply executable code or model weights to a managed cloud trainer. No Workers trainer or queue changes.
+
+## Hive connection
+
+The named `HiveDatasetReader` Service Binding entrypoint provides read-only dataset metadata and the dashboard’s assigned and unassigned Good projects. It reuses the dashboard inventory to include staff studies and collapse linked studies into their dataset rows. Hive keeps its own project permissions. The entrypoint returns assigned status without naming assignees, and keeps artifact keys and raw run results in Feasibility.

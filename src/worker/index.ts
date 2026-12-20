@@ -7,6 +7,9 @@ import {Hono} from 'hono';
 import {ZodError} from 'zod';
 import {noteAccountPresence} from './services/account-presence';
 import {requireAuth} from './middleware/auth';
+import {WorkerEntrypoint} from 'cloudflare:workers';
+import {readHiveDataset,listHiveGoodProjects} from './services/hive-dataset';
+
 import {feasibility} from './routes/feasibility';
 import {detection} from './routes/detection';
 import {tabularRoutes} from './routes/tabular';
@@ -20,6 +23,11 @@ import {findRun,updateRun} from './repositories/runs';
 import {ResearchService} from './services/research';
 export {Trainer} from './services/trainer';
 export {DetectionHost} from './services/detection-host';
+export class HiveDatasetReader extends WorkerEntrypoint<Env> {
+  getDatasetRecord(id:string){return readHiveDataset(this.env,id);}
+  listGoodProjects(){return listHiveGoodProjects(this.env);}
+}
+
 const app=new Hono<AppBindings>({strict:false});
 app.use('*',async(c,next)=>{const id=crypto.randomUUID();c.set('requestId',id);c.header('X-Request-Id',id);const start=Date.now();await next();if(c.req.path.startsWith('/api')){c.header('Cache-Control','no-store');console.log(JSON.stringify({event:'http_request',requestId:id,method:c.req.method,status:c.res.status,durationMs:Date.now()-start}));}});
 app.onError((e,c)=>{const status=(e instanceof ZodError||e instanceof SyntaxError)?400:('status' in e?Number(e.status):500);console.error(JSON.stringify({event:'request_failed',requestId:c.get('requestId'),type:e.name}));return c.json({error:status===500?'Request failed':e.message,requestId:c.get('requestId')},status as 400);});

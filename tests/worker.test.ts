@@ -6,10 +6,11 @@ import {generateKeyPair,exportJWK,SignJWT} from 'jose';
 import type {Env} from '../src/worker/types';
 const keys=vi.hoisted(()=>({jwks:{keys:[] as object[]}}));
 vi.mock('jose',async importOriginal=>{const actual=await importOriginal<typeof import('jose')>();return {...actual,createRemoteJWKSet:()=>actual.createLocalJWKSet(keys.jwks as never)};});
+vi.mock('cloudflare:workers',()=>({WorkerEntrypoint:class{constructor(_ctx:unknown,public env:Env){}}}));
 vi.mock('../src/worker/services/trainer',()=>({Trainer:class{}}));
 vi.mock('../src/worker/services/detection-host',()=>({DetectionHost:class{}}));
 vi.mock('../src/worker/services/workshop-executor',()=>({WorkshopExecutor:class{},dispatchWorkshopExperiment:async()=>{}}));
-import worker from '../src/worker/index';
+import worker,{HiveDatasetReader} from '../src/worker/index';
 import {authenticate} from '../src/worker/adapters/cloudflareAccess';
 let privateKey:CryptoKey;
 beforeAll(async()=>{const key=await generateKeyPair('RS256');privateKey=key.privateKey;keys.jwks.keys=[{...await exportJWK(key.publicKey),kid:'test',alg:'RS256',use:'sig'}];});
@@ -215,4 +216,22 @@ it('opens exactly the requested legacy staff study rather than a similarly named
  const res=await request('/api/completed-feasibilities?projectCode=test1');
  expect(res.status).toBe(200);const body=await res.json() as {items:{project_code:string}[]};
  expect(body.items.map(x=>x.project_code)).toEqual(['TEST1']);
+});
+
+it('exposes both Good dashboard states to Hive without assignment identities',async()=>{
+ const {sqlite,env}=fixture();
+ const add=sqlite.prepare(`INSERT INTO completed_feasibilities
+   (id,project_code,title,modality,domain,report_url,dataset_url,summary,owner,created_at,updated_at,outcome,student_name,assigned_by,assigned_at)
+   VALUES(?,?,?,'Image','Plants','https://docs.google.com/document/d/r/edit','https://example.org/data','Summary','alice@example.com','2026-12-15','2026-12-15',?,?,?,?)`);
+ add.run('good1','GOOD1','First good study','successful',null,null,null);
+ add.run('good2','GOOD2','Second good study','successful','Private student','staff@example.com','2026-12-15');
+ add.run('poor','POOR','Poor study','unsuccessful',null,null,null);
+ const reader=new HiveDatasetReader({} as ExecutionContext,env);
+ expect(await reader.listGoodProjects()).toEqual([
+   {reference:'study:GOOD1',name:'First good study',subject:'Plants',assigned:false},
+   {reference:'study:GOOD2',name:'Second good study',subject:'Plants',assigned:true},
+ ]);
+ const dataset=await reader.getDatasetRecord('study:GOOD2');
+ expect(dataset?.dataset).toMatchObject({name:'Second good study',assigned:true,feasibility:'good'});
+ expect(JSON.stringify(dataset)).not.toContain('Private student');
 });
