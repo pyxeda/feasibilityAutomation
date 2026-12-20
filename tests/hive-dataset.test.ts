@@ -35,4 +35,28 @@ describe("Hive Dataset RPC", () => {
     });
     expect(JSON.stringify(result)).not.toMatch(/private/);
   });
+
+  it("keeps catalog review evidence separate from the automated run", async () => {
+    const result = await readHiveDataset(env, "example", async () => ({
+      id: "example",
+      stage: "failed",
+      feasibility: "unknown",
+      catalog_decision: "good",
+      catalog_reason: "Independent benchmark on grouped training folds.",
+      catalog_target_name: "Candidate venue",
+      catalog_target_url: "https://example.org/venue",
+      catalog_report_url: "https://example.org/report?token=private",
+    }));
+    expect(result?.dataset).toMatchObject({
+      stage: "failed",
+      feasibility: "unknown",
+      evidence: {
+        reviewDecision: "good",
+        reviewReason: "Independent benchmark on grouped training folds.",
+        publicationTarget: "Candidate venue",
+        publicationTargetUrl: "https://example.org/venue",
+        reportUrl: null,
+      },
+    });
+  });
 });
