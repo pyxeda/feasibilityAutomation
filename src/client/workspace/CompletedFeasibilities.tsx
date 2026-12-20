@@ -96,8 +96,8 @@ export function CompletedFeasibilities(){
     const result=await request<{projectCode:string;intakeReview:string[]}>('',json('POST',{quickImport:true,staffQuality:value(v,'staffQuality'),reportUrl,datasetUrl,excerpt:pdfText.trim()||undefined,title:value(v,'title').trim()||undefined,domain:value(v,'domain').trim()||undefined}));
     setCreating(false);setPaste(false);setPdfText('');setPdfNote('');resetFilters();setQ(result.projectCode);setFeedback([result.projectCode+' added.',...result.intakeReview].join(' '));setRevision(x=>x+1);return;
    }
-   const draft=await request<NonNullable<typeof intake>>('/report-intake',json('POST',{reportUrl,datasetUrl,excerpt:pdfText.trim()||undefined}));
-   setIntake({...draft,title:value(v,'title').trim()||draft.title,domain:value(v,'domain').trim()||draft.domain,reportUrl,datasetUrl,staffQuality:value(v,'staffQuality')});
+   const draft=await request<NonNullable<typeof intake>>('/report-intake',json('POST',{reportUrl,datasetUrl,excerpt:pdfText.trim()||undefined,title:value(v,'title').trim()||undefined,domain:value(v,'domain').trim()||undefined}));
+   setIntake({...draft,reportUrl,datasetUrl,staffQuality:value(v,'staffQuality')});
   }catch(e){setError(message(e));setPaste(true);}finally{setBusy(false);}
  };
  const [creating,setCreating]=useState(false),[code,setCode]=useState(''),[busy,setBusy]=useState(false);
@@ -167,7 +167,7 @@ export function CompletedFeasibilities(){
    const email=recipients(val('emailNotify')),previewFields=previewInput(values);
    const draft=rich&&email.length&&!studyEmailNeedsLinkOnly(previewFields)?studyEmailText(previewFields):undefined;
    if(draft&&preview&&(preview.text!==draft||preview.to!==email.join(', '))){setError('Review the email preview before saving with details.');return;}
-   const result=await request<{id:string;projectCode:string;notified:number;emailQueued:number;detailsReplacedWithLink?:boolean}>('',json('POST',{
+   const result=await request<{id:string;projectCode:string;notified:number;emailQueued:number;detailsReplacedWithLink?:boolean;intakeReview?:string[]}>('',json('POST',{
     projectCode:val('code').trim()||undefined,title:val('title'),modalities:values.getAll('modalities'),complexity:val('complexity')||null,domain:val('domain'),reportUrl:val('report').trim()||undefined,uploadedReport,
     datasetUrl:val('dataset'),staffQuality:choice.data,summary:val('summary'),performedBy:val('performedBy'),tieMonths:tie(values.get('tieMonths')),tieBasis:val('tieBasis')||undefined,tieEvidence:val('tieEvidence'),
     notify:recipients(val('notify')),emailNotify:email,emailMode:rich?'details':'link',emailPreview:preview?draft:undefined,skipEmailPreview:rich&&!preview,
@@ -175,7 +175,7 @@ export function CompletedFeasibilities(){
    }));
    setCreating(false);setIntake(null);setManual(false);setPaste(false);setPdfText('');setPdfNote('');setCode('');setRich(false);setPreview(null);resetFilters();setQ(result.projectCode);
    setFeedback([result.projectCode+' added.',result.notified?result.notified+' in-app notification(s) created.':'',
-    result.detailsReplacedWithLink?'The study was saved in full. Email contains only the sign-in link; study details stayed in the app.':result.emailQueued?result.emailQueued+' email notification(s) queued. Check email status on the study.':''].filter(Boolean).join(' '));
+    result.detailsReplacedWithLink?'The study was saved in full. Email contains only the sign-in link; study details stayed in the app.':result.emailQueued?result.emailQueued+' email notification(s) queued. Check email status on the study.':'',...(result.intakeReview??[])].filter(Boolean).join(' '));
    setRevision(x=>x+1);
   }catch(e){setError(message(e));}finally{setBusy(false);}
  }
@@ -229,7 +229,7 @@ export function CompletedFeasibilities(){
   {error&&<p className="notice error" role="alert">{error} <button type="button" className="quiet" disabled={busy} onClick={()=>{setError('');setSelected(null);setEditingOutcome(null);setDetails(null);setRevision(x=>x+1);}}>Refresh list</button></p>}
    {creating&&!manual&&!intake&&<form className="panel" onSubmit={extract} aria-label="Import feasibility report">
     <h2>Import a feasibility report</h2>
-    <p className="muted">Add both links and choose a staff rating. The app reads the report to fill the title, category, and TIE. For a private link or PDF, add the report file or paste its text below. Your file sharing settings stay unchanged.</p>
+    <p className="muted">Add both links and choose a staff rating. The app fills in the title, category, and TIE where it has evidence. If it can’t read the report, it still saves the study. To help it read a private report or PDF, optionally add the file or paste the text below.</p>
     <label>Report URL (Google Doc or Drive file)<input name="report" type="url" required maxLength={1500}/></label>
     <label>Dataset URL<input name="dataset" type="url" required maxLength={1500}/></label>
     <button type="button" className="quiet" onClick={()=>setPaste(!paste)}>{paste?'Hide report excerpt':'Use a private report or PDF'}</button>
@@ -250,10 +250,10 @@ export function CompletedFeasibilities(){
    {intake&&<div role="status"><ul>{intake.review.map(note=><li key={note}>{note}</li>)}</ul><button type="button" className="quiet" onClick={()=>setIntake(null)}>Start over</button></div>}<p className="muted">Save links to the completed feasibility report and dataset, including studies that did not pan out. This does not start training or change file sharing.</p>
    <div className="toolbar">
     <label>Project ID<input name="code" value={code} onChange={e=>setCode(e.target.value)} placeholder="Assigned on save (or enter a reserved or existing ID)" maxLength={64}/></label>
-    <label>Project title<input name="title" required defaultValue={intake?.title??''} maxLength={160}/></label>
-    <label>Domain{intake?<select name="domain" aria-label="Domain" required defaultValue={intake.domain}><option value="">Choose a catalog domain</option>{intake.domains.map(d=><option key={d}>{d}</option>)}</select>:<input name="domain" maxLength={80} placeholder="e.g., Edge AI"/>}</label>
+    <label>Project title<input name="title" defaultValue={intake?.title??''} maxLength={160} placeholder="Filled from the report when available"/></label>
+    <label>Domain{intake?<select name="domain" aria-label="Domain" defaultValue={intake.domain}><option value="">Choose a catalog domain</option>{intake.domains.map(d=><option key={d}>{d}</option>)}</select>:<input name="domain" maxLength={80} placeholder="e.g., Edge AI"/>}</label>
    </div>
-   <ClassificationFields suggested={intake?.modalities}/>
+   <ClassificationFields suggested={intake?.modalities.length?intake.modalities:intake?['Other']:undefined}/>
    <label>Staff rating<select name="staffQuality" required defaultValue={intake?.staffQuality??''} onChange={()=>setPreview(null)}><option value="" disabled>Choose Good, Poor, Failed, or Weak</option>{staffQualityOptions}</select></label>
    <StudyDetailsFields performedBy={intake?.performedBy}/>
    <div className="toolbar">

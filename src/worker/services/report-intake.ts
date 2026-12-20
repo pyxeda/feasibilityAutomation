@@ -118,7 +118,7 @@ export async function inferReportMetadata(env:Env,source:string,domains:string[]
  if(!env.AI?.run)return draft;
  const clean=sensitive.replace(/https?:\/\/\S+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|AIza[\w-]{20,}|sk-[\w-]{12,}|gh[pousr]_[\w-]{12,}/gi,'[redacted]');
  const lines=clean.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);
- const report=[...lines.slice(0,5).map(v=>v.slice(0,250)),...lines.slice(5).filter(v=>/\b(dataset|data source|baseline|methods?|training|train|evaluation|collected|experiment|model|machine learning|research question|data collection|benchmark|proposed study|hardware)\b/i.test(v)).slice(0,15).map(v=>v.slice(0,300))].join('\n');
+ const report=[...lines.slice(0,10).map(v=>v.slice(0,300)),...lines.slice(10).filter(v=>/\b(dataset|data source|baseline|methods?|training|train|evaluation|collected|experiment|model|machine learning|research question|data collection|benchmark|proposed study|hardware)\b/i.test(v)).slice(0,15).map(v=>v.slice(0,300))].join('\n');
  let timer:ReturnType<typeof setTimeout>|undefined;
  try{
   const raw=await Promise.race([discussProject(env,[
@@ -138,4 +138,37 @@ export async function inferReportMetadata(env:Env,source:string,domains:string[]
  }catch{/* Leave unsupported metadata unsettled without blocking manual correction. */}
  finally{if(timer)clearTimeout(timer);}
  return draft;
+}
+
+export const pendingStaffTitle='Staff feasibility study';
+export const pendingStaffDomain='Needs classification';
+const usableTitle=(value?:string)=>value&&!/^(?:untitled(?: uploaded feasibility)?|uncategorized|unknown|staff feasibility study|publication feasibility(?: study| report)?|(?:project )?feasibility (?:report|study)|report|project|summary|paper pitch|case for publishability|target conference)$/i.test(value.trim())?value.trim():'';
+const usableDomain=(value?:string)=>value&&!/^(?:uncategorized|unknown|needs classification)$/i.test(value.trim())?value.trim():'';
+
+// Missing metadata is not a reason to reject a valid staff submission. Only use
+// a recognizable public catalog slug as a provisional fallback, never a Drive ID.
+export async function staffReportMetadata(env:Env,domains:string[],input:{reportUrl?:string;datasetUrl?:string;excerpt?:string;title?:string;domain?:string}){
+ const title=usableTitle(input.title),domain=usableDomain(input.domain);
+ let content=input.excerpt?.trim().slice(0,16000)??'';
+ if(!content&&input.reportUrl){
+  try{content=await fetchReportText(input.reportUrl);}
+  catch{/* A private, unavailable or binary report must not block intake. */}
+ }
+ const draft=content?await inferReportMetadata(env,content,domains,{title,domain}):reportDraft('',domains);
+ let datasetTitle='';
+ if(input.datasetUrl){
+  const url=new URL(input.datasetUrl);
+  const pattern=url.hostname==='www.kaggle.com'||url.hostname==='kaggle.com'?/^\/datasets\/[a-z0-9_-]+\/([a-z0-9_-]{5,})(?:\/)?$/i:
+   url.hostname==='huggingface.co'?/^\/datasets\/[a-z0-9_-]+\/([a-z0-9_-]{5,})(?:\/)?$/i:null;
+  datasetTitle=uploadTitle((pattern?.exec(url.pathname)?.[1]??'')+'.zip').slice(0,160);
+ }
+ const effectiveTitle=title||usableTitle(draft.title)||datasetTitle||pendingStaffTitle;
+ const effectiveDomain=domain||usableDomain(draft.domain);
+ return {...draft,title:effectiveTitle,domain:effectiveDomain||pendingStaffDomain,domains:[...new Set([...draft.domains,...(effectiveDomain?[effectiveDomain]:[]),pendingStaffDomain])],
+  review:[
+   ...(!content?['The report was not readable by the app. Add a local report or paste its text if you want more accurate details.']:[]),
+   ...(effectiveTitle===pendingStaffTitle?['A provisional title was used.']:[]),
+   ...(!effectiveDomain?['The category needs more evidence; this does not affect the staff rating.']:[]),
+   ...(!draft.basis?['TIE needs review: the report did not establish a supported basis.']:[]),
+  ]};
 }

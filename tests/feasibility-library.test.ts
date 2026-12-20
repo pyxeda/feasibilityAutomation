@@ -482,14 +482,42 @@ it('requires an explicit quick-upload rating, preserves historical assessment, a
  expect(sqlite.prepare('SELECT outcome,staff_quality FROM completed_feasibilities WHERE id=?').get(id)).toMatchObject({outcome:'not_assessed',staff_quality:'weak'});
 });
 
-it('blocks unreadable reports without a placeholder, ID, or outbox item',async()=>{
+
+it('accepts a private report without title or category and keeps the chosen rating',async()=>{
  const {send,sqlite}=scenario();
- const payload={quickImport:true,staffQuality:'good',reportUrl:'https://drive.google.com/file/d/example-document-id/view',datasetUrl:'https://example.test/freshdata'};
- expect((await send('','POST',payload)).status).toBe(422);
- expect(sqlite.prepare('SELECT count(*) AS n FROM completed_feasibilities').get()).toEqual({n:0});
+ const reportUrl='https://drive.google.com/file/d/example-document-id/view';
+ const payload={quickImport:true,staffQuality:'good',reportUrl,datasetUrl:'https://example.test/freshdata'};
+ expect((await send('/report-intake','POST',{reportUrl,datasetUrl:payload.datasetUrl})).status).toBe(200);
+ const response=await send('','POST',payload);
+ expect(response.status).toBe(201);
+ const saved=await response.json() as {id:string;projectCode:string;intakeReview:string[]};
+ expect(saved.intakeReview).toEqual(expect.arrayContaining([expect.stringMatching(/not readable/),expect.stringMatching(/category needs/)]));
+ expect(sqlite.prepare('SELECT report_url,title,domain,staff_quality,tie_months,modalities_json FROM completed_feasibilities WHERE id=?').get(saved.id)).toEqual({
+  report_url:reportUrl,title:'Staff feasibility study',domain:'Needs classification',staff_quality:'good',tie_months:null,modalities_json:'["Other"]',
+ });
+ expect((await (await send('?staffQuality=good')).json() as any).items).toMatchObject([{id:saved.id}]);
+ expect(await (await send('','POST',{...payload,excerpt:'Project title: Retry name'})).json()).toMatchObject({id:saved.id,emailQueued:0});
+ expect(sqlite.prepare('SELECT count(*) AS n FROM feasibility_project_ids').get()).toEqual({n:1});
  expect(sqlite.prepare('SELECT count(*) AS n FROM feasibility_email_outbox').get()).toEqual({n:0});
- expect((await send('','POST',{...payload,excerpt:'A report is unreadable.'})).status).toBe(422);
- expect(sqlite.prepare('SELECT count(*) AS n FROM feasibility_project_ids').get()).toEqual({n:0});
+});
+it('saves when the report is readable but offers no grounded title, category, or TIE',async()=>{
+ const {send,sqlite}=scenario();
+ const response=await send('','POST',{quickImport:true,staffQuality:'weak',reportUrl:'https://drive.google.com/file/d/example-document-id/view',datasetUrl:'https://example.test/freshdata',excerpt:'A report is unreadable.'});
+ expect(response.status).toBe(201);
+ const {id}=await response.json() as {id:string};
+ expect(sqlite.prepare('SELECT title,domain,staff_quality,tie_months FROM completed_feasibilities WHERE id=?').get(id)).toEqual({
+  title:'Staff feasibility study',domain:'Needs classification',staff_quality:'weak',tie_months:null,
+ });
+});
+it('fills missing title and category on the detailed staff submission without dropping other fields',async()=>{
+ const {send,sqlite}=scenario();
+ sqlite.prepare("INSERT INTO workspace_settings(id,kind,name,config,created_at,updated_at) VALUES('a','interest','Astronomy & space science','{}','2026-12-19','2026-12-19')").run();
+ const response=await send('','POST',{title:'',reportUrl:'https://drive.google.com/file/d/example-document-id/view',datasetUrl:'https://example.test/moon',reportText:'Mapping lunar craters',staffQuality:'poor',modalities:['Image'],summary:'Staff summary'});
+ expect(response.status).toBe(201);
+ const {id}=await response.json() as {id:string};
+ expect(sqlite.prepare('SELECT title,domain,staff_quality,summary FROM completed_feasibilities WHERE id=?').get(id)).toEqual({
+  title:'Mapping lunar craters',domain:'Astronomy & space science',staff_quality:'poor',summary:'Staff summary',
+ });
 });
 it('persists title, canonical category and deadline for a staff PDF excerpt, without changing its original link or rating',async()=>{
  const {send,sqlite}=scenario();

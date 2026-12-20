@@ -1,5 +1,5 @@
 import {afterEach,describe,expect,it,vi} from 'vitest';
-import {fetchReportText,inferReportMetadata,reportDraft} from '../src/worker/services/report-intake';
+import {fetchReportText,inferReportMetadata,reportDraft,staffReportMetadata} from '../src/worker/services/report-intake';
 import {reportIntakeInput} from '../src/shared/feasibility-library';
 
 afterEach(()=>vi.unstubAllGlobals());
@@ -87,4 +87,11 @@ it('extracts only title and category for a restricted-topic report, without invo
 it.each(['EVOS','KUB-STONEX','HIVERESILIENCE'])('ignores %s staff-template cover labels and joins wrapped headlines',banner=>{
  const source=banner+' / PUBLICATION FEASIBILITY\nREPORT\nRadiograph Stone Detection\vwith a CPU Budget\nCASE FOR PUBLISHABILITY\nThe project investigates screening.';
  expect(reportDraft(source,['Healthcare & medical imaging'])).toMatchObject({title:'Radiograph Stone Detection with a CPU Budget',domain:'Healthcare & medical imaging'});
+});
+
+it('uses a recognizable public dataset slug as a provisional title without treating it as report evidence',async()=>{
+ const model=vi.fn();
+ const result=await staffReportMetadata({AI:{run:model}} as never,['Astronomy & space science'],{datasetUrl:'https://huggingface.co/datasets/example/lunar-crater-images'});
+ expect(result).toMatchObject({title:'lunar crater images',domain:'Needs classification',basis:null});
+ expect(model).not.toHaveBeenCalled();
 });
