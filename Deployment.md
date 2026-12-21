@@ -105,3 +105,7 @@ idempotent and keep publishing failures separate from training completion.
 Do not restore the minute schedule or resume queue delivery as part of a source-paper or publication-policy release. Production is deliberately configured with an empty cron list until bulk processing is explicitly resumed. Verify both the schedule and the queue after rollout. A scoped one-project review must never dispatch the general queue, change the existing technical run, or publish a permissive decision from an unverified result. A verified original publication does not clear third-party input rights.
 
 Apply additive migration 0042 before deploying mentor ideas. Existing dataset-only imports and production scheduler settings are unchanged.
+
+## Mentor-only dispatch during a bulk pause
+
+The `*/5 * * * *` trigger processes only explicitly submitted mentor ideas. It handles download, analysis handoff, and mentor review. Its dedicated trainer allows one run at a time. Keep the shared queue delivery paused and do not add the old general scheduler. Verify a real mentor run starts and that no unrelated queued work moves. To roll back, remove this trigger before rolling back the Worker: older code handles every trigger as general reconciliation.

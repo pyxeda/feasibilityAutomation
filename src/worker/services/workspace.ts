@@ -60,7 +60,7 @@ export class WorkspaceService {
  overrides.fetchLimits={maxFiles:100000,maxExtractedBytes:1073741824,maxSnapshotBytes:1073741824,...overrides.fetchLimits};
  return this.queue(p.id,'fetch',actor,'recovery-'+operationId,overrides,null,'dedicated',runId);
  }
- async followups(){for(const run of await this.repo.followups()){const p=await this.repo.dataset(run.project_id);if(!p||p.current_run_id!==run.id||p.stage!=='fetched')continue;const obj=await this.env.ARTIFACTS.head(p.dataset_key);if(!obj)continue;await this.repo.snapshot(p,run,obj,parseJSON(run.result));await this.queue(p.id,'analysis',run.owner,'analysis-'+run.id,{fetchLimits:parseJSON<Row>(run.input_spec).limits,analysisConfig:parseJSON(run.config),qualityThreshold:parseJSON<Row>(run.input_spec).qualityThreshold},run.id,run.execution_mode??'pool');}}
+ async followups(mentorOnly=false){for(const run of await this.repo.followups(mentorOnly)){const p=await this.repo.dataset(run.project_id);if(!p||p.current_run_id!==run.id||p.stage!=='fetched')continue;const obj=await this.env.ARTIFACTS.head(p.dataset_key);if(!obj)continue;await this.repo.snapshot(p,run,obj,parseJSON(run.result));await this.queue(p.id,'analysis',run.owner,'analysis-'+run.id,{fetchLimits:parseJSON<Row>(run.input_spec).limits,analysisConfig:parseJSON(run.config),qualityThreshold:parseJSON<Row>(run.input_spec).qualityThreshold},run.id,run.execution_mode??'pool');}}
  async dispatch(){
  // Keep the original slot name so an in-flight singleton job survives rollout.
  for(const run of await this.repo.abandonedClaims())await updateRun(this.env,run.id,'failed','Trainer startup was interrupted. Retry manually.');
@@ -74,12 +74,20 @@ export class WorkspaceService {
  catch{const run=await this.repo.dispatchFailed(pending.id);if(run?.status==='queued'&&run.dispatch_attempts>=5)await updateRun(this.env,pending.id,'failed','Could not dispatch the job after five attempts. Retry manually.');return;}
  }
  });
- const dedicatedTasks=dedicated.map(async pending=>{
- const stub=this.env.TRAINER.get(this.env.TRAINER.idFromName('ondemand-'+pending.id));
- try{const response=await stub.fetch('https://trainer/start',{method:'POST',body:JSON.stringify({runId:pending.id})});await response.body?.cancel();if(response.ok||response.status===409)return;throw new Error('Dedicated dispatch failed');}
- catch{const run=await this.repo.dispatchFailed(pending.id);if(run?.status==='queued'&&run.dispatch_attempts>=5)await updateRun(this.env,pending.id,'failed','Could not dispatch the dedicated job after five attempts. Retry manually.');}
- });
+ const dedicatedTasks=dedicated.map(pending=>this.startDedicated(pending.id,'ondemand-'+pending.id));
  await Promise.all([...poolTasks,...dedicatedTasks]);
+ }
+ async processMentorCompute(){
+ if(this.env.TRAINING_ENABLED!=='true')return;
+ await this.locked('mentor-followups',()=>this.followups(true));
+ for(const run of await this.repo.abandonedMentorClaims())await updateRun(this.env,run.id,'failed','Mentor job startup was interrupted. Retry manually.');
+ const pending=await this.repo.pendingMentorCompute();
+ if(pending)await this.startDedicated(String(pending.id),'mentor-on-demand');
+ }
+ private async startDedicated(runId:string,name:string){
+ const stub=this.env.TRAINER.get(this.env.TRAINER.idFromName(name));
+ try{const response=await stub.fetch('https://trainer/start',{method:'POST',body:JSON.stringify({runId})});await response.body?.cancel();if(response.ok||response.status===409)return;throw new Error('Dedicated dispatch failed');}
+ catch{const run=await this.repo.dispatchFailed(runId);if(run?.status==='queued'&&run.dispatch_attempts>=5)await updateRun(this.env,runId,'failed','Could not dispatch the dedicated job after five attempts. Retry manually.');}
  }
 
  async importURL(input:unknown,actor:string,id:string,proposal?:MentorProposal){return this.locked('orchestration',async()=>{

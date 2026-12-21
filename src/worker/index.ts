@@ -81,6 +81,15 @@ export default {
   }catch{for(const m of mentor)m.retry({delaySeconds:240});}
  },
  async scheduled(event:ScheduledController,env:Env){
+  // The curated mentor submissions must continue while bulk queue delivery is paused.
+  if(event.cron==='*/5 * * * *'){
+   const steps=await Promise.allSettled([new WorkspaceService(env).processMentorCompute(),(async()=>{
+    const runId=await new WorkshopPublicationRepository(env).pendingMentor();
+    if(runId)await advanceMentorReview(env,runId);
+   })()]);
+   for(const step of steps)if(step.status==='rejected')console.error(JSON.stringify({event:'mentor_tick_failed',type:step.reason?.name??'unknown'}));
+   return;
+  }
   const results=await Promise.allSettled([new WorkspaceService(env).scheduled(new Date(event.scheduledTime)),new ResearchService(env).process(),sendPendingStudyEmails(env),new WorkshopPublicationService(env).process(),dispatchWorkshopExperiment(env)]);
   for(const result of results)if(result.status==='rejected')console.error(JSON.stringify({event:'scheduled_task_failed',type:result.reason?.name??'unknown'}));
  }

@@ -342,6 +342,15 @@ export class WorkspaceRepository {
  return {items:rows.map(r=>({...r,reason:importFailureReason(r.error),retryAvailable:r.current_run_id===r.id&&r.stage==='failed'&&!r.archived_at})),total:(await this.first(`SELECT COUNT(*) n FROM feasibility_runs r JOIN dataset_projects p ON p.id=r.project_id WHERE ${where}`))?.n??0,pageSize:25};
  }
  async pending(kind?:'fetch'|'analysis'){return this.first("SELECT id FROM feasibility_runs WHERE status='queued' AND execution_mode='pool' AND trainer_slot IS NULL"+(kind?" AND job_kind=?":"")+" ORDER BY created_at,id LIMIT 1",...(kind?[kind]:[]));}
+ async pendingMentorCompute(){
+ return this.first(`SELECT r.id FROM feasibility_runs r JOIN dataset_projects p ON p.current_run_id=r.id
+ WHERE r.status='queued' AND r.execution_mode='dedicated' AND r.trainer_slot IS NULL AND r.job_kind IN ('fetch','analysis')
+ AND p.idea_proposer IS NOT NULL AND p.archived_at IS NULL AND p.stage IN ('fetch_queued','analysis_queued')
+ ORDER BY r.created_at,r.id LIMIT 1`);
+ }
+ async abandonedMentorClaims(){return this.all(`SELECT r.id FROM feasibility_runs r JOIN dataset_projects p ON p.current_run_id=r.id
+ WHERE r.status='queued' AND r.execution_mode='dedicated' AND r.trainer_slot IS NOT NULL AND r.trainer_claimed_at<?
+ AND p.idea_proposer IS NOT NULL AND p.archived_at IS NULL LIMIT 10`,new Date(Date.now()-10*60*1000).toISOString());}
  async abandonedClaims(){return this.all("SELECT id FROM feasibility_runs WHERE status='queued' AND trainer_slot IS NOT NULL AND trainer_claimed_at<?",new Date(Date.now()-10*60*1000).toISOString());}
  async dispatchFailed(id:string){await this.run('UPDATE feasibility_runs SET dispatch_attempts=dispatch_attempts+1 WHERE id=? AND status=\'queued\'',id);return this.first('SELECT * FROM feasibility_runs WHERE id=?',id);}
  async enqueue(p:Row,kind:'fetch'|'analysis',actor:string,id:string,controls:Controls={},parent:string|null=null,mode:'pool'|'dedicated'='pool'){
@@ -355,7 +364,7 @@ export class WorkspaceRepository {
  const checksum=(provenance as {sha256?:string})?.sha256??(obj.checksums?.sha256?Array.from(new Uint8Array(obj.checksums.sha256)).map(n=>n.toString(16).padStart(2,'0')).join(''):null);
  await this.run('INSERT OR IGNORE INTO dataset_snapshots(id,project_id,run_id,dataset_key,created_at,bytes,checksum,provenance) VALUES(?,?,?,?,?,?,?,?)',run.id,p.id,run.id,p.dataset_key,p.fetched_at??obj.uploaded?.toISOString()??run.created_at,obj.size,checksum,JSON.stringify(provenance));
  }
- async followups(){return this.all("SELECT r.* FROM feasibility_runs r JOIN dataset_projects p ON p.current_run_id=r.id AND p.stage='fetched' WHERE r.job_kind='fetch' AND r.status='completed' AND r.auto_analyze=1 AND NOT EXISTS(SELECT 1 FROM feasibility_runs child WHERE child.parent_run_id=r.id) ORDER BY r.created_at LIMIT 20");}
+ async followups(mentorOnly=false){return this.all(`SELECT r.* FROM feasibility_runs r JOIN dataset_projects p ON p.current_run_id=r.id AND p.stage='fetched' WHERE r.job_kind='fetch' AND r.status='completed' AND r.auto_analyze=1 AND NOT EXISTS(SELECT 1 FROM feasibility_runs child WHERE child.parent_run_id=r.id) ${mentorOnly?"AND p.idea_proposer IS NOT NULL AND p.archived_at IS NULL AND r.execution_mode='dedicated'":""} ORDER BY r.created_at LIMIT 20`);}
  async insertProject(id:string,actor:string,name:string,subject:string,source:Row,controls:Controls,interestId:string|null=null,key?:string,proposal?:{proposer:string;description:string}){
  const now=timestamp(),values=[id,name.slice(0,150),subject,source.provider,source.repository,JSON.stringify(source),JSON.stringify(fetchLimits.parse(controls.fetchLimits??{})),JSON.stringify(runConfig.parse(controls.analysisConfig??{})),controls.qualityThreshold??.8,actor,now,now,interestId,proposal?.proposer??null,proposal?.description??null];
  const statements=[this.statement('INSERT OR IGNORE INTO dataset_projects(id,name,subject_area,source_provider,source_repository,source_spec,fetch_limits,analysis_config,quality_threshold,created_by,created_at,updated_at,interest_id,idea_proposer,mentor_idea) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',...values),this.audit(id,actor,'created',{source},id+'-created')];

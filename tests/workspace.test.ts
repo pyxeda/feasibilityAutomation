@@ -1083,6 +1083,24 @@ describe('dashboard student placements',()=>{
 });
 
 describe('mentor idea feasibility',()=>{
+ it('dispatches only mentor work and advances its download-to-analysis handoff with bulk delivery paused',async()=>{
+  const f=fixture();const url='https://huggingface.co/datasets/example/flowers';
+  const bulk=await f.service.importURL({url},'alice@example.com','bulk');
+  const mentor=await f.service.importURL({url},'alice@example.com','mentor',{proposer:'Mentor',description:'Compare flower image classification baselines.'});
+  const archived=await f.service.importURL({url},'alice@example.com','archived',{proposer:'Mentor',description:'Compare flower image classification baselines.'});
+  await f.service.repo.run("UPDATE dataset_projects SET archived_at='2026-12-20' WHERE id=?",archived.datasetId);
+  f.start.mockClear();
+  await f.service.processMentorCompute();
+  expect(f.start).toHaveBeenCalledTimes(1);
+  expect(JSON.parse((f.start.mock.calls as unknown as [string,{body:string}][])[0][1].body)).toEqual({runId:mentor.runId});
+  expect((await f.service.repo.dataset(bulk.datasetId))?.stage).toBe('fetch_queued');
+  f.objects.set('runs/'+mentor.runId+'/dataset.zip','PKxx');
+  await updateRun(f.env,mentor.runId,'completed',null,{kind:'fetch'});
+  f.start.mockClear();
+  await f.service.processMentorCompute();
+  expect(f.start).toHaveBeenCalledTimes(1);
+  expect(JSON.parse((f.start.mock.calls as unknown as [string,{body:string}][])[0][1].body)).toEqual({runId:'analysis-'+mentor.runId});
+ });
  const idea={url:'https://huggingface.co/datasets/test/flower-pictures',proposal:{proposer:'  Mentor Name  ',description:'Compare classification of flower photographs grouped by camera.'}};
  it('keeps two ideas on one public dataset distinct and finds the author and current outcome',async()=>{
   const f=fixture();const model=vi.fn(async()=>({response:{eligible:true}}));f.env.AI={run:model} as any;
