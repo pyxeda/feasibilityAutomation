@@ -100,6 +100,9 @@ export function CompletedFeasibilities(){
    setIntake({...draft,reportUrl,datasetUrl,staffQuality:value(v,'staffQuality')});
   }catch(e){setError(message(e));setPaste(true);}finally{setBusy(false);}
  };
+ const [addedFrom,setAddedFrom]=useState(''),[addedTo,setAddedTo]=useState('');
+ const badAddedDate=[addedFrom,addedTo].some(d=>Boolean(d)&&(!/^\d{4}-\d{2}-\d{2}$/.test(d)||d<'1900-01-01'||d>'9999-12-31'));
+ const addedError=badAddedDate?'Enter a date from 1900 through 9999.':addedFrom&&addedTo&&addedFrom>addedTo?'Date added: From must not be later than Through.':'';
  const [person,setPerson]=useState('');
  const [creating,setCreating]=useState(false),[code,setCode]=useState(''),[busy,setBusy]=useState(false);
  const [tieMin,setTieMin]=useState(''),[tieMax,setTieMax]=useState(''),[conferenceFrom,setConferenceFrom]=useState(''),[conferenceTo,setConferenceTo]=useState('');
@@ -120,11 +123,13 @@ export function CompletedFeasibilities(){
  const [publication,setPublication]=useState<CompletedFeasibility|null>(null);
  const [expiringSoon,setExpiringSoon]=useState(false),[expiryFrom,setExpiryFrom]=useState(''),[expiryTo,setExpiryTo]=useState(''),[targetVenue,setTargetVenue]=useState('');
  const [planning,setPlanning]=useState<CompletedFeasibility|null>(null);
+ const moreFilters=[modality&&'Modality',complexity&&'Complexity',domain.trim()&&'Domain',status&&'Assignment',(tieMin||tieMax)&&'Legacy TIE',(conferenceFrom||conferenceTo)&&'Conference deadline',(expiryFrom||expiryTo)&&'TIE expiry',targetVenue.trim()&&'Target venue'].filter(Boolean);
  const [selected,setSelected]=useState<CompletedFeasibility|null>(null);
  useEffect(()=>{
+  if(addedError){setItems([]);setHasNext(false);setTotals(null);setNativeReports([]);setNativeNext(false);setNativeError('');setLoading(false);return;}
   const controller=new AbortController();setLoading(true);setError('');
-  const exactCode=linkedCode&&linkedCode===q;
-  const sp=new URLSearchParams({q:exactCode?'':q,domain,page:String(page)});if(exactCode)sp.set('projectCode',linkedCode);if(person.trim())sp.set('person',person.trim());if(modality)sp.set('modality',modality);if(complexity)sp.set('complexity',complexity);if(status)sp.set('status',status);if(outcomeFilter)sp.set('staffQuality',outcomeFilter);for(const [key,val] of Object.entries({tieMin,tieMax,conferenceFrom,conferenceTo}))if(val)sp.set(key,val);
+  const exactCode=linkedCode&&linkedCode===q&&!addedFrom&&!addedTo&&!expiringSoon;
+  const sp=new URLSearchParams({q:exactCode?'':q,domain,page:String(page)});if(exactCode)sp.set('projectCode',linkedCode);if(addedFrom)sp.set('addedFrom',addedFrom);if(addedTo)sp.set('addedTo',addedTo);if(person.trim())sp.set('person',person.trim());if(modality)sp.set('modality',modality);if(complexity)sp.set('complexity',complexity);if(status)sp.set('status',status);if(outcomeFilter)sp.set('staffQuality',outcomeFilter);for(const [key,val] of Object.entries({tieMin,tieMax,conferenceFrom,conferenceTo}))if(val)sp.set(key,val);
   for(const [key,val] of Object.entries({expiryFrom,expiryTo,targetVenue}))if(val)sp.set(key,val);if(expiringSoon)sp.set('expiringSoon','true');
   const timer=setTimeout(()=>{if(exactCode){setNativeReports([]);setNativeNext(false);setNativeError('');}else void request<{items:typeof nativeReports;hasNext:boolean}>('/native-reports?'+sp,{signal:controller.signal}).then(data=>{if(!controller.signal.aborted){setNativeReports(data.items);setNativeNext(data.hasNext);setNativeError('');}}).catch(()=>{if(!controller.signal.aborted){setNativeReports([]);setNativeNext(false);setNativeError('Could not load native reports.');}});
   const load=async()=>{
@@ -141,7 +146,7 @@ export function CompletedFeasibilities(){
    .catch(e=>{if(!controller.signal.aborted){setItems([]);setHasNext(false);setTotals(null);setError(message(e));}})
    .finally(()=>{if(!controller.signal.aborted)setLoading(false);});},170);
   return()=>{clearTimeout(timer);controller.abort();};
- },[q,linkedCode,person,domain,modality,complexity,status,outcomeFilter,page,revision,tieMin,tieMax,conferenceFrom,conferenceTo,expiryFrom,expiryTo,targetVenue,expiringSoon]);
+ },[addedFrom,addedTo,addedError,q,linkedCode,person,domain,modality,complexity,status,outcomeFilter,page,revision,tieMin,tieMax,conferenceFrom,conferenceTo,expiryFrom,expiryTo,targetVenue,expiringSoon]);
  useEffect(()=>{
   if(linkedCode&&linkedCode===q)return;
   const controller=new AbortController();
@@ -150,7 +155,7 @@ export function CompletedFeasibilities(){
    .catch(()=>{if(!controller.signal.aborted)setInboxError('Could not load notifications.');});
   refresh();const timer=setInterval(refresh,30000);return()=>{controller.abort();clearInterval(timer);};
  },[revision,linkedCode,Boolean(linkedCode&&linkedCode===q)]);
- const resetFilters=()=>{setQ('');setPerson('');setDomain('');setModality('');setComplexity('');setStatus('');setOutcomeFilter('');setTieMin('');setTieMax('');setConferenceFrom('');setConferenceTo('');setExpiryFrom('');setExpiryTo('');setTargetVenue('');setExpiringSoon(false);setPage(1);};
+ const resetFilters=()=>{setQ('');setAddedFrom('');setAddedTo('');setPerson('');setDomain('');setModality('');setComplexity('');setStatus('');setOutcomeFilter('');setTieMin('');setTieMax('');setConferenceFrom('');setConferenceTo('');setExpiryFrom('');setExpiryTo('');setTargetVenue('');setExpiringSoon(false);setPage(1);};
  const unread=notices.filter(n=>n.read_at===null).length;
  async function add(event:FormEvent<HTMLFormElement>){
   event.preventDefault();const values=new FormData(event.currentTarget);const val=(key:string)=>String(values.get(key)??'');
@@ -287,17 +292,26 @@ export function CompletedFeasibilities(){
   </details>
   <nav className="toolbar" aria-label="Feasibility library views">
    <button className={expiringSoon?'quiet':'primary'} type="button" aria-pressed={!expiringSoon} onClick={()=>{setExpiringSoon(false);setPage(1);}}>All projects</button>
-   <button className={expiringSoon?'primary':'quiet'} type="button" aria-pressed={expiringSoon} onClick={()=>{resetFilters();setExpiringSoon(true);}}>Expiring Soon</button>
+   <button className={expiringSoon?'primary':'quiet'} type="button" aria-pressed={expiringSoon} onClick={()=>{setPage(1);setExpiringSoon(true);}}>Expiring Soon</button>
    {expiringSoon&&<p className="muted">Projects reaching their effective TIE expiry today or within 30 days (UTC), soonest first.</p>}
   </nav>
-  <section className="panel" aria-label="Filter completed studies"><div className="toolbar">
+  <section className="panel study-filters" aria-label="Filter completed studies"><div className="study-filter-header"><h2>Filter projects</h2><button type="button" className="quiet" onClick={resetFilters}>Clear filters</button></div><div className="study-filter-grid">
    <label>Search projects<input type="search" maxLength={120} value={q} onChange={e=>{setQ(e.target.value);setPage(1);}} placeholder="Keywords, title, or project ID"/></label>
    <label>Feasibility by or added by<input type="search" value={person} maxLength={120} onChange={e=>{setPerson(e.target.value);setPage(1);}} placeholder="Name or uploader email"/></label>
+   <label>Outcome<select aria-label="Filter by staff rating" value={outcomeFilter} onChange={e=>{setOutcomeFilter(e.target.value);setPage(1);}}><option value="">All ratings</option>{staffQualityOptions}</select></label>
+   <label>Date added from<input type="date" min="1900-01-01" max="9999-12-31" value={addedFrom} aria-invalid={!!addedError} aria-describedby="study-added-help" onChange={e=>{setAddedFrom(e.target.value);setPage(1);}}/></label>
+   <label>Date added through<input type="date" min="1900-01-01" max="9999-12-31" value={addedTo} aria-invalid={!!addedError} aria-describedby="study-added-help" onChange={e=>{setAddedTo(e.target.value);setPage(1);}}/></label>
+  </div>
+  <p id="study-added-help" className="muted">Dates are inclusive and use UTC. Leave either date blank for an open range.</p>
+  {addedError&&<p className="notice error" role="alert">{addedError}</p>}
+  <details className="study-more-filters"><summary>More filters{moreFilters.length?` (${moreFilters.length} active)`:''}</summary>
+   <fieldset><legend>Project and assignment</legend><div className="study-filter-grid">
    <label>Modality<select value={modality} onChange={e=>{setModality(e.target.value);setPage(1);}}><option value="">All modalities</option>{modalities.map(m=><option key={m}>{m}</option>)}</select></label>
    <label>Complexity<select value={complexity} onChange={e=>{setComplexity(e.target.value);setPage(1);}}><option value="">All complexity levels</option>{complexities.map(c=><option key={c}>{c}</option>)}</select></label>
    <label>Domain<input value={domain} maxLength={80} onChange={e=>{setDomain(e.target.value);setPage(1);}} placeholder="All domains"/></label>
    <label>Status<select aria-label="Assignment status" value={status} onChange={e=>{setStatus(e.target.value);setPage(1);}}><option value="">All statuses</option><option value="available">Ready to assign</option><option value="assigned">Assigned</option></select></label>
-   <label>Outcome<select aria-label="Filter by staff rating" value={outcomeFilter} onChange={e=>{setOutcomeFilter(e.target.value);setPage(1);}}><option value="">All ratings</option>{staffQualityOptions}</select></label>
+   </div></fieldset>
+   <fieldset><legend>Publication and TIE</legend><div className="study-filter-grid">
    <label>Minimum legacy TIE (months)<input type="number" min="0.1" max="120" step="any" value={tieMin} onChange={e=>{setTieMin(e.target.value);setPage(1);}}/></label>
    <label>Maximum legacy TIE (months)<input type="number" min="0.1" max="120" step="any" value={tieMax} onChange={e=>{setTieMax(e.target.value);setPage(1);}}/></label>
    <label>Conference deadline from<input type="date" value={conferenceFrom} onChange={e=>{setConferenceFrom(e.target.value);setPage(1);}}/></label>
@@ -305,8 +319,10 @@ export function CompletedFeasibilities(){
    <label>TIE expiry from<input type="date" value={expiryFrom} onChange={e=>{setExpiryFrom(e.target.value);setPage(1);}}/></label>
    <label>TIE expiry through<input type="date" value={expiryTo} onChange={e=>{setExpiryTo(e.target.value);setPage(1);}}/></label>
    <label>Target venue<input type="search" maxLength={120} value={targetVenue} onChange={e=>{setTargetVenue(e.target.value);setPage(1);}} placeholder="Search staff and Automator targets"/></label>
-   <button type="button" className="quiet" onClick={resetFilters}>Clear filters</button>
-  </div></section>
+   </div></fieldset>
+  </details>
+  {moreFilters.length>0&&<ul className="study-filter-tags" aria-label="Active additional filters">{moreFilters.map(name=><li key={name}>{name}</li>)}</ul>}
+  </section>
   {details&&<form className="panel" onSubmit={saveDetails} aria-label="Edit study details" key={details.id}>
    <h2>Edit study details</h2><p>{details.project_code}</p>
    <label>Project title<input name="title" defaultValue={details.title} maxLength={160} required/></label>
@@ -338,7 +354,7 @@ export function CompletedFeasibilities(){
   {planning&&<FeasibilityPlanning key={planning.id} project={planning} close={()=>setPlanning(null)} saved={()=>{setPlanning(null);setPublication(null);setFeedback(planning.project_code+' planning saved.');setRevision(x=>x+1);}}/>}
   {!loading&&totals&&<section className="panel" aria-label="Completed project totals"><strong>Listed projects matching filters</strong>
    <p className="muted">{totals.successful+totals.unsuccessful+totals.not_assessed} projects</p></section>}
-  {loading?<p role="status">Loading studies…</p>:!items.length?<p className="panel muted">No completed studies match these filters.</p>:<div className="table-wrap"><table><thead>
+  {addedError?null:loading?<p role="status">Loading studies…</p>:!items.length?<p className="panel muted">No completed studies match these filters.</p>:<div className="table-wrap"><table><thead>
    <tr><th>Project</th><th>Domain &amp; modality</th><th>Materials</th><th>Date added</th><th>Outcome</th><th>Assignment</th><th>Actions</th></tr></thead><tbody>
    {items.map(r=><tr key={r.id}><td><strong>{r.title}</strong><p className="muted">{r.project_code}</p>{r.summary&&<p>{r.summary}</p>}{(r.comment_count??0)>0&&<p className="muted">{r.comment_count} update comment(s)</p>}{r.keywords&&<details><summary>Search keywords</summary><p>{r.keywords.split(' ').join(' · ')}</p></details>}{r.performed_by&&<p>Feasibility by {r.performed_by}</p>}{r.tie_months!==null&&r.tie_months!==undefined&&<p>Legacy estimate: {r.tie_months} {r.tie_months===1?'month':'months'}</p>}
     {r.effective_expiry&&<p><strong>TIE expiry:</strong> <time dateTime={r.effective_expiry}>{r.effective_expiry}</time></p>}{(r.staff_venue||r.model_venue)&&<p>Target venue: {r.staff_venue??r.model_venue}{r.staff_venue&&r.model_venue&&r.staff_venue!==r.model_venue?' · Automator: '+r.model_venue:''}</p>}{r.email_total>0&&<div><p className="muted">Email: {r.email_accepted}/{r.email_total} accepted by mail service{r.email_issue>0?' · '+r.email_issue+' need checking':''}.</p>

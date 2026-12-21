@@ -551,3 +551,31 @@ it('dispatches only a newly saved quick upload without a scheduled handler and f
  await send('/'+id+'/details','PATCH',{revision:0,performedBy:'Lachin Fernando'});
  expect((await (await send('?person=lachin+fernando')).json() as {items:unknown[]}).items).toMatchObject([{id,performed_by:'Lachin Fernando',created_at:expect.any(String),title:'Adaptive Ensemble Learning for Streamflow Forecasting under Sensor Outages'}]);
 });
+
+
+it('filters Date added inclusively, independently of edits and TIE dates',async()=>{
+ const {send,sqlite}=scenario();
+ const create=async (code:string,created:string)=>{
+  const response=await send('','POST',{...base,projectCode:code,notify:[],performedBy:'Lachin Fernando'});
+  expect(response.status).toBe(201);
+  const {id}=await response.json() as {id:string};
+  sqlite.prepare("UPDATE completed_feasibilities SET created_at=?,updated_at='2026-12-31T12:00:00Z',submitted_at='2026-12-31T12:00:00Z' WHERE id=?").run(created,id);
+  return id;
+ };
+ const a=await create('DAY-A','2026-12-20T23:59:59.999Z');
+ const b=await create('DAY-B','2026-12-21T00:00:00.000Z');
+ const c=await create('DAY-C','2026-12-21T23:59:59.999Z');
+ const d=await create('DAY-D','2026-12-22');
+ const ids=async(q:string)=>{
+  const result=await send(q);expect(result.status).toBe(200);
+  return ((await result.json()) as {items:{id:string}[]}).items.map(x=>x.id);
+ };
+ expect(await ids('?addedFrom=2026-12-21&addedTo=2026-12-21&person=lachin')).toEqual([c,b]);
+ expect(await ids('?addedFrom=2026-12-21')).toEqual([d,c,b]);
+ expect(await ids('?addedTo=2026-12-20')).toEqual([a]);
+ expect(await ids('?addedTo=2026-12-22&addedFrom=2026-12-22')).toEqual([d]);
+ expect(await ids('?addedFrom=2026-12-31')).toEqual([]);
+ expect(await ids('?addedFrom=2026-12-21&expiringSoon=true')).toEqual([]);
+ expect((await send('?addedFrom=2026-12-23&addedTo=2026-12-22')).status).toBe(400);
+ expect((await send('?addedFrom=2026-02-30')).status).toBe(400);
+});

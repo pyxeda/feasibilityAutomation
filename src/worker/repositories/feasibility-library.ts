@@ -61,6 +61,8 @@ export async function listCompletedStudies(db:D1Database,actor:string,f:StudyFil
   filters.push("instr(lower(project_code || ' ' || title || ' ' || domain || ' ' || summary || ' ' || keywords || ' ' || resource_links),lower(?))>0");
   args.push(term);
  }
+ if(f.addedFrom){filters.push("substr(created_at,1,10)>=?");args.push(f.addedFrom);}
+ if(f.addedTo){filters.push("substr(created_at,1,10)<=?");args.push(f.addedTo);}
  if(f.person){for(const token of f.person.normalize('NFKC').split(/\s+/)){filters.push("instr(lower(coalesce(performed_by,'') || ' ' || coalesce(owner,'')),lower(?))>0");args.push(token);}}
  if(f.tieMin!==undefined){filters.push(libraryTIEMonths+'>=?');args.push(f.tieMin);}
  if(f.tieMax!==undefined){filters.push(libraryTIEMonths+'<=?');args.push(f.tieMax);}

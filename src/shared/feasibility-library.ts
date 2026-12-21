@@ -70,8 +70,9 @@ export const completedFeasibilityFilter=z.object({
  projectCode:z.string().trim().min(1).max(64).regex(/^[a-z0-9][a-z0-9_-]*$/i).optional(),q:z.string().trim().max(120).default(''),modality:z.enum(modalities).optional(),complexity:z.enum(complexities).optional(),
  person:z.string().trim().max(120).optional(),domain:z.string().trim().max(80).default(''),status:z.enum(['available','assigned']).optional(),
  staffQuality:staffQualitySchema.optional(),outcome:outcomeSchema.optional(),tieMin:z.coerce.number().min(0.1).max(120).optional(),tieMax:z.coerce.number().min(0.1).max(120).optional(),
- conferenceFrom:date.optional(),conferenceTo:date.optional(),expiryFrom:date.optional(),expiryTo:date.optional(),expiringSoon:z.enum(['true']).optional(),targetVenue:z.string().trim().max(120).optional(),page:z.coerce.number().int().min(1).max(10000).default(1),
+ addedFrom:date.optional(),addedTo:date.optional(),conferenceFrom:date.optional(),conferenceTo:date.optional(),expiryFrom:date.optional(),expiryTo:date.optional(),expiringSoon:z.enum(['true']).optional(),targetVenue:z.string().trim().max(120).optional(),page:z.coerce.number().int().min(1).max(10000).default(1),
 }).refine(f=>f.tieMin===undefined||f.tieMax===undefined||f.tieMin<=f.tieMax,'Minimum TIE must not exceed maximum TIE.')
+.refine(f=>!f.addedFrom||!f.addedTo||f.addedFrom<=f.addedTo,'Date added: From must not be later than Through.')
 .refine(f=>!f.conferenceFrom||!f.conferenceTo||f.conferenceFrom<=f.conferenceTo,'Start date must not be after the end date.')
 .refine(f=>!f.expiryFrom||!f.expiryTo||f.expiryFrom<=f.expiryTo,'Expiry start must not be after expiry end.');
 export const completedFeasibilityAssignment=z.object({

@@ -132,12 +132,14 @@ feasibilityLibrary.get('/native-reports',async c=>{
  // Keep unlisted reports separate: do not imply a private run is assignable.
  if(f.person||f.expiringSoon||f.expiryFrom||f.expiryTo||f.targetVenue||f.complexity||f.status||f.tieMin!==undefined||f.tieMax!==undefined||f.conferenceFrom||f.conferenceTo||
  f.domain||(f.outcome!==undefined&&f.outcome!=='successful')||(f.modality&&f.modality!=='Image'))return c.json({items:[],hasNext:false});
+ const addedFilters=(f.addedFrom?' AND substr(f.created_at,1,10)>=?':'')+(f.addedTo?' AND substr(f.created_at,1,10)<=?':'');
+ const addedArgs=[f.addedFrom,f.addedTo].filter((value):value is string=>Boolean(value));
  const terms=f.q.normalize('NFKC').split(/\s+/).filter(Boolean);
  const actor=c.get('identity').email.toLowerCase();
  const text="lower(p.code||' '||f.name||' '||COALESCE(json_extract(f.result,'$.architecture'),'')||' '||COALESCE(json_extract(f.result,'$.categories'),'')||' image classification')";
  const {results}=await c.env.DB.prepare("SELECT p.code,f.name,f.id,f.created_at,lower(f.owner)=? AS can_link FROM feasibility_project_ids p JOIN feasibility_runs f ON f.id=p.run_id WHERE p.study_id IS NULL AND (lower(f.owner)=? OR f.project_id IS NOT NULL)"+
- terms.map(()=> " AND instr("+text+",lower(?))>0").join('')+" ORDER BY f.created_at DESC,f.id LIMIT ? OFFSET ?")
- .bind(actor,actor,...terms,pageSize+1,(f.page-1)*pageSize).all<{code:string;name:string;id:string;created_at:string;can_link:number}>();
+ addedFilters+terms.map(()=> " AND instr("+text+",lower(?))>0").join('')+" ORDER BY f.created_at DESC,f.id LIMIT ? OFFSET ?")
+ .bind(actor,actor,...addedArgs,...terms,pageSize+1,(f.page-1)*pageSize).all<{code:string;name:string;id:string;created_at:string;can_link:number}>();
  return c.json({items:results.slice(0,pageSize),hasNext:results.length>pageSize});
 });
 feasibilityLibrary.get('/project-ids',async c=>{
