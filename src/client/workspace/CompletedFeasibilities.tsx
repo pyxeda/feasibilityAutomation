@@ -93,13 +93,14 @@ export function CompletedFeasibilities(){
   setError('');setBusy(true);
   try{
    if((event.nativeEvent as SubmitEvent).submitter?.getAttribute('value')!=='review'){
-    const result=await request<{projectCode:string;intakeReview:string[]}>('',json('POST',{quickImport:true,staffQuality:value(v,'staffQuality'),reportUrl,datasetUrl,excerpt:pdfText.trim()||undefined,title:value(v,'title').trim()||undefined,domain:value(v,'domain').trim()||undefined}));
-    setCreating(false);setPaste(false);setPdfText('');setPdfNote('');resetFilters();setQ(result.projectCode);setFeedback([result.projectCode+' added.',...result.intakeReview].join(' '));setRevision(x=>x+1);return;
+    const result=await request<{projectCode:string;emailQueued:number;intakeReview:string[]}>('',json('POST',{quickImport:true,staffQuality:value(v,'staffQuality'),reportUrl,datasetUrl,excerpt:pdfText.trim()||undefined,title:value(v,'title').trim()||undefined,domain:value(v,'domain').trim()||undefined}));
+    setCreating(false);setPaste(false);setPdfText('');setPdfNote('');resetFilters();setQ(result.projectCode);setFeedback([result.projectCode+' added.',result.emailQueued?'Email queued. Check email status on the study.':'',...result.intakeReview].filter(Boolean).join(' '));setRevision(x=>x+1);return;
    }
    const draft=await request<NonNullable<typeof intake>>('/report-intake',json('POST',{reportUrl,datasetUrl,excerpt:pdfText.trim()||undefined,title:value(v,'title').trim()||undefined,domain:value(v,'domain').trim()||undefined}));
    setIntake({...draft,reportUrl,datasetUrl,staffQuality:value(v,'staffQuality')});
   }catch(e){setError(message(e));setPaste(true);}finally{setBusy(false);}
  };
+ const [person,setPerson]=useState('');
  const [creating,setCreating]=useState(false),[code,setCode]=useState(''),[busy,setBusy]=useState(false);
  const [tieMin,setTieMin]=useState(''),[tieMax,setTieMax]=useState(''),[conferenceFrom,setConferenceFrom]=useState(''),[conferenceTo,setConferenceTo]=useState('');
  const [showReserve,setShowReserve]=useState(false),[reserved,setReserved]=useState<string[]>([]),[reserveError,setReserveError]=useState(''),[reserving,setReserving]=useState(false);
@@ -123,7 +124,7 @@ export function CompletedFeasibilities(){
  useEffect(()=>{
   const controller=new AbortController();setLoading(true);setError('');
   const exactCode=linkedCode&&linkedCode===q;
-  const sp=new URLSearchParams({q:exactCode?'':q,domain,page:String(page)});if(exactCode)sp.set('projectCode',linkedCode);if(modality)sp.set('modality',modality);if(complexity)sp.set('complexity',complexity);if(status)sp.set('status',status);if(outcomeFilter)sp.set('staffQuality',outcomeFilter);for(const [key,val] of Object.entries({tieMin,tieMax,conferenceFrom,conferenceTo}))if(val)sp.set(key,val);
+  const sp=new URLSearchParams({q:exactCode?'':q,domain,page:String(page)});if(exactCode)sp.set('projectCode',linkedCode);if(person.trim())sp.set('person',person.trim());if(modality)sp.set('modality',modality);if(complexity)sp.set('complexity',complexity);if(status)sp.set('status',status);if(outcomeFilter)sp.set('staffQuality',outcomeFilter);for(const [key,val] of Object.entries({tieMin,tieMax,conferenceFrom,conferenceTo}))if(val)sp.set(key,val);
   for(const [key,val] of Object.entries({expiryFrom,expiryTo,targetVenue}))if(val)sp.set(key,val);if(expiringSoon)sp.set('expiringSoon','true');
   const timer=setTimeout(()=>{if(exactCode){setNativeReports([]);setNativeNext(false);setNativeError('');}else void request<{items:typeof nativeReports;hasNext:boolean}>('/native-reports?'+sp,{signal:controller.signal}).then(data=>{if(!controller.signal.aborted){setNativeReports(data.items);setNativeNext(data.hasNext);setNativeError('');}}).catch(()=>{if(!controller.signal.aborted){setNativeReports([]);setNativeNext(false);setNativeError('Could not load native reports.');}});
   const load=async()=>{
@@ -140,7 +141,7 @@ export function CompletedFeasibilities(){
    .catch(e=>{if(!controller.signal.aborted){setItems([]);setHasNext(false);setTotals(null);setError(message(e));}})
    .finally(()=>{if(!controller.signal.aborted)setLoading(false);});},170);
   return()=>{clearTimeout(timer);controller.abort();};
- },[q,linkedCode,domain,modality,complexity,status,outcomeFilter,page,revision,tieMin,tieMax,conferenceFrom,conferenceTo,expiryFrom,expiryTo,targetVenue,expiringSoon]);
+ },[q,linkedCode,person,domain,modality,complexity,status,outcomeFilter,page,revision,tieMin,tieMax,conferenceFrom,conferenceTo,expiryFrom,expiryTo,targetVenue,expiringSoon]);
  useEffect(()=>{
   if(linkedCode&&linkedCode===q)return;
   const controller=new AbortController();
@@ -149,7 +150,7 @@ export function CompletedFeasibilities(){
    .catch(()=>{if(!controller.signal.aborted)setInboxError('Could not load notifications.');});
   refresh();const timer=setInterval(refresh,30000);return()=>{controller.abort();clearInterval(timer);};
  },[revision,linkedCode,Boolean(linkedCode&&linkedCode===q)]);
- const resetFilters=()=>{setQ('');setDomain('');setModality('');setComplexity('');setStatus('');setOutcomeFilter('');setTieMin('');setTieMax('');setConferenceFrom('');setConferenceTo('');setExpiryFrom('');setExpiryTo('');setTargetVenue('');setExpiringSoon(false);setPage(1);};
+ const resetFilters=()=>{setQ('');setPerson('');setDomain('');setModality('');setComplexity('');setStatus('');setOutcomeFilter('');setTieMin('');setTieMax('');setConferenceFrom('');setConferenceTo('');setExpiryFrom('');setExpiryTo('');setTargetVenue('');setExpiringSoon(false);setPage(1);};
  const unread=notices.filter(n=>n.read_at===null).length;
  async function add(event:FormEvent<HTMLFormElement>){
   event.preventDefault();const values=new FormData(event.currentTarget);const val=(key:string)=>String(values.get(key)??'');
@@ -291,6 +292,7 @@ export function CompletedFeasibilities(){
   </nav>
   <section className="panel" aria-label="Filter completed studies"><div className="toolbar">
    <label>Search projects<input type="search" maxLength={120} value={q} onChange={e=>{setQ(e.target.value);setPage(1);}} placeholder="Keywords, title, or project ID"/></label>
+   <label>Feasibility by or added by<input type="search" value={person} maxLength={120} onChange={e=>{setPerson(e.target.value);setPage(1);}} placeholder="Name or uploader email"/></label>
    <label>Modality<select value={modality} onChange={e=>{setModality(e.target.value);setPage(1);}}><option value="">All modalities</option>{modalities.map(m=><option key={m}>{m}</option>)}</select></label>
    <label>Complexity<select value={complexity} onChange={e=>{setComplexity(e.target.value);setPage(1);}}><option value="">All complexity levels</option>{complexities.map(c=><option key={c}>{c}</option>)}</select></label>
    <label>Domain<input value={domain} maxLength={80} onChange={e=>{setDomain(e.target.value);setPage(1);}} placeholder="All domains"/></label>
@@ -337,12 +339,12 @@ export function CompletedFeasibilities(){
   {!loading&&totals&&<section className="panel" aria-label="Completed project totals"><strong>Listed projects matching filters</strong>
    <p className="muted">{totals.successful+totals.unsuccessful+totals.not_assessed} projects</p></section>}
   {loading?<p role="status">Loading studies…</p>:!items.length?<p className="panel muted">No completed studies match these filters.</p>:<div className="table-wrap"><table><thead>
-   <tr><th>Project</th><th>Domain &amp; modality</th><th>Materials</th><th>Outcome</th><th>Assignment</th><th>Actions</th></tr></thead><tbody>
+   <tr><th>Project</th><th>Domain &amp; modality</th><th>Materials</th><th>Date added</th><th>Outcome</th><th>Assignment</th><th>Actions</th></tr></thead><tbody>
    {items.map(r=><tr key={r.id}><td><strong>{r.title}</strong><p className="muted">{r.project_code}</p>{r.summary&&<p>{r.summary}</p>}{(r.comment_count??0)>0&&<p className="muted">{r.comment_count} update comment(s)</p>}{r.keywords&&<details><summary>Search keywords</summary><p>{r.keywords.split(' ').join(' · ')}</p></details>}{r.performed_by&&<p>Feasibility by {r.performed_by}</p>}{r.tie_months!==null&&r.tie_months!==undefined&&<p>Legacy estimate: {r.tie_months} {r.tie_months===1?'month':'months'}</p>}
     {r.effective_expiry&&<p><strong>TIE expiry:</strong> <time dateTime={r.effective_expiry}>{r.effective_expiry}</time></p>}{(r.staff_venue||r.model_venue)&&<p>Target venue: {r.staff_venue??r.model_venue}{r.staff_venue&&r.model_venue&&r.staff_venue!==r.model_venue?' · Automator: '+r.model_venue:''}</p>}{r.email_total>0&&<div><p className="muted">Email: {r.email_accepted}/{r.email_total} accepted by mail service{r.email_issue>0?' · '+r.email_issue+' need checking':''}.</p>
      {r.email_accepted+r.email_issue<r.email_total&&<button className="quiet" type="button" onClick={()=>setRevision(x=>x+1)}>Refresh email status</button>}</div>}</td><td>{r.domain}<p className="muted">{(r.modalities??[r.modality]).join(' · ')}</p>{r.complexity&&<p className="muted">Complexity: {r.complexity}</p>}</td>
     <td><a href={r.report_url} target="_blank" rel="noopener noreferrer">Report</a>{' · '}<a href={r.dataset_url} target="_blank" rel="noopener noreferrer">Dataset</a>{linked(r.resource_links).length>0&&<ul>{linked(r.resource_links).map((l,i)=><li key={i}><a href={l.url} target="_blank" rel="noopener noreferrer">{l.label}</a></li>)}</ul>}<TeacherPrep project={r}/></td>
-    <td>{staffQualities[rating(r)]}</td><td>{r.student_name?'Assigned to '+r.student_name:rating(r)!=='good'?'Reference only':'Available'}{!r.student_name&&rating(r)==='good'&&<PitchStatus id={r.id} source="staff" value={r.pitch_status??null} onSaved={()=>setRevision(x=>x+1)}/>}</td>
+    <td><time dateTime={r.created_at}>{r.created_at.slice(0,10)}</time></td><td>{staffQualities[rating(r)]}</td><td>{r.student_name?'Assigned to '+r.student_name:rating(r)!=='good'?'Reference only':'Available'}{!r.student_name&&rating(r)==='good'&&<PitchStatus id={r.id} source="staff" value={r.pitch_status??null} onSaved={()=>setRevision(x=>x+1)}/>}</td>
     <td>{(r.student_name||rating(r)==='good')&&<button className="quiet" type="button" disabled={busy} aria-label={(r.student_name?'Release ':'Assign ')+r.title} onClick={()=>{setSelected(r);setPlanning(null);setPublication(null);setEditingOutcome(null);setCreating(false);setDetails(null);setError('');}}>{r.student_name?'Release':'Assign'}</button>}
     <button className="quiet" type="button" disabled={busy} aria-label={'Edit details for '+r.title} onClick={()=>{setDetails(r);setPlanning(null);setPublication(null);setSelected(null);setEditingOutcome(null);setCreating(false);setError('');}}>Edit details</button>
     <button className="quiet" type="button" disabled={busy} aria-label={'Edit outcome for '+r.title} onClick={()=>{setEditingOutcome(r);setPlanning(null);setPublication(null);setSelected(null);setCreating(false);setDetails(null);setError('');}}>Edit outcome</button>

@@ -5,7 +5,7 @@ import {expiryDate,tieBases} from '../../shared/study-publication';
 import {studyPublication} from './study-publication';
 import {Hono} from 'hono';
 import type {AppBindings} from '../types';
-import {canEmailStudyNotice} from '../services/study-email';
+import {canEmailStudyNotice,sendPendingStudyEmails} from '../services/study-email';
 import {listCompletedStudies,changeWithComment,decodePlan,updateOutcome,updatePlan} from '../repositories/feasibility-library';
 import {completedFeasibilityInput,completedFeasibilityAttribution,completedFeasibilityFilter,completedFeasibilityAssignment,completedFeasibilityOutcome,feasibilityPlanUpdate,completedStudyReserve,studyKeywords,studyEmailText,studyEmailNeedsLinkOnly,type StudyComment,type FeasibilityNotice} from '../../shared/feasibility-library';
 const pageSize=25;
@@ -118,6 +118,11 @@ feasibilityLibrary.post('/',async c=>{
   if(existing)return c.json({id:existing.id,projectCode:existing.project_code,notified:0,emailQueued:0,intakeReview:['These links were already saved; no duplicate study or email was created.']});
  }
  if(!saved)return c.json({error:reserved?'This reserved ID is missing or already linked to a study.':'That project ID is already in the library.'},409);
+ if(emailRecipients.length){
+  let execution:{waitUntil(promise:Promise<unknown>):void}|undefined;
+  try{execution=c.executionCtx;}catch{/* Direct router tests may omit a Worker context. */}
+  execution?.waitUntil(sendPendingStudyEmails(c.env,new Date(),id).catch(()=>console.error(JSON.stringify({event:'study_email_dispatch_error'}))));
+ }
  return c.json({id,projectCode:saved.project_code,notified:notify.length,emailQueued:emailRecipients.length,detailsReplacedWithLink,intakeReview},201);
 });
 feasibilityLibrary.get('/native-reports',async c=>{
@@ -125,7 +130,7 @@ feasibilityLibrary.get('/native-reports',async c=>{
  if(!parsed.success)return c.json({error:'Check the filters.'},400);
  const f=parsed.data;
  // Keep unlisted reports separate: do not imply a private run is assignable.
- if(f.expiringSoon||f.expiryFrom||f.expiryTo||f.targetVenue||f.complexity||f.status||f.tieMin!==undefined||f.tieMax!==undefined||f.conferenceFrom||f.conferenceTo||
+ if(f.person||f.expiringSoon||f.expiryFrom||f.expiryTo||f.targetVenue||f.complexity||f.status||f.tieMin!==undefined||f.tieMax!==undefined||f.conferenceFrom||f.conferenceTo||
  f.domain||(f.outcome!==undefined&&f.outcome!=='successful')||(f.modality&&f.modality!=='Image'))return c.json({items:[],hasNext:false});
  const terms=f.q.normalize('NFKC').split(/\s+/).filter(Boolean);
  const actor=c.get('identity').email.toLowerCase();

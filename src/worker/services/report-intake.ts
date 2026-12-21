@@ -51,11 +51,14 @@ export function reportDraft(content:string,domains:string[]){
  const explicitPosition=lines.findIndex(l=>/^(?:project title|project name|title)\s*:\s*\S/i.test(l));
  const start=explicitPosition<0?position:explicitPosition;
  const first=start>=0?lines[start].replace(/^(?:project title|project name|title)\s*:\s*/i,''):'';
- const second=start>=0?lines[start+1]??'':'';
- // PDF extraction preserves visual line breaks. Join clear continuations, not a new section or description.
- const continuation=second&&!boilerplate(second)&&!/[.!?]$/.test(second)&&!second.includes('://')&&
-  /^(?:with|using|from|for|under|of|on|in|by|and|through|via|to|across|without)\s+/i.test(second)&&first.length+second.length<160;
- const title=boilerplate(first)?'':(first+(continuation?' '+second:'')).trim().slice(0,160);
+ // Keep adjacent title wraps that start with a connecting word, without crossing paragraphs or section headings.
+ let headline=first;
+ for(let offset=1;start>=0&&offset<=3;offset++){
+  const next=lines[start+offset]??'';
+  if(!next||boilerplate(next)||/[.!?]$/.test(next)||next.includes('://')||! /^(?:with|using|from|for|under|of|on|by|in|and|through|via|to|across|without)\s+/i.test(next)||headline.length+1+next.length>160)break;
+  headline+=' '+next;
+ }
+ const title=boilerplate(first)?'':headline.trim().slice(0,160);
  const evidence=source.slice(0,4000).toLowerCase();
  const explicit=label(/^(?:domain|category)\s*:\s*(.+)$/i);
  const hints:Record<string,RegExp>={

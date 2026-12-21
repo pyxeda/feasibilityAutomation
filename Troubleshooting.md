@@ -92,3 +92,7 @@ Technical Good label and measured run are unchanged.
 Sign-in is verified by Cloudflare Access; a temporary failure to update the account directory no longer blocks the workspace. The dashboard refreshes on demand and opens additional sourcing or assignment reads only when requested.
 
 A publication decision never edits measured accuracy or run state. If the decision is Failed, use Dataset details to inspect the original technical record rather than assuming an execution error.
+
+### Staff feasibility upload notices
+
+New uploads queue a link-only notice for the configured group and dispatch it in the background for that study only. The project shows acceptance by the mail service, not proof of group delivery. Older queued notices are not replayed automatically by a new upload. When the notice is uncertain, check mail logs before any resend. The Completed Feasibilities library shows the original date added and can filter by recorded author or uploader email.

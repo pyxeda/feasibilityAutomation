@@ -10,7 +10,7 @@ const base={projectCode:'ESP32-2026-01',title:'Low-power edge study',modality:'H
  reportUrl:'https://docs.google.com/document/d/1FakeDocExample0000/edit?usp=sharing',
  datasetUrl:'https://drive.google.com/drive/folders/example-dataset',summary:'Completed study with a reproducible dataset.',
  notify:['Mentor@example.test','mentor@example.test','ops@example.test']};
-function scenario(email?:Env['STUDY_EMAIL']){
+function scenario(email?:Env['STUDY_EMAIL'],executionCtx?:ExecutionContext){
  const sqlite=new DatabaseSync(':memory:');
  for(const file of readdirSync('migrations').filter(x=>x.endsWith('.sql')).sort())sqlite.exec(readFileSync('migrations/'+file,'utf8'));
  sqlite.exec("INSERT INTO app_users(email,display_name,last_seen) VALUES ('mentor@example.test','Mentor','2026-12-10'),('ops@example.test','Ops','2026-12-10')");
@@ -30,7 +30,7 @@ function scenario(email?:Env['STUDY_EMAIL']){
  const env={DB,STUDY_EMAIL:email,STUDY_EMAIL_FROM:'feasibility@schovia.work'} as unknown as Env;
  return {sqlite,env,send:(path='',method='GET',value?:unknown,email:string|null='ops@example.test')=>app.request('/api/completed-feasibilities'+path,{
   method,headers:{'Content-Type':'application/json',...(email?{'X-Test-Actor':email}:{})},body:value===undefined?undefined:JSON.stringify(value),
- },env)};
+ },env,executionCtx)};
 }
 describe('Completed Feasibilities',()=>{
  it('requires a staff identity and refuses service credentials',async()=>{
@@ -527,4 +527,27 @@ it('persists title, canonical category and deadline for a staff PDF excerpt, wit
  expect(added.status).toBe(201);const {id}=await added.json() as {id:string};
  expect(sqlite.prepare('SELECT title,domain,tie_months,report_url,staff_quality FROM completed_feasibilities WHERE id=?').get(id)).toEqual({title:'Mapping lunar craters',domain:'Astronomy & space science',tie_months:6,report_url:reportUrl,staff_quality:'weak'});
  expect(sqlite.prepare('SELECT tie_basis,evidence,effective_expiry FROM feasibility_publication WHERE project_id=?').get(id)).toMatchObject({tie_basis:'public_ml_hw',evidence:'one publicly available dataset + machine learning + planned hardware',effective_expiry:expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/)});
+});
+
+
+it('dispatches only a newly saved quick upload without a scheduled handler and filters by author or uploader',async()=>{
+ const jobs:Promise<unknown>[]=[];const notices:unknown[]=[];
+ const {send,env,sqlite}=scenario({send:async(msg:unknown)=>{notices.push(msg);return {messageId:'fixture'};}} as unknown as Env['STUDY_EMAIL'],{waitUntil:(job:Promise<unknown>)=>jobs.push(job)} as unknown as ExecutionContext);
+ const payload={quickImport:true,staffQuality:'good',reportUrl:'https://docs.google.com/document/d/example-document-id/edit',datasetUrl:'https://example.test/flow1',domain:'Climate',excerpt:'Project Title: Adaptive Ensemble Learning\nfor Streamflow Forecasting\nunder Sensor Outages\n\nSummary: Verified example'};
+ env.COMPLETED_STUDY_UPLOAD_NOTIFY_TO='feasibility-uploads@pyxeda.ai';
+ const earlier=await (await send('','POST',payload)).json() as {id:string};
+ await Promise.all(jobs.splice(0));
+ sqlite.prepare("UPDATE feasibility_email_outbox SET state='pending' WHERE project_id=?").run(earlier.id);
+ notices.length=0;
+ const added=await send('','POST',{...payload,datasetUrl:'https://example.test/flow2'});
+ expect(added.status).toBe(201);
+ const {id}=await added.json() as {id:string};
+ await Promise.all(jobs.splice(0));
+ expect(notices).toHaveLength(1);
+ expect(sqlite.prepare("SELECT state FROM feasibility_email_outbox WHERE project_id=?").get(earlier.id)).toMatchObject({state:'pending'});
+ expect(sqlite.prepare("SELECT state,approved_text FROM feasibility_email_outbox WHERE project_id=?").get(id)).toMatchObject({state:'accepted',approved_text:null});
+ expect((await (await send('?person=OPS%40example.test')).json() as {items:unknown[]}).items).toHaveLength(2);
+ expect((await (await send('?person=no-match')).json() as {items:unknown[]}).items).toHaveLength(0);
+ await send('/'+id+'/details','PATCH',{revision:0,performedBy:'Lachin Fernando'});
+ expect((await (await send('?person=lachin+fernando')).json() as {items:unknown[]}).items).toMatchObject([{id,performed_by:'Lachin Fernando',created_at:expect.any(String),title:'Adaptive Ensemble Learning for Streamflow Forecasting under Sensor Outages'}]);
 });
