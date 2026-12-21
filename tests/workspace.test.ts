@@ -35,11 +35,11 @@ describe('shared dataset workflow',()=>{
   const states=[['completed','good',null,null,'unassigned_good'],['analyzing','good','Student',null,'in_progress'],['fetched','unknown',null,null,'unprocessed'],['failed','good',null,null,'failed'],['completed','poor',null,null,'poor'],['completed','good','Student',null,'assigned_good'],['analyzing','good','Student','2026-11-01','archived'],['discovered','unknown',null,null,'unprocessed']];
   for(let i=0;i<states.length;i++){await f.project('matrix'+i);const [stage,quality,assigned,archived]=states[i];await f.service.repo.run('UPDATE dataset_projects SET stage=?,feasibility=?,assigned_to=?,archived_at=?,subject_area=?,dataset_key=NULL WHERE id=?',stage,quality,assigned,archived,i%2?'Legacy':'Plants','matrix'+i);}
   const matrix=await (await f.request('/dashboard')).json() as any;
-  expect(matrix.totals).toEqual({unassigned_good:1,needs_publication_review:0,in_progress:1,unprocessed:2,failed:1,weak:0,poor:1,assigned_good:1,archived:1,total:8});
+  expect(matrix.totals).toEqual({unassigned_good:1,suggested_good:0,needs_publication_review:0,in_progress:1,unprocessed:2,failed:1,weak:0,poor:1,assigned_good:1,archived:1,total:8});
   expect(matrix.goodBySource).toEqual({staff:0,automator:0,dotReviewed:0,unverified:2});
   expect(matrix.rows.some((r:any)=>r.total===0)).toBe(true);
   for(const row of [...matrix.rows,{subject:undefined,...matrix.totals}]){
-   for(const state of ['unassigned_good','needs_publication_review','in_progress','unprocessed','failed','weak','poor','assigned_good','archived',undefined]){
+   for(const state of ['unassigned_good','suggested_good','needs_publication_review','in_progress','unprocessed','failed','weak','poor','assigned_good','archived',undefined]){
     const q=new URLSearchParams();if(row.subject)q.set('subject',row.subject);if(state)q.set('state',state);
     const list=await (await f.request('/dashboard/datasets?'+q)).json() as any;
     expect(list.total).toBe(row[state??'total']);expect(list.datasets).toHaveLength(list.total);
@@ -1017,4 +1017,67 @@ it('recognizes only Dot-created Nature records with matching audit evidence, wit
  const detail=await (await f.request('/datasets/dot-weak')).json() as any;
  expect(detail.dataset).toMatchObject({dataset_origin:'dot_reviewed',catalog_decision:'weak'});
  expect(f.JOBS.send).not.toHaveBeenCalled();
+});
+
+describe('dashboard student placements',()=>{
+ const student=(row:any)=>row.dashboard_state==='assigned_good'?row.assigned_to:row.dashboard_state==='suggested_good'?row.suggested_to:null;
+ const change=(f:ReturnType<typeof fixture>,row:any,state:string,name:string|null)=>f.request('/dashboard/projects/'+row.source+'/'+row.id+'/placement','PATCH',{state,student:name,expected:{state:row.dashboard_state,version:row.placement_version,student:student(row)}});
+ const get=async(f:ReturnType<typeof fixture>,id:string)=> (await (await f.request('/dashboard/datasets?pageSize=100')).json() as any).datasets.find((p:any)=>p.id===id);
+ const staff=async(f:ReturnType<typeof fixture>,id='new-study',rating='good')=>f.service.repo.run('INSERT INTO completed_feasibilities(id,project_code,title,modality,domain,report_url,dataset_url,summary,outcome,owner,created_at,updated_at,staff_quality) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',id,'PRJ-110000','Faculty report','Image','Plants','https://docs.google.com/document/d/sample','https://example.com/data','','not_assessed','alice@example.com','2026-01-01','2026-01-01',rating);
+ it('supports same or different students, releases placement, and keeps row totals across three Good buckets',async()=>{
+  const f=fixture();await staff(f);await f.project('native');await f.markTechnicalGood('native');
+  for(const id of ['new-study','native']){
+   const first=await get(f,id);
+   expect(await change(f,first,'suggested','Student One')).toHaveProperty('status',200);
+   expect(await change(f,first,'assigned','Student Two')).toHaveProperty('status',409);
+   const suggested=(await (await f.request('/dashboard/datasets?state=suggested_good')).json() as any).datasets;
+   expect(suggested.map((p:any)=>p.id)).toEqual([id]);
+   const closed=await get(f,id);
+   expect(closed).toMatchObject({dashboard_state:'suggested_good',suggested_to:'Student One',assigned_to:null});
+   expect(await change(f,closed,'assigned','Student One')).toHaveProperty('status',200);
+   expect(await get(f,id)).toMatchObject({dashboard_state:'assigned_good',suggested_to:null,assigned_to:'Student One'});
+   expect(await change(f,await get(f,id),'suggested','Student Two')).toHaveProperty('status',200);
+   expect(await get(f,id)).toMatchObject({dashboard_state:'suggested_good',suggested_to:'Student Two',assigned_to:null});
+   expect(await change(f,await get(f,id),'suggested','Student Three')).toHaveProperty('status',200);
+   expect(await change(f,await get(f,id),'assigned','Student Four')).toHaveProperty('status',200);
+   expect(await change(f,await get(f,id),'unassigned',null)).toHaveProperty('status',200);
+   expect(await get(f,id)).toMatchObject({dashboard_state:'unassigned_good',suggested_to:null,assigned_to:null});
+  }
+  expect((await f.service.repo.dashboard()).totals).toMatchObject({unassigned_good:2,suggested_good:0,assigned_good:0,total:2});
+ });
+ it('clears a linked project’s prior native placement without resurrecting or duplicating it',async()=>{
+  const f=fixture();await staff(f);await f.project('native');await f.markTechnicalGood('native');
+  await f.service.repo.run("UPDATE dataset_projects SET assigned_to='Legacy Student' WHERE id='native'");
+  await f.service.repo.run("UPDATE feasibility_project_ids SET run_id='native-run' WHERE code='PRJ-110000'");
+  const row=await get(f,'native');expect(row).toMatchObject({dashboard_state:'assigned_good',assigned_to:'Legacy Student',library_study_id:'new-study'});
+  expect(await change(f,row,'suggested','Next Student')).toHaveProperty('status',200);
+  expect(await get(f,'native')).toMatchObject({dashboard_state:'suggested_good',assigned_to:null,suggested_to:'Next Student'});
+  expect(await f.service.repo.first("SELECT assigned_to FROM dataset_projects WHERE id='native'")).toMatchObject({assigned_to:null});
+  expect(await f.service.repo.first("SELECT student_name,suggested_to FROM completed_feasibilities WHERE id='new-study'")).toMatchObject({student_name:null,suggested_to:'Next Student'});
+  expect((await f.service.repo.dashboard()).totals).toMatchObject({suggested_good:1,total:1});
+ });
+ it('does not bypass required research evidence or place a Poor file-only upload',async()=>{
+  const f=fixture();f.env.ASSIGNMENT_EVIDENCE_REQUIRED='true';
+  await f.project('native');await f.markTechnicalGood('native');
+  expect(await change(f,await get(f,'native'),'suggested','Student One')).toHaveProperty('status',200);
+  expect(await change(f,await get(f,'native'),'assigned','Student One')).toHaveProperty('status',409);
+  expect(await get(f,'native')).toMatchObject({dashboard_state:'suggested_good',assigned_to:null});
+  await f.project('upload');await f.markTechnicalGood('upload');
+  await f.service.repo.run("UPDATE dataset_projects SET source_provider='upload',feasibility='poor' WHERE id='upload'");
+  const poor=await get(f,'upload');
+  expect(poor).toMatchObject({dashboard_state:'poor',staff_quality:null});
+  expect(await change(f,{...poor,dashboard_state:'unassigned_good'},'suggested','Student One')).toHaveProperty('status',409);
+  await f.service.repo.run("UPDATE dataset_projects SET assigned_to='Existing Student' WHERE id='upload'");
+  expect(await get(f,'upload')).toMatchObject({dashboard_state:'assigned_good',assigned_to:'Existing Student'});
+  await f.service.repo.run("UPDATE dataset_projects SET assigned_to=NULL,quality_override='{}' WHERE id='upload'");
+  expect(await get(f,'upload')).toMatchObject({dashboard_state:'unassigned_good'});
+ });
+ it('preserves explicit linked ratings over the technical result of a native upload',async()=>{
+  const f=fixture();await staff(f);await f.project('upload');await f.markTechnicalGood('upload');
+  await f.service.repo.run("UPDATE dataset_projects SET source_provider='upload',feasibility='poor' WHERE id='upload'");
+  await f.service.repo.run("UPDATE feasibility_project_ids SET run_id='upload-run' WHERE code='PRJ-110000'");
+  expect(await get(f,'upload')).toMatchObject({dashboard_state:'unassigned_good',staff_quality:'good'});
+  await f.service.repo.run("UPDATE completed_feasibilities SET staff_quality='weak' WHERE id='new-study'");
+  expect(await get(f,'upload')).toMatchObject({dashboard_state:'weak',staff_quality:'weak'});
+ });
 });

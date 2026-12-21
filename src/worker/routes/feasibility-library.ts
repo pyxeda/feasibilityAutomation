@@ -230,9 +230,13 @@ feasibilityLibrary.patch('/:id/assignment',async c=>{
  const parsed=completedFeasibilityAssignment.safeParse(await c.req.json());
  if(!parsed.success)return c.json({error:'Provide a student name or release the current assignment.'},400);
  const {studentName,revision,comment}=parsed.data,id=c.req.param('id'),db=c.env.DB,now=new Date().toISOString();
- const statement=db.prepare('UPDATE completed_feasibilities SET student_name=?,assigned_by=?,assigned_at=?,updated_at=?,revision=revision+1 WHERE id=? AND revision=? AND '+(studentName===null?'student_name IS NOT NULL':"student_name IS NULL AND "+effectiveStaffQuality('completed_feasibilities')+"='good'"))
+ const nativeAssignee="EXISTS (SELECT 1 FROM dataset_projects p JOIN feasibility_project_ids link ON link.run_id=p.current_run_id WHERE link.study_id=completed_feasibilities.id AND NULLIF(TRIM(p.assigned_to),'') IS NOT NULL)";
+ const statement=db.prepare('UPDATE completed_feasibilities SET student_name=?,suggested_to=NULL,assigned_by=?,assigned_at=?,updated_at=?,revision=revision+1 WHERE id=? AND revision=? AND '+(studentName===null?`(student_name IS NOT NULL OR ${nativeAssignee})`:`student_name IS NULL AND NOT ${nativeAssignee} AND ${effectiveStaffQuality('completed_feasibilities')}='good'`))
   .bind(studentName,studentName===null?null:c.get('identity').email,studentName===null?null:now,now,id,revision);
- const result=await changeWithComment(db,statement,id,now,{body:comment,author:c.get('identity').email});
+ const statements=[statement];
+ if(comment)statements.push(db.prepare('INSERT INTO feasibility_study_comments (id,project_id,author,body,created_at) SELECT ?,?,?,?,? WHERE changes()>0').bind(crypto.randomUUID(),id,c.get('identity').email.toLowerCase(),comment,now));
+ statements.push(db.prepare('UPDATE dataset_projects SET assigned_to=NULL,suggested_to=NULL,updated_at=? WHERE (assigned_to IS NOT NULL OR suggested_to IS NOT NULL) AND changes()>0 AND current_run_id IN (SELECT run_id FROM feasibility_project_ids WHERE study_id=?)').bind(now,id));
+ const [result]=await db.batch(statements);
  if(!result.meta.changes){
   const exists=await db.prepare('SELECT '+effectiveStaffQuality('completed_feasibilities')+' AS rating FROM completed_feasibilities WHERE id=?').bind(id).first<{rating:string}>();
   if((exists&&exists.rating!=='good')&&studentName!==null)return c.json({error:'Only Good studies can be newly assigned; other ratings stay available for reference.'},409);

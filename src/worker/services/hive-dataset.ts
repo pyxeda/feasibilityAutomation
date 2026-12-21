@@ -115,7 +115,7 @@ export async function listHiveGoodProjects(env: Env) {
       `
     SELECT CASE source WHEN 'staff' THEN 'study:' || upper(project_code) ELSE id END AS reference,
       name, subject_area AS subject, dashboard_state='assigned_good' AS assigned
-    FROM inventory WHERE dashboard_state IN ('assigned_good','unassigned_good')
+    FROM inventory WHERE dashboard_state IN ('assigned_good','unassigned_good','suggested_good')
     ORDER BY reference LIMIT 2001`,
   ).all<{
     reference: string;

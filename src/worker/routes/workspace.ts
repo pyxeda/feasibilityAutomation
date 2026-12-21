@@ -2,7 +2,7 @@ import {effectiveStaffQuality} from '../repositories/staff-quality';
 import {sourceCitations} from '../adapters/dataset-citations';
 import {pitchStatus} from '../../shared/pitch-status';
 import {inspectDatasetTask,previewDatasetLiterature} from '../services/dataset-task';
-import {dashboardQuery} from '../../shared/dashboard';
+import {dashboardPlacement,dashboardQuery} from '../../shared/dashboard';
 import {DiscussionService} from '../services/discussions';
 import {ResearchService} from '../services/research';
 import {researchBrief} from '../../shared/research';
@@ -45,6 +45,13 @@ workspace.patch('/pitch-status/:source/:id',async c=>{
  return fail('Project not found',404);
 });
 workspace.get('/dashboard',async c=>c.json(await new WorkspaceService(c.env).repo.dashboard()));
+workspace.patch('/dashboard/projects/:source/:id/placement',async c=>{
+ const identity=c.get('identity');
+ if(identity.kind==='service')return fail('User sign-in required.',403);
+ const source=z.enum(['staff','automator']).parse(c.req.param('source'));
+ await new WorkspaceService(c.env).repo.dashboardPlacement(source,c.req.param('id'),dashboardPlacement.parse(await c.req.json()),identity.email);
+ return c.json({ok:true});
+});
 workspace.get('/dashboard/datasets',async c=>c.json(await new WorkspaceService(c.env).repo.dashboardDatasets(dashboardQuery.parse(c.req.query()))));
 workspace.get('/datasets',async c=>c.json(await new WorkspaceService(c.env).repo.datasets(listQuery.parse(c.req.query()))));
 workspace.get('/datasets/:id',async c=>{const detail=await new WorkspaceService(c.env).repo.detail(c.req.param('id'),z.coerce.number().int().min(1).default(1).parse(c.req.query('page')));if(!detail)return fail('Dataset not found',404);return c.json(detail);});
