@@ -12,6 +12,7 @@ import {AppError} from '../lib/errors';
 import {relevanceReason} from './dataset-preflight';
 import {discoverProjects} from './project-discovery';
 import {findRun,updateRun} from '../repositories/runs';
+import type {MentorProposal} from '../../shared/mentor-ideas';
 export const fail=(message:string,status:400|401|403|404|409|413|503=409):never=>{throw new AppError(status,'workspace_error',message);};
 export function sourceKey(source:Row){return JSON.stringify([source.provider,source.provider==='zip'?new URL(source.repository).href:source.repository,source.revision??'main',source.subset??'']);}
 export function localClock(date:Date,timezone:string){const parts=new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(date);const get=(name:string)=>parts.find(p=>p.type===name)!.value;return {date:`${get('year')}-${get('month')}-${get('day')}`,time:`${get('hour')}:${get('minute')}`};}
@@ -81,7 +82,7 @@ export class WorkspaceService {
  await Promise.all([...poolTasks,...dedicatedTasks]);
  }
 
- async importURL(input:unknown,actor:string,id:string){return this.locked('orchestration',async()=>{
+ async importURL(input:unknown,actor:string,id:string,proposal?:MentorProposal){return this.locked('orchestration',async()=>{
  const config=urlImport.parse(input),url=new URL(config.url);
  if(url.protocol!=='https:'||url.username||url.password||url.hash||(url.port&&url.port!=='443'))return fail('Use a public HTTPS dataset URL without credentials or a fragment',400);
  const parts=url.pathname.split('/').filter(Boolean);let source:Row;let resolvedName:string|undefined;
@@ -93,9 +94,9 @@ export class WorkspaceService {
   if(!metadata)return fail('This Zenodo record could not be resolved to one public ZIP. Paste the specific ZIP download link instead.',400);
   resolvedName=metadata.name;source={provider:'zip',repository:metadata.url};
  }else source={provider:'zip',repository:url.href};
- source=sourceSpec.parse(source);const key=sourceKey(source),existing=await this.repo.registry(key);
+ source=sourceSpec.parse(source);const key=sourceKey(source),existing=proposal?null:await this.repo.registry(key);
  const projectId=existing?.project_id??'import-'+id;
- if(!existing&&!await this.repo.dataset(projectId))await this.repo.insertProject(projectId,actor,config.name??resolvedName??parts.at(-1)?.slice(0,150)??'Imported dataset',config.subjectArea,source,config.controls,null,key);
+ if(!existing&&!await this.repo.dataset(projectId))await this.repo.insertProject(projectId,actor,config.name??resolvedName??parts.at(-1)?.slice(0,150)??'Imported dataset',config.subjectArea,source,config.controls,null,proposal?undefined:key,proposal);
  const operation=await this.queue(projectId,'fetch',actor,'import-fetch-'+id,config.controls,null,'dedicated');
  return {...operation,datasetId:projectId,executionMode:'dedicated'};
  });}

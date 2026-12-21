@@ -1,7 +1,7 @@
 import type {Env} from '../types';
 import {parseJSON} from '../../shared/workspace';
 export type ReviewJob={project_id:string;run_id:string;attempts:number;lease_token:string};
-const activeGood=`p.current_run_id=r.id AND p.stage='completed' AND p.feasibility='good' AND r.job_kind='analysis' AND r.status='completed'
+const activeGood=`p.idea_proposer IS NULL AND p.current_run_id=r.id AND p.stage='completed' AND p.feasibility='good' AND r.job_kind='analysis' AND r.status='completed'
  AND p.archived_at IS NULL`;
 const batchEligible=`${activeGood} AND LOWER(COALESCE(p.name,'')) NOT LIKE '%release smoke%' AND LOWER(TRIM(COALESCE(p.subject_area,'')))!='release verification'`;
 const eligible=`${activeGood} AND NULLIF(TRIM(p.assigned_to),'') IS NULL AND LOWER(COALESCE(p.name,'')) NOT LIKE '%release smoke%' AND LOWER(TRIM(COALESCE(p.subject_area,''))) NOT IN ('release verification','agriculture','animals')`;
@@ -17,12 +17,12 @@ export class WorkshopPublicationRepository {
  async claim():Promise<ReviewJob|null>{
   const now=new Date().toISOString(),token=crypto.randomUUID(),until=new Date(Date.now()+4*60000).toISOString();
   await this.env.DB.prepare(`UPDATE workshop_publication_reviews SET status='needs_review',lease_token=NULL,lease_until=NULL,
-   updated_at=?,result_json=json_object('rationale','Research service timed out repeatedly. No conclusion was drawn.') WHERE status='running' AND lease_until<? AND attempts>=3`).bind(now,now).run();
+   updated_at=?,result_json=json_object('rationale','Research service timed out repeatedly. No conclusion was drawn.') WHERE requested_by!='mentor-idea' AND status='running' AND lease_until<? AND attempts>=3`).bind(now,now).run();
   // A record can be assigned, archived, or rerun while waiting. Close the old
   // review instead of leaving a bulk job queued forever; never move the source.
   await this.env.DB.prepare(`UPDATE workshop_publication_reviews SET status='needs_review',lease_token=NULL,lease_until=NULL,
    updated_at=?,result_json=json_object('rationale','Not reviewed because the project was archived, no longer technically Good, or superseded after queueing.')
-   WHERE (status='queued' OR (status='running' AND lease_until<?)) AND NOT EXISTS(
+   WHERE requested_by!='mentor-idea' AND (status='queued' OR (status='running' AND lease_until<?)) AND NOT EXISTS(
     SELECT 1 FROM dataset_projects p JOIN feasibility_runs r ON r.id=workshop_publication_reviews.run_id
     WHERE p.id=workshop_publication_reviews.project_id AND (CASE WHEN workshop_publication_reviews.requested_by LIKE 'provenance:%' THEN (${activeGood}) ELSE (${eligible}) END))`).bind(now,now).run();
   return this.env.DB.prepare(`UPDATE workshop_publication_reviews SET status='running',attempts=attempts+1,lease_token=?,lease_until=?,updated_at=? WHERE (project_id,run_id)=(
@@ -30,6 +30,29 @@ export class WorkshopPublicationRepository {
     AND w.requested_by NOT LIKE 'manual:%' AND ((w.status='queued' AND (w.next_attempt IS NULL OR w.next_attempt<=?)) OR (w.status='running' AND w.lease_until<?)) AND w.attempts<3
     AND NOT EXISTS(SELECT 1 FROM workshop_publication_reviews active WHERE active.status='running' AND active.lease_until>=?)
     ORDER BY w.updated_at,w.project_id LIMIT 1) RETURNING project_id,run_id,attempts,lease_token`).bind(token,until,now,now,now,now).first<ReviewJob>();
+ }
+ async claimMentor(runId:string):Promise<ReviewJob|null>{
+  const at=new Date().toISOString(),token=crypto.randomUUID(),until=new Date(Date.now()+4*60000).toISOString();
+  return this.env.DB.prepare(`INSERT INTO workshop_publication_reviews(project_id,run_id,status,attempts,lease_token,lease_until,requested_by,updated_at)
+   SELECT p.id,r.id,'running',1,?,?,'mentor-idea',? FROM dataset_projects p JOIN feasibility_runs r ON r.id=p.current_run_id
+   WHERE r.id=? AND NOT EXISTS(SELECT 1 FROM workshop_publication_reviews live WHERE live.requested_by='mentor-idea' AND live.status='running' AND live.lease_until>=?)
+   AND p.idea_proposer IS NOT NULL AND p.archived_at IS NULL AND p.stage='completed' AND r.job_kind='analysis' AND r.status='completed'
+   ON CONFLICT(project_id,run_id) DO UPDATE SET status='running',attempts=workshop_publication_reviews.attempts+1,
+   lease_token=excluded.lease_token,lease_until=excluded.lease_until,updated_at=excluded.updated_at
+   WHERE workshop_publication_reviews.requested_by='mentor-idea' AND workshop_publication_reviews.attempts<3
+   AND (workshop_publication_reviews.status='queued' OR (workshop_publication_reviews.status='running' AND workshop_publication_reviews.lease_until<?))
+   RETURNING project_id,run_id,attempts,lease_token`).bind(token,until,at,runId,at,at).first<ReviewJob>();
+ }
+ async pendingMentor(){
+  const now=new Date().toISOString();
+  await this.env.DB.prepare(`UPDATE workshop_publication_reviews SET status='needs_review',lease_token=NULL,lease_until=NULL,
+   result_json=json_object('rationale','The review timed out. No conclusion was drawn.'),updated_at=?
+   WHERE requested_by='mentor-idea' AND status='running' AND lease_until<? AND attempts>=3`).bind(now,now).run();
+  return (await this.env.DB.prepare(`SELECT r.id FROM dataset_projects p JOIN feasibility_runs r ON r.id=p.current_run_id
+   LEFT JOIN workshop_publication_reviews w ON w.project_id=p.id AND w.run_id=r.id
+   WHERE p.idea_proposer IS NOT NULL AND p.archived_at IS NULL AND p.stage='completed' AND r.job_kind='analysis' AND r.status='completed'
+   AND (w.status IS NULL OR (w.requested_by='mentor-idea' AND w.attempts<3 AND ((w.status='queued' AND w.next_attempt<=?) OR (w.status='running' AND w.lease_until<?))))
+   ORDER BY r.finished_at,p.id LIMIT 1`).bind(now,now).first<{id:string}>())?.id;
  }
  async claimCurrent(projectId:string,runId:string,actor:string,oneTime=false,batchId:string|null=null):Promise<ReviewJob|null>{
   const at=new Date().toISOString(),token=crypto.randomUUID(),until=new Date(Date.now()+4*60000).toISOString();

@@ -47,6 +47,9 @@ const dashboardState=`CASE
  WHEN ${nativeUploadGood} THEN ${staffState("'good'",'p.assigned_to','p.suggested_to')}
  WHEN ${invalidResult} THEN 'needs_publication_review'
  WHEN p.stage='failed' THEN 'failed'
+ WHEN p.idea_proposer IS NOT NULL AND p.stage='completed' THEN CASE wr.status
+  WHEN 'needs_review' THEN 'weak' WHEN 'promising' THEN 'weak' WHEN 'poor' THEN 'failed' ELSE 'in_progress' END
+ WHEN p.idea_proposer IS NOT NULL AND p.stage='fetched' THEN 'in_progress'
  WHEN p.stage='completed' AND p.feasibility='good' THEN
   ${goodState('p.assigned_to','p.suggested_to')}
  WHEN p.stage='completed' AND p.feasibility='poor' THEN 'poor'
@@ -88,7 +91,7 @@ const nativeAnchor="coalesce(nullif(substr(linked_study.submitted_at,1,10),''),l
 const staffBasis='pub.tie_basis',nativeBasis='coalesce(lp.tie_basis,nt.basis)';
 const dashboardInventory=`WITH inventory AS (
  SELECT p.id,p.name,${category(`CASE WHEN LOWER(TRIM(COALESCE(p.subject_area,''))) IN ('','uncategorized','unknown') THEN COALESCE(NULLIF(TRIM(${staffCategory('linked_study')}),''),p.subject_area) ELSE p.subject_area END`)} subject_area,${dashboardState} dashboard_state,
- 'automator' AS source,wr.status AS publication_review_status,(p.source_provider='upload' OR linked_study.id IS NOT NULL) AS staff_upload,CASE WHEN linked_study.id IS NOT NULL THEN ${effectiveStaffQuality('linked_study')} WHEN ${nativeUploadGood} AND ed.decision IS NULL THEN 'good' END AS staff_quality,treg.code AS project_code,linked_study.title AS staff_title,
+ 'automator' AS source,wr.status AS publication_review_status,(p.source_provider='upload' OR linked_study.id IS NOT NULL) AS staff_upload,CASE WHEN linked_study.id IS NOT NULL THEN ${effectiveStaffQuality('linked_study')} WHEN ${nativeUploadGood} AND ed.decision IS NULL THEN 'good' END AS staff_quality,treg.code AS project_code,linked_study.title AS staff_title,p.idea_proposer,
  ${nativeAnchor} AS tie_anchor,CASE WHEN linked_study.submitted_at IS NOT NULL THEN 'submitted' WHEN lp.submission_date IS NOT NULL THEN 'staff_confirmed' ELSE nt.anchor_kind END AS tie_anchor_kind,
  ${tieMonths(nativeBasis)} AS tie_months,coalesce(lp.override_expiry,lp.effective_expiry,${tieExpiry(nativeAnchor,nativeBasis)}) AS tie_expiry,
  coalesce(lp.evidence,nt.evidence) AS tie_evidence
@@ -100,7 +103,7 @@ const dashboardInventory=`WITH inventory AS (
  LEFT JOIN feasibility_publication lp ON lp.project_id=linked_study.id
  WHERE ${dashboardVisible}
  UNION ALL
- SELECT c.id,c.title,${category(staffCategory('c'))},${staffDashboardState},'staff',NULL,1,${effectiveStaffQuality('c')},c.project_code,NULL,
+ SELECT c.id,c.title,${category(staffCategory('c'))},${staffDashboardState},'staff',NULL,1,${effectiveStaffQuality('c')},c.project_code,NULL,NULL,
  ${staffAnchor},CASE WHEN c.submitted_at IS NOT NULL THEN 'submitted' WHEN pub.submission_date IS NOT NULL THEN 'staff_confirmed' WHEN legacy.anchor_date IS NOT NULL THEN 'legacy_policy' END,
  coalesce(${tieMonths(staffBasis)},c.tie_months),coalesce(pub.override_expiry,pub.effective_expiry,${tieExpiry(staffAnchor,staffBasis)}),pub.evidence
  FROM completed_feasibilities c LEFT JOIN feasibility_publication pub ON pub.project_id=c.id LEFT JOIN staff_project_legacy_tie legacy ON legacy.project_id=c.id WHERE ${staffDashboardVisible}
@@ -108,7 +111,7 @@ const dashboardInventory=`WITH inventory AS (
 // A source URL or a completed run alone cannot distinguish staff import from creation by the Automator.
 // This review ref was written only after exact non-staff origin reconciliation.
 const datasetOrigin=`CASE WHEN p.source_provider='upload' THEN 'staff_upload'
- WHEN ed.review_ref='reconciled-publication-inventory-2026-12-18-v1' OR EXISTS (
+ WHEN p.idea_proposer IS NOT NULL OR ed.review_ref='reconciled-publication-inventory-2026-12-18-v1' OR EXISTS (
   SELECT 1 FROM project_audit origin JOIN batch_items item
    ON item.project_id=p.id AND item.run_id=json_extract(CASE WHEN json_valid(origin.details) THEN origin.details ELSE '{}' END,'$.runId')
    AND item.batch_id=json_extract(CASE WHEN json_valid(origin.details) THEN origin.details ELSE '{}' END,'$.batchId')
@@ -129,14 +132,15 @@ const dashboardEnrichment=`, enriched AS (
  page.dashboard_state,page.source,reg.code AS project_code,linked_study.id AS library_study_id,linked_study.report_url,linked_study.title AS linked_study_title,${invalidResult} AS invalid_result,page.publication_review_status,p.pitch_status,
  ed.decision AS catalog_decision,ed.reason AS catalog_reason,ed.report_url AS catalog_report_url,ed.dataset_url AS catalog_dataset_url,ed.target_name AS catalog_target_name,ed.target_url AS catalog_target_url,page.staff_upload,page.staff_quality, ${datasetOrigin} AS dataset_origin,page.tie_anchor,page.tie_anchor_kind,page.tie_months,page.tie_expiry,page.tie_evidence,
  CASE WHEN linked_study.id IS NOT NULL THEN linked_study.suggested_to ELSE p.suggested_to END AS suggested_to,
- p.updated_at||':'||coalesce(linked_study.revision,'') AS placement_version,linked_study.revision AS study_revision
+ p.updated_at||':'||coalesce(linked_study.revision,'') AS placement_version,linked_study.revision AS study_revision,page.idea_proposer, CASE WHEN page.idea_proposer IS NOT NULL AND json_valid(wr.result_json) THEN json_extract(wr.result_json,'$.rationale') END AS idea_verdict_reason
  FROM page JOIN dataset_projects p ON page.source='automator' AND page.id=p.id LEFT JOIN feasibility_runs r ON r.id=p.current_run_id
+ LEFT JOIN workshop_publication_reviews wr ON wr.project_id=p.id AND wr.run_id=p.current_run_id
  LEFT JOIN publication_catalog_decisions ed ON ed.project_id=p.id LEFT JOIN feasibility_project_ids reg ON reg.run_id=r.id
  LEFT JOIN completed_feasibilities linked_study ON linked_study.id=reg.study_id AND ${staffProductionVisible('linked_study')}
  UNION ALL
  SELECT NULL,NULL,page.id,page.name,page.subject_area,'completed',c.outcome,c.student_name,
  NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
- page.dashboard_state,page.source,c.project_code,c.id,c.report_url,NULL,0,NULL,c.pitch_status,NULL,NULL,NULL,NULL,NULL,NULL,page.staff_upload,page.staff_quality,NULL,page.tie_anchor,page.tie_anchor_kind,page.tie_months,page.tie_expiry,page.tie_evidence,c.suggested_to,CAST(c.revision AS TEXT) AS placement_version,c.revision AS study_revision
+ page.dashboard_state,page.source,c.project_code,c.id,c.report_url,NULL,0,NULL,c.pitch_status,NULL,NULL,NULL,NULL,NULL,NULL,page.staff_upload,page.staff_quality,NULL,page.tie_anchor,page.tie_anchor_kind,page.tie_months,page.tie_expiry,page.tie_evidence,c.suggested_to,CAST(c.revision AS TEXT) AS placement_version,c.revision AS study_revision,NULL,NULL
  FROM page JOIN completed_feasibilities c ON page.source='staff' AND page.id=c.id
 )`;
 const emptyCounts=():DashboardCounts=>({unassigned_good:0,suggested_good:0,needs_publication_review:0,in_progress:0,unprocessed:0,failed:0,weak:0,poor:0,assigned_good:0,archived:0,total:0});
@@ -155,7 +159,7 @@ export class WorkspaceRepository {
  async settings(kind:string):Promise<Row[]>{return (await this.all('SELECT * FROM workspace_settings WHERE kind=? ORDER BY name,id',kind)).map(r=>({...parseJSON<Row>(r.config),id:r.id,name:r.name}));}
  async setting(id:string,kind:string):Promise<Row|null>{const r=await this.first('SELECT * FROM workspace_settings WHERE id=? AND kind=?',id,kind);return r?{...parseJSON<Row>(r.config),id:r.id,name:r.name}:null;}
  async saveSetting(id:string,kind:string,config:Row,actor:string){const existing=await this.first('SELECT kind FROM workspace_settings WHERE id=?',id);if(existing&&existing.kind!==kind)throw new AppError(409,'conflict','This identifier is already used by another setting');const now=timestamp();await this.env.DB.batch([this.statement('INSERT INTO workspace_settings(id,kind,name,config,created_at,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,config=excluded.config,updated_at=excluded.updated_at WHERE kind=excluded.kind',id,kind,config.name,JSON.stringify(config),now,now),this.statement('INSERT INTO workspace_activity(entity_id,actor,action,status,details,created_at) VALUES(?,?,?,\'completed\',?,?)',id,actor,kind+'_saved',JSON.stringify(config),now)]);return {id,...config};}
- async dataset(id:string){const row=await this.first(`SELECT p.*,${invalidResult} AS invalid_result,${datasetSizeFields},${measuredAccuracy} AS accuracy,r.status AS current_run_status,r.job_kind AS current_run_kind,COALESCE(json_extract(r.input_spec,'$.qualityThreshold'),p.quality_threshold) AS measured_threshold,
+ async dataset(id:string){const row=await this.first(`SELECT p.*,${invalidResult} AS invalid_result,${datasetSizeFields},${measuredAccuracy} AS accuracy,r.status AS current_run_status,r.job_kind AS current_run_kind,(SELECT status FROM workshop_publication_reviews WHERE project_id=p.id AND run_id=r.id) AS publication_review_status,COALESCE(json_extract(r.input_spec,'$.qualityThreshold'),p.quality_threshold) AS measured_threshold,
  ed.decision AS catalog_decision,ed.reason AS catalog_reason,ed.report_url AS catalog_report_url,ed.dataset_url AS catalog_dataset_url,ed.target_name AS catalog_target_name,ed.target_url AS catalog_target_url, ${datasetOrigin} AS dataset_origin
  ,
  ${nativeAnchor} AS tie_anchor,CASE WHEN linked_study.submitted_at IS NOT NULL THEN 'submitted' WHEN lp.submission_date IS NOT NULL THEN 'staff_confirmed' ELSE nt.anchor_kind END AS tie_anchor_kind,
@@ -181,7 +185,7 @@ export class WorkspaceRepository {
   if(q.q){
    const auto=projectIdFromAutomatorCode(q.q);
    if(auto){conditions.push(`inventory.source='automator' AND inventory.id=? AND EXISTS (SELECT 1 FROM dataset_projects p LEFT JOIN publication_catalog_decisions ed ON ed.project_id=p.id WHERE p.id=inventory.id AND (${datasetOrigin})='automator')`);args.push(auto);}
-   else{conditions.push("instr(lower(name||' '||subject_area||' '||coalesce(project_code,'')||' '||coalesce(staff_title,'')),lower(?))>0");args.push(q.q);}
+   else{conditions.push("instr(lower(name||' '||subject_area||' '||coalesce(project_code,'')||' '||coalesce(staff_title,'')||' '||coalesce(idea_proposer,'')),lower(?))>0");args.push(q.q);}
   }
   const today=new Date().toISOString().slice(0,10);
   if(q.tieMonths!==undefined){conditions.push('tie_months=?');args.push(q.tieMonths);}
@@ -211,7 +215,7 @@ export class WorkspaceRepository {
  if(autoId){conditions.push(`p.id=? AND (${datasetOrigin})='automator'`);args.push(autoId);}
  else if(q.search){conditions.push('(p.name LIKE ? ESCAPE \'\\\' OR p.source_repository LIKE ? ESCAPE \'\\\')');const s='%'+q.search.replace(/[\\%_]/g,'\\$&')+'%';args.push(s,s);}
  if(q.subject){conditions.push('p.subject_area=?');args.push(q.subject);}
- const filters:Record<string,string>={ready:"(ed.decision='good' OR (ed.decision IS NULL AND p.stage='completed' AND p.feasibility='good')) AND p.assigned_to IS NULL",needs:"ed.decision IS NULL AND p.stage='fetched' AND NOT EXISTS(SELECT 1 FROM feasibility_runs x WHERE x.project_id=p.id AND x.job_kind='analysis' AND x.status IN ('queued','running','completed','failed'))",running:"p.stage IN ('fetch_queued','fetching','analysis_queued','analyzing')",good:"ed.decision='good' OR (ed.decision IS NULL AND p.feasibility='good')",weak:"ed.decision='weak'",poor:"ed.decision IS NULL AND p.feasibility='poor'",failed:"ed.decision='failed' OR (ed.decision IS NULL AND p.stage='failed')",unassigned:"p.stage='completed' AND p.assigned_to IS NULL"};
+ const filters:Record<string,string>={ready:"(ed.decision='good' OR (ed.decision IS NULL AND p.idea_proposer IS NULL AND p.stage='completed' AND p.feasibility='good')) AND p.assigned_to IS NULL",needs:"ed.decision IS NULL AND p.stage='fetched' AND NOT EXISTS(SELECT 1 FROM feasibility_runs x WHERE x.project_id=p.id AND x.job_kind='analysis' AND x.status IN ('queued','running','completed','failed'))",running:"p.stage IN ('fetch_queued','fetching','analysis_queued','analyzing')",good:"ed.decision='good' OR (ed.decision IS NULL AND p.idea_proposer IS NULL AND p.feasibility='good')",weak:"ed.decision='weak' OR (ed.decision IS NULL AND p.idea_proposer IS NOT NULL AND p.stage='completed' AND EXISTS(SELECT 1 FROM workshop_publication_reviews w WHERE w.project_id=p.id AND w.run_id=p.current_run_id AND w.status IN ('needs_review','promising')))",poor:"ed.decision IS NULL AND p.feasibility='poor'",failed:"ed.decision='failed' OR (ed.decision IS NULL AND p.stage='failed')",unassigned:"p.stage='completed' AND p.assigned_to IS NULL"};
  if(q.filter)conditions.push('('+filters[q.filter]+')');const where=conditions.join(' AND ');
  const count=await this.first('SELECT COUNT(*) AS n'+from+' WHERE '+where,...args);
  const rows=await this.all(`SELECT p.*,${datasetSizeFields},u.display_name AS assigned_name,r.status AS run_status,r.job_kind,r.error AS run_error,${measuredAccuracy} AS accuracy,ed.decision AS catalog_decision,ed.reason AS catalog_reason,ed.report_url AS catalog_report_url,ed.dataset_url AS catalog_dataset_url,ed.target_name AS catalog_target_name,ed.target_url AS catalog_target_url,${datasetOrigin} AS dataset_origin${from} LEFT JOIN app_users u ON u.email=p.assigned_to LEFT JOIN feasibility_runs r ON r.id=p.current_run_id WHERE ${where} ORDER BY p.${q.sort} ${q.direction},p.id ${q.direction} LIMIT ? OFFSET ?`,...args,q.pageSize,(q.page-1)*q.pageSize);
@@ -303,6 +307,7 @@ export class WorkspaceRepository {
    if(!results[0].meta.changes)throw new AppError(409,'conflict','The study or assignment changed. Refresh before trying again.');
    return true;
   }
+  if(email!==null&&p.idea_proposer&&p.catalog_decision!=='good')throw new AppError(409,'conflict','This mentor idea is not Good and cannot be assigned.');
   if(email!==null&&this.env.ASSIGNMENT_EVIDENCE_REQUIRED==='true'&&email!==p.assigned_to){
    const row=await new AssignmentReadinessRepository(this.env).current(id);
    const evidence=row&&evidenceFor(row);
@@ -351,14 +356,14 @@ export class WorkspaceRepository {
  await this.run('INSERT OR IGNORE INTO dataset_snapshots(id,project_id,run_id,dataset_key,created_at,bytes,checksum,provenance) VALUES(?,?,?,?,?,?,?,?)',run.id,p.id,run.id,p.dataset_key,p.fetched_at??obj.uploaded?.toISOString()??run.created_at,obj.size,checksum,JSON.stringify(provenance));
  }
  async followups(){return this.all("SELECT r.* FROM feasibility_runs r JOIN dataset_projects p ON p.current_run_id=r.id AND p.stage='fetched' WHERE r.job_kind='fetch' AND r.status='completed' AND r.auto_analyze=1 AND NOT EXISTS(SELECT 1 FROM feasibility_runs child WHERE child.parent_run_id=r.id) ORDER BY r.created_at LIMIT 20");}
- async insertProject(id:string,actor:string,name:string,subject:string,source:Row,controls:Controls,interestId:string|null=null,key?:string){
- const now=timestamp(),values=[id,name.slice(0,150),subject,source.provider,source.repository,JSON.stringify(source),JSON.stringify(fetchLimits.parse(controls.fetchLimits??{})),JSON.stringify(runConfig.parse(controls.analysisConfig??{})),controls.qualityThreshold??.8,actor,now,now,interestId];
- const statements=[this.statement('INSERT OR IGNORE INTO dataset_projects(id,name,subject_area,source_provider,source_repository,source_spec,fetch_limits,analysis_config,quality_threshold,created_by,created_at,updated_at,interest_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',...values),this.audit(id,actor,'created',{source},id+'-created')];
+ async insertProject(id:string,actor:string,name:string,subject:string,source:Row,controls:Controls,interestId:string|null=null,key?:string,proposal?:{proposer:string;description:string}){
+ const now=timestamp(),values=[id,name.slice(0,150),subject,source.provider,source.repository,JSON.stringify(source),JSON.stringify(fetchLimits.parse(controls.fetchLimits??{})),JSON.stringify(runConfig.parse(controls.analysisConfig??{})),controls.qualityThreshold??.8,actor,now,now,interestId,proposal?.proposer??null,proposal?.description??null];
+ const statements=[this.statement('INSERT OR IGNORE INTO dataset_projects(id,name,subject_area,source_provider,source_repository,source_spec,fetch_limits,analysis_config,quality_threshold,created_by,created_at,updated_at,interest_id,idea_proposer,mentor_idea) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',...values),this.audit(id,actor,'created',{source},id+'-created')];
  if(key)statements.push(this.statement('INSERT INTO source_registry(source_key,project_id) VALUES(?,?)',key,id));await this.env.DB.batch(statements);return (await this.dataset(id))!;
  }
  registry(key:string){return this.first('SELECT * FROM source_registry WHERE source_key=?',key);}
  async seedRegistry(key:string,id:string){await this.run('INSERT OR IGNORE INTO source_registry(source_key,project_id) VALUES(?,?)',key,id);}
- async sourceProjects(){return this.all('SELECT id,source_spec FROM dataset_projects ORDER BY created_at,id');}
+ async sourceProjects(){return this.all('SELECT id,source_spec FROM dataset_projects WHERE idea_proposer IS NULL ORDER BY created_at,id');}
  async activityPage(after:number,project?:string,status?:string){const clauses=['a.id<?'],args:unknown[]=[after||Number.MAX_SAFE_INTEGER];if(project){clauses.push('a.project_id=?');args.push(project);}if(status){clauses.push('a.status=?');args.push(status);}return this.all('SELECT a.*,p.name AS dataset_name FROM workspace_activity a LEFT JOIN dataset_projects p ON p.id=a.project_id WHERE '+clauses.join(' AND ')+' ORDER BY a.id DESC LIMIT 50',...args);}
  async pipeline(){
  const inventory=await this.first(`SELECT COUNT(*) AS total,

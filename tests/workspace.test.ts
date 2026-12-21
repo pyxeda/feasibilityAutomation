@@ -15,13 +15,13 @@ import {authenticate} from '../src/worker/adapters/cloudflareAccess';
 import {ruleConfig} from '../src/shared/workspace';
 import {localKit} from '../src/worker/services/local-kit';
 import type {AppBindings,Env} from '../src/worker/types';
-function fixture(){
+function fixture(kind?:'service'){
  const sqlite=new DatabaseSync(':memory:');sqlite.exec('PRAGMA foreign_keys=ON');for(const p of readdirSync('migrations').filter(x=>x.endsWith('.sql')).sort()){sqlite.exec('BEGIN');sqlite.exec(readFileSync('migrations/'+p,'utf8'));sqlite.exec('COMMIT');}
  const DB={prepare(query:string){const stmt=sqlite.prepare(query);let params:unknown[]=[];return {bind(...p:unknown[]){params=p;return this;},async run(){const r=stmt.run(...params as never[]);return {success:true,results:[],meta:{changes:Number(r.changes)}};},async first(){return stmt.get(...params as never[])??null;},async all(){const rows=stmt.all(...params as never[]);return {success:true,results:rows,meta:{changes:Number(sqlite.prepare('SELECT changes() AS n').get()!.n)}};}};},async batch(statements:{all:()=>Promise<unknown>}[]){sqlite.exec('BEGIN');try{const results=[];for(const statement of statements)results.push(await statement.all());sqlite.exec('COMMIT');return results;}catch(error){sqlite.exec('ROLLBACK');throw error;}}};
  const objects=new Map<string,string>();const ARTIFACTS={head:vi.fn(async(key:string)=>objects.has(key)?{size:objects.get(key)!.length,uploaded:new Date('2026-11-01T10:00:00Z')}:null),get:vi.fn(async(key:string)=>objects.has(key)?{size:objects.get(key)!.length,body:new Response(objects.get(key)).body,text:async()=>objects.get(key)}:null)};
  const start=vi.fn(async()=>new Response(null,{status:409})),JOBS={send:vi.fn(async()=>{})};
  const env={DB,ARTIFACTS,JOBS,TRAINER:{idFromName:()=> 'singleton',get:()=>({fetch:start})},TRAINING_ENABLED:'true',APP_RELEASE_VERSION:'test'} as unknown as Env;
- const service=new WorkspaceService(env);const app=new Hono<AppBindings>();app.use('*',async(c,next)=>{c.set('identity',{email:'alice@example.com',displayName:'Alice',subject:'test'});await next();});app.onError((e,c)=>c.json({error:e.message},('status' in e?(e as any).status:400)));app.route('/api',workspace);app.route('/api/projects',projects);app.route('/api/feasibility',feasibility);
+ const service=new WorkspaceService(env);const app=new Hono<AppBindings>();app.use('*',async(c,next)=>{c.set('identity',{email:'alice@example.com',displayName:'Alice',subject:'test',kind});await next();});app.onError((e,c)=>c.json({error:e.message},('status' in e?(e as any).status:400)));app.route('/api',workspace);app.route('/api/projects',projects);app.route('/api/feasibility',feasibility);
  const request=(path:string,method='GET',body?:unknown,key?:string)=>app.request('/api'+path,{method,headers:{'Content-Type':'application/json',...(key?{'Idempotency-Key':key}:{})},body:body===undefined?undefined:JSON.stringify(body)},env);
  const project=async(id='dataset1')=>{const p=await service.repo.insertProject(id,'alice@example.com','Flowers','Plants',{provider:'huggingface',repository:'owner/'+id},{});objects.set('snapshot-'+id,'PKxx');await service.repo.run("UPDATE dataset_projects SET stage='fetched',dataset_key=?,fetched_at=? WHERE id=?",'snapshot-'+id,'2026-11-01T10:00:00Z',id);return (await service.repo.dataset(p.id))!;};
  const interest=()=>service.save('interest','plants',{name:'Plants',terms:['flowers'],sourceIds:['huggingface']},'alice@example.com');
@@ -1079,5 +1079,48 @@ describe('dashboard student placements',()=>{
   expect(await get(f,'upload')).toMatchObject({dashboard_state:'unassigned_good',staff_quality:'good'});
   await f.service.repo.run("UPDATE completed_feasibilities SET staff_quality='weak' WHERE id='new-study'");
   expect(await get(f,'upload')).toMatchObject({dashboard_state:'weak',staff_quality:'weak'});
+ });
+});
+
+describe('mentor idea feasibility',()=>{
+ const idea={url:'https://huggingface.co/datasets/test/flower-pictures',proposal:{proposer:'  Mentor Name  ',description:'Compare classification of flower photographs grouped by camera.'}};
+ it('keeps two ideas on one public dataset distinct and finds the author and current outcome',async()=>{
+  const f=fixture();const model=vi.fn(async()=>({response:{eligible:true}}));f.env.AI={run:model} as any;
+  const base=await f.request('/dataset-imports','POST',{url:idea.url},'existing');expect(base.status).toBe(202);
+  const first=await f.request('/mentor-ideas','POST',idea,'one');expect(first.status).toBe(202);const a=await first.json() as any;
+  const retry=await (await f.request('/mentor-ideas','POST',idea,'one')).json();expect(retry).toEqual(a);
+  const second=await f.request('/mentor-ideas','POST',{...idea,proposal:{...idea.proposal,proposer:'Other Mentor'}},'two');
+  expect(second.status).toBe(202);const b=await second.json() as any;expect(a.datasetId).not.toBe(b.datasetId);
+  expect(a.datasetId).not.toBe((await base.json() as any).datasetId);
+  expect(model).toHaveBeenCalledTimes(2);expect(JSON.stringify(model.mock.calls)).not.toContain('Mentor Name');
+  expect(await f.service.repo.dataset(a.datasetId)).toMatchObject({created_by:'alice@example.com',idea_proposer:'Mentor Name',mentor_idea:idea.proposal.description});
+  const query='/dashboard/datasets?q=mentor%20NAME';
+  const list=async()=>await (await f.request(query)).json() as any;
+  expect((await list()).datasets).toEqual([expect.objectContaining({id:a.datasetId,dashboard_state:'in_progress'})]);
+  await updateRun(f.env,a.runId,'completed',null,{});f.objects.set('runs/'+a.runId+'/dataset.zip','PKxx');
+  await f.service.followups();const run='analysis-'+a.runId;await updateRun(f.env,run,'completed',null,{holdoutMetrics:{accuracy:.98}});
+  const repo=new WorkshopPublicationRepository(f.env);
+  expect((await list()).datasets[0]).toMatchObject({dashboard_state:'in_progress',feasibility:'good'});
+  expect(await repo.pendingMentor()).toBe(run);
+  const claim=await repo.claimMentor(run);expect(claim).toBeTruthy();expect(await repo.claimMentor(run)).toBeNull();
+  expect(await repo.claim()).toBeNull();
+  await repo.finish(claim!,'needs_review',{rationale:'Baseline only; hypothesis untested.'});
+  expect((await list()).datasets[0]).toMatchObject({dashboard_state:'weak',idea_verdict_reason:'Baseline only; hypothesis untested.'});
+  expect((await f.request('/datasets/'+a.datasetId+'/assignment','POST',{studentName:'Sample Student'})).status).toBe(409);
+  await updateRun(f.env,b.runId,'failed','Import unreadable.');
+  expect((await (await f.request('/dashboard/datasets?q=other%20mentor')).json() as any).datasets[0]).toMatchObject({dashboard_state:'failed'});
+  const overview=await (await f.request('/dashboard')).json() as any;
+  expect(overview.rows.find((x:any)=>x.subject==='Needs classification')).toMatchObject({weak:1,failed:1,total:2,unassigned_good:0});
+ });
+ it('rejects incomplete, oversized, unsafe and nonpublic requests before enqueue',async()=>{
+  const f=fixture();const model=vi.fn(async()=>({response:{eligible:true}}));f.env.AI={run:model} as any;
+  for(const input of [{...idea,proposal:{proposer:'',description:idea.proposal.description}},{...idea,proposal:{...idea.proposal,description:'x'.repeat(3001)}},
+    {...idea,proposal:{...idea.proposal,description:'Test missile guidance from these images.'}}, {...idea,url:'https://user:secret@example.com/data.zip'},{...idea,owner:'other@example.com'}]){
+   expect((await f.request('/mentor-ideas','POST',input)).status).toBe(400);
+  }
+  expect(model).not.toHaveBeenCalled();expect(f.JOBS.send).not.toHaveBeenCalled();
+  const serviceUser=fixture('service');
+  expect((await serviceUser.request('/mentor-ideas','POST',idea)).status).toBe(403);
+  expect(serviceUser.JOBS.send).not.toHaveBeenCalled();
  });
 });

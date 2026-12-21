@@ -129,6 +129,8 @@ export class Trainer extends DurableObject<Env>{
     await this.stop();
     if(state.kind!=='fetch'&&status.status==='completed')this.ctx.waitUntil((async()=>{
      const row=await findRun(this.env,state.runId);
+     if(row?.project_id&&await this.env.DB.prepare("SELECT 1 FROM dataset_projects WHERE id=? AND idea_proposer IS NOT NULL AND current_run_id=? AND stage='completed'").bind(row.project_id,state.runId).first())
+      await this.env.JOBS.send({runId:'mentor-review'}).catch(()=>undefined);
      if(row)await prepareCompletedDeliverables(this.env,row as DeliverableRun,status.result);
     })().catch(()=>console.warn(JSON.stringify({event:'deliverables_export_failed',runId:state.runId}))));
     return;

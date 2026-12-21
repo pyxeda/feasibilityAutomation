@@ -1,3 +1,5 @@
+import {assessMentorScope} from '../services/mentor-ideas';
+import {mentorProposal} from '../../shared/mentor-ideas';
 import {effectiveStaffQuality} from '../repositories/staff-quality';
 import {sourceCitations} from '../adapters/dataset-citations';
 import {pitchStatus} from '../../shared/pitch-status';
@@ -7,6 +9,7 @@ import {DiscussionService} from '../services/discussions';
 import {ResearchService} from '../services/research';
 import {researchBrief} from '../../shared/research';
 import {Hono} from 'hono';
+import {bodyLimit} from 'hono/body-limit';
 import {z} from 'zod';
 import {projectAssignment} from '../../shared/projects';
 import type {AppBindings} from '../types';
@@ -80,6 +83,28 @@ workspace.post('/dataset-literature-preview',async c=>{
  const {url}=z.object({url:z.string().max(2048)}).strict().parse(await c.req.json());
  const svc=new WorkspaceService(c.env);
  return c.json(await svc.locked('dataset-literature:'+c.get('identity').subject,()=>previewDatasetLiterature(url)));
+});
+workspace.post('/mentor-ideas',bodyLimit({maxSize:16*1024,onError:c=>c.json({error:'Idea submission is too large.',requestId:c.get('requestId')},413)}),async c=>{
+ const identity=c.get('identity');
+ if(identity.kind==='service')return fail('User sign-in required.',403);
+ if(c.env.TRAINING_ENABLED!=='true')return fail('Compute runtime is not configured.',503);
+ const body=z.object({url:z.string().trim().url().max(2048),proposal:mentorProposal}).strict().parse(await c.req.json());
+ const {proposal,url}=body;
+ const options={url,subjectArea:'Needs classification',controls:{fetchLimits:{maxDownloadBytes:2147483648,maxImages:2000,maxSeconds:1800}}};
+ const service=new WorkspaceService(c.env);
+ return c.json(await service.idempotent(identity.email,c.req.header('Idempotency-Key'),'mentor-ideas',body,async id=>{
+  const existing=await service.repo.dataset('import-'+id);
+  if(!existing){
+   const source=new URL(options.url);
+   if(source.protocol!=='https:'||source.username||source.password||source.hash||source.port)
+    return fail('Use a public HTTPS dataset URL without credentials or a fragment.',400);
+   const eligible=await assessMentorScope(c.env,proposal.description,source.hostname+source.pathname);
+   if(eligible===null)return fail('The idea eligibility check is unavailable. No run was started; please retry.',503);
+   if(!eligible||!eligible.eligible)return fail('Automated idea checks currently support clearly scoped, non-sensitive image-classification studies. No run was started.',400);
+   options.subjectArea=eligible.category??options.subjectArea;
+  }
+  return service.importURL(options,identity.email,id,proposal);
+ }),202);
 });
 workspace.post('/dataset-imports',async c=>{const service=new WorkspaceService(c.env),input=await c.req.json(),actor=c.get('identity').email;return c.json(await service.idempotent(actor,c.req.header('Idempotency-Key'),'dataset-imports',input,id=>service.importURL(input,actor,id)),202);});
 workspace.post('/fetch-batches',async c=>{const service=new WorkspaceService(c.env),input=await c.req.json(),actor=c.get('identity').email;return c.json(await service.idempotent(actor,c.req.header('Idempotency-Key'),'fetch-batches',input,async id=>{const batch=await service.createBatch(input,actor,id);return {id:batch!.id,status:batch!.status,statusUrl:'/api/fetch-batches/'+id};}),202);});

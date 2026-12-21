@@ -2,7 +2,7 @@ import {readinessLabels,type ReadinessState} from '../../shared/assignment-readi
 import {useState} from 'react';
 import {request,useData} from './api';
 import {workshopStatusLabels,publicationStandard} from '../../shared/workshop-publication';
-export function WorkshopPublication({id}:{id:string}){
+export function WorkshopPublication({id,mentor=false}:{id:string;mentor?:boolean}){
  const [citation,setCitation]=useState<any>(null),[busy,setBusy]=useState(false);
  async function check(){setBusy(true);try{setCitation(await request('/datasets/'+encodeURIComponent(id)+'/source-citations'));}catch{setCitation({status:'unavailable',papers:[]});}finally{setBusy(false);}}
  const [revision,setRevision]=useState(0),[asking,setAsking]=useState(false),[requestError,setRequestError]=useState('');
@@ -31,7 +31,7 @@ export function WorkshopPublication({id}:{id:string}){
  <p><strong>What the Automator needs to verify:</strong> {r.reviewCriterion.nextEvidence}</p>
  </div>}
  {r?.provenance==='verified'&&Array.isArray(r?.workshopIdeas)&&(r.workshopIdeas.length>0||r.ideaCoverage)&&<section aria-label="Workshop research ideas">
- <h3>Workshop research ideas</h3><p className="muted">Proposed experiments using only this dataset, not results or claims of novelty.</p>
+ <h3>{mentor?'Variants to strengthen the mentor’s idea':'Workshop research ideas'}</h3><p className="muted">Proposed experiments using only this dataset, not results or claims of novelty.</p>
  {r.ideaCoverage?.status==='incomplete'&&<p role="status">{r.workshopIdeas.length} of 3 proposals available. The review did not find enough distinct, evidence-grounded proposals.</p>}
  {r.workshopIdeas.map((idea:{title:string;contribution:string;experiment:string;closestPriorIds:string[]},i:number)=><details key={i}>
  <summary>{idea.title}</summary><p>{idea.contribution}</p><p><strong>How to test it:</strong> {idea.experiment}</p>

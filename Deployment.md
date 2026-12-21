@@ -103,3 +103,5 @@ idempotent and keep publishing failures separate from training completion.
 ### Publication review while processing is paused
 
 Do not restore the minute schedule or resume queue delivery as part of a source-paper or publication-policy release. Production is deliberately configured with an empty cron list until bulk processing is explicitly resumed. Verify both the schedule and the queue after rollout. A scoped one-project review must never dispatch the general queue, change the existing technical run, or publish a permissive decision from an unverified result. A verified original publication does not clear third-party input rights.
+
+Apply additive migration 0042 before deploying mentor ideas. Existing dataset-only imports and production scheduler settings are unchanged.

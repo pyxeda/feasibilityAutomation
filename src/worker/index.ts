@@ -1,3 +1,5 @@
+import {advanceMentorReview} from './services/mentor-ideas';
+import {WorkshopPublicationRepository} from './repositories/workshop-publication';
 import {dispatchWorkshopExperiment} from './services/workshop-executor';
 export {WorkshopExecutor} from './services/workshop-executor';
 import {workshopPublication} from './routes/workshop-publication';
@@ -62,8 +64,21 @@ export default {
  async queue(batch:MessageBatch<{runId:string}>,env:Env){
   // Messages only wake the durable pending list; a busy trainer never consumes a job's retry budget.
   const service=new WorkspaceService(env);
-  try{await service.reconcile();for(const message of batch.messages)message.ack();}
-  catch(error){console.error(JSON.stringify({event:'dispatch_reconcile_failed',message:error instanceof Error?error.message:'Unknown'}));for(const message of batch.messages)message.ack();}
+  const mentor=batch.messages.filter(m=>m.body.runId==='mentor-review');
+  const normal=batch.messages.filter(m=>m.body.runId!=='mentor-review');
+  try{if(normal.length)await service.reconcile();for(const m of normal)m.ack();}
+  catch(error){console.error(JSON.stringify({event:'dispatch_reconcile_failed',message:error instanceof Error?error.message:'Unknown'}));for(const m of normal)m.ack();}
+  try{
+   const repo=new WorkshopPublicationRepository(env);
+   const runId=await repo.pendingMentor();
+   if(runId)await advanceMentorReview(env,runId);
+   const pending=await env.DB.prepare(`SELECT 1 FROM dataset_projects p JOIN feasibility_runs r ON r.id=p.current_run_id
+     LEFT JOIN workshop_publication_reviews w ON w.project_id=p.id AND w.run_id=r.id
+     WHERE p.idea_proposer IS NOT NULL AND p.archived_at IS NULL AND p.stage='completed' AND r.job_kind='analysis'
+     AND (w.status IS NULL OR (w.requested_by='mentor-idea' AND w.status IN ('queued','running'))) LIMIT 1`).first();
+   if(pending)await env.JOBS.send({runId:'mentor-review'},{delaySeconds:240});
+   for(const m of mentor)m.ack();
+  }catch{for(const m of mentor)m.retry({delaySeconds:240});}
  },
  async scheduled(event:ScheduledController,env:Env){
   const results=await Promise.allSettled([new WorkspaceService(env).scheduled(new Date(event.scheduledTime)),new ResearchService(env).process(),sendPendingStudyEmails(env),new WorkshopPublicationService(env).process(),dispatchWorkshopExperiment(env)]);
