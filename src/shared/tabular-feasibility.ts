@@ -45,10 +45,13 @@ export type TabularResult={
  gate:{passed:boolean;reasons:string[]};
 };
 const average=(xs:number[])=>xs.reduce((a,b)=>a+b,0)/xs.length;
-function fit(train:Sample[],labels:string[],size:number){
+const quantile=(values:number[],p:number)=>{const i=(values.length-1)*p,k=Math.floor(i);return values[k]+(values[Math.ceil(i)]-values[k])*(i-k);};
+function fit(train:Sample[],labels:string[],size:number,robust:boolean){
  const sums=Array.from({length:size},(_,i)=>train.flatMap(r=>r.values[i]===null?[]:[r.values[i]!]));
  if(sums.some(values=>!values.length))throw new TabularInputError("A training fold has an entirely empty feature. Remove sparse features and retry.");
- const mean=sums.map(average),sd=sums.map((values,i)=>Math.sqrt(average(values.map(x=>(x-mean[i])**2)))||1);
+ const ordered=robust?sums.map(values=>[...values].sort((a,b)=>a-b)):null;
+ const mean=ordered?ordered.map(x=>quantile(x,.5)):sums.map(average);
+ const sd=ordered?ordered.map(x=>(quantile(x,.75)-quantile(x,.25))||1):sums.map((values,i)=>Math.sqrt(average(values.map(x=>(x-mean[i])**2)))||1);
  const scale=(row:Sample)=>row.values.map((x,i)=>x===null?0:(x-mean[i])/sd[i]);
  const classes=labels.map(label=>train.filter(r=>r.label===label).map(scale));
  const centers=classes.map(rows=>Array.from({length:size},(_,i)=>average(rows.map(x=>x[i]))));
@@ -65,7 +68,7 @@ function metrics(rows:Sample[],predict:(row:Sample)=>string,labels:string[]):Tab
  for(let i=0;i<n;i++){const tp=m[i][i],pos=m[i].reduce((a,b)=>a+b,0),pred=m.reduce((total,line)=>total+line[i],0);correct+=tp;recall.push(tp/pos);f1.push((2*tp)/(pred+pos));}
  return {accuracy:correct/rows.length,balancedAccuracy:average(recall),macroF1:average(f1),confusion:m};
 }
-export function evaluateTabular(table:TabularCsv,options:{target:string;features:string[];qualityThreshold?:number;seed?:number}):TabularResult{
+export function evaluateTabular(table:TabularCsv,options:{target:string;features:string[];qualityThreshold?:number;seed?:number;robustScaling?:boolean}):TabularResult{
  const {target,features}=options,seed=options.seed??42,threshold=options.qualityThreshold??.8;
  if(!Number.isInteger(seed)||seed<1||seed>2_147_483_646)throw new TabularInputError("Seed must be a positive 32-bit integer.");
  if(!Number.isFinite(threshold)||threshold<0||threshold>1)throw new TabularInputError("Quality threshold must be between 0 and 1.");
@@ -96,10 +99,10 @@ export function evaluateTabular(table:TabularCsv,options:{target:string;features
   pool.forEach((x,i)=>folds[i%5].push(x));
  }
  const crossValidation=folds.map((validation,i)=>{
-  const {predict}=fit(folds.filter((_,j)=>j!==i).flat(),labels,cols.length);
+  const {predict}=fit(folds.filter((_,j)=>j!==i).flat(),labels,cols.length,options.robustScaling===true);
   const {accuracy,balancedAccuracy,macroF1}=metrics(validation,predict,labels);return {accuracy,balancedAccuracy,macroF1};
  });
- const model=fit(train,labels,cols.length),performance=metrics(held,model.predict,labels),baseline=metrics(held,()=>model.majority,labels);
+ const model=fit(train,labels,cols.length,options.robustScaling===true),performance=metrics(held,model.predict,labels),baseline=metrics(held,()=>model.majority,labels);
  const holdoutSupport=labels.map(label=>({label,count:held.filter(r=>r.label===label).length}));
  const reasons:string[]=[];
  if(held.length<30||holdoutSupport.some(s=>s.count<5))reasons.push("Holdout support is too small for the pilot gate: at least 30 total and 5 per class.");

@@ -1,3 +1,4 @@
+import {queueMentorTabularRevision} from './mentor-tabular-persistence';
 import {reportDraft,uploadTitle} from './report-intake';
 import {resolveZenodoRecord} from '../adapters/public-datasets';
 import {importFailureReason} from '../../shared/import-failures';
@@ -12,7 +13,8 @@ import {AppError} from '../lib/errors';
 import {relevanceReason} from './dataset-preflight';
 import {discoverProjects} from './project-discovery';
 import {findRun,updateRun} from '../repositories/runs';
-import type {MentorProposal} from '../../shared/mentor-ideas';
+import {mentorFeedback,mentorResult,type MentorProposal} from '../../shared/mentor-ideas';
+import {assessMentorScope} from './mentor-ideas';
 export const fail=(message:string,status:400|401|403|404|409|413|503=409):never=>{throw new AppError(status,'workspace_error',message);};
 export function sourceKey(source:Row){return JSON.stringify([source.provider,source.provider==='zip'?new URL(source.repository).href:source.repository,source.revision??'main',source.subset??'']);}
 export function localClock(date:Date,timezone:string){const parts=new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(date);const get=(name:string)=>parts.find(p=>p.type===name)!.value;return {date:`${get('year')}-${get('month')}-${get('day')}`,time:`${get('hour')}:${get('minute')}`};}
@@ -90,6 +92,49 @@ export class WorkspaceService {
  catch{const run=await this.repo.dispatchFailed(runId);if(run?.status==='queued'&&run.dispatch_attempts>=5)await updateRun(this.env,runId,'failed','Could not dispatch the dedicated job after five attempts. Retry manually.');}
  }
 
+ async mentorFeedback(id:string,input:unknown,actor:string,operationId:string){
+ const body=mentorFeedback.parse(input),p=await this.repo.dataset(id);
+ if(!p?.idea_proposer)return fail('Mentor idea not found',404);
+ if(p.created_by!==actor)return fail('Only the submitting account may revisit or accept this idea.',403);
+ const runId=(p.current_run_kind==='mentor_tabular'?'mentor-tabular-':'mentor-revision-')+operationId;
+ if(body.action==='revisit'){
+  const prior=await this.repo.first('SELECT run_id FROM mentor_idea_revisions WHERE run_id=? AND project_id=? AND actor=?',runId,id,actor);
+  if(prior)return {id,runId,status:'queued'};
+ }else if(p.mentor_accepted_run_id===body.runId)return {id,runId:body.runId,status:'accepted'};
+ const verdict=mentorResult(p);
+ if(!verdict||p.current_run_id!==body.runId||p.archived_at||p.mentor_accepted_run_id||p.catalog_decision||p.assigned_to)
+  return fail('There is no current provisional verdict to review. Refresh the project.');
+ if(body.action==='accept'){
+  const now=timestamp(), reason=verdict==='failed'?'The submitter accepted the failed feasibility verdict. See the latest run for the reason.':'The submitter accepted the weak feasibility verdict. See the latest run and publication review for the evidence.';
+  const guard=`id=? AND created_by=? AND current_run_id=? AND updated_at=? AND archived_at IS NULL AND mentor_accepted_run_id IS NULL
+    AND NOT EXISTS(SELECT 1 FROM publication_catalog_decisions d WHERE d.project_id=dataset_projects.id)`;
+  const args=[id,actor,body.runId,p.updated_at];
+  const result=await this.env.DB.batch([
+   this.repo.statement(`INSERT INTO publication_catalog_decisions(project_id,decision,reason,reviewed_at,review_ref)
+    SELECT id,?,?,?,? FROM dataset_projects WHERE ${guard}`,verdict,reason,now,'mentor-accepted:'+body.runId,...args),
+   this.repo.statement(`UPDATE dataset_projects SET mentor_workflow=1,mentor_accepted_run_id=?,updated_at=?
+    WHERE id=? AND created_by=? AND current_run_id=? AND EXISTS(SELECT 1 FROM publication_catalog_decisions d WHERE d.project_id=dataset_projects.id AND d.review_ref=?)`,
+    body.runId,now,id,actor,body.runId,'mentor-accepted:'+body.runId)
+  ]);
+  if(!result[0].meta.changes)return fail('The verdict changed. Refresh and retry.');
+  return {id,runId:body.runId,status:'accepted'};
+ }
+ if(this.env.TRAINING_ENABLED!=='true')return fail('Compute runtime is not configured',503);
+ const comment=body.comment!;
+ const scope=await assessMentorScope(this.env,String(p.mentor_idea)+'\nRevision comment: '+comment,String(p.source_repository));
+ if(scope===null)return fail('The idea eligibility check is temporarily unavailable. No run was started.',503);
+ if(!scope||!scope.eligible)return fail('The revised idea is outside the supported research scope. No run was started.',400);
+ if(p.current_run_kind==='mentor_tabular'){
+  const queued=await queueMentorTabularRevision(this.env,{id:operationId,projectId:id,previousRunId:body.runId,comment,actor});
+  if(!queued)return fail('The verdict changed. Refresh and retry.');
+  return queued;
+ }
+ const sourceAvailable=p.dataset_key&&!p.invalid_result&&await this.env.ARTIFACTS.head(p.dataset_key);
+ const kind=sourceAvailable?'analysis':'fetch';
+ await this.repo.enqueue(p,kind,actor,runId,{},null,'dedicated',{comment,previousRunId:body.runId});
+ // The scoped mentor cron continues during bulk pause.
+ return {id,runId,status:'queued'};
+ }
  async importURL(input:unknown,actor:string,id:string,proposal?:MentorProposal){return this.locked('orchestration',async()=>{
  const config=urlImport.parse(input),url=new URL(config.url);
  if(url.protocol!=='https:'||url.username||url.password||url.hash||(url.port&&url.port!=='443'))return fail('Use a public HTTPS dataset URL without credentials or a fragment',400);

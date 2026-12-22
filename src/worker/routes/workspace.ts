@@ -1,5 +1,7 @@
+import {queueMentorTabular} from '../services/mentor-tabular-persistence';
+import {mentorPublicCsv} from '../services/mentor-tabular';
 import {assessMentorScope} from '../services/mentor-ideas';
-import {mentorProposal} from '../../shared/mentor-ideas';
+import {mentorFeedback,mentorProposal} from '../../shared/mentor-ideas';
 import {effectiveStaffQuality} from '../repositories/staff-quality';
 import {sourceCitations} from '../adapters/dataset-citations';
 import {pitchStatus} from '../../shared/pitch-status';
@@ -57,12 +59,29 @@ workspace.patch('/dashboard/projects/:source/:id/placement',async c=>{
 });
 workspace.get('/dashboard/datasets',async c=>c.json(await new WorkspaceService(c.env).repo.dashboardDatasets(dashboardQuery.parse(c.req.query()))));
 workspace.get('/datasets',async c=>c.json(await new WorkspaceService(c.env).repo.datasets(listQuery.parse(c.req.query()))));
-workspace.get('/datasets/:id',async c=>{const detail=await new WorkspaceService(c.env).repo.detail(c.req.param('id'),z.coerce.number().int().min(1).default(1).parse(c.req.query('page')));if(!detail)return fail('Dataset not found',404);return c.json(detail);});
+workspace.get('/datasets/:id',async c=>{
+ const id=c.req.param('id'),repo=new WorkspaceService(c.env).repo;
+ const detail=await repo.detail(id,z.coerce.number().int().min(1).default(1).parse(c.req.query('page')));
+ if(!detail)return fail('Dataset not found',404);
+ if(!detail.dataset.idea_proposer||detail.dataset.created_by!==c.get('identity').email||c.get('identity').kind==='service')return c.json(detail);
+ const mentorHistory=await repo.all('SELECT run_id,previous_run_id,comment,created_at FROM mentor_idea_revisions WHERE project_id=? ORDER BY created_at DESC,run_id DESC LIMIT 25',id);
+ return c.json({...detail,mentorHistory});
+});
 workspace.get('/datasets/:id/download',async c=>{const p=await new WorkspaceService(c.env).repo.dataset(c.req.param('id'));if(!p?.dataset_key)return fail('Dataset not available',404);const object=await c.env.ARTIFACTS.get(p.dataset_key);if(!object)return fail('Stored dataset is missing',404);return new Response(object.body,{headers:{'Content-Type':'application/zip','Content-Disposition':'attachment; filename="dataset.zip"','Cache-Control':'no-store'}});});
 workspace.get('/datasets/:id/local-runner',async c=>{const detail=await new WorkspaceService(c.env).repo.detail(c.req.param('id'));if(!detail?.dataset.dataset_key)return fail('Dataset not available',404);const snapshot=detail.snapshots.find(s=>s.dataset_key===detail.dataset.dataset_key);return new Response(localKit(detail.dataset,snapshot,c.env.APP_RELEASE_VERSION,detail.runs.find(r=>r.id===detail.dataset.current_run_id)?.config,parseJSON<any>(detail.runs.find(r=>r.id===detail.dataset.current_run_id)?.input_spec).qualityThreshold??detail.dataset.quality_threshold) as Uint8Array<ArrayBuffer>,{headers:{'Content-Type':'application/zip','Content-Disposition':'attachment; filename="feasibility-local-runner.zip"','Cache-Control':'no-store'}});});
+workspace.post('/datasets/:id/mentor-feedback',bodyLimit({maxSize:16*1024,onError:c=>c.json({error:'Feedback is too large.'},413)}),async c=>{
+ const identity=c.get('identity');
+ if(identity.kind==='service')return fail('User sign-in required.',403);
+ const id=c.req.param('id'),body=mentorFeedback.parse(await c.req.json()),service=new WorkspaceService(c.env);
+ const result=await service.idempotent(identity.email,c.req.header('Idempotency-Key'),id+'/mentor-feedback',body,op=>service.mentorFeedback(id,body,identity.email,op));
+ return c.json(result,body.action==='revisit'?202:200);
+});
 workspace.post('/datasets/:id/:action',async c=>{const service=new WorkspaceService(c.env),id=c.req.param('id'),action=c.req.param('action'),actor=c.get('identity').email,body=await c.req.json().catch(()=>({}));const result=await service.idempotent(actor,c.req.header('Idempotency-Key'),id+'/'+action,body,async operationId=>{
  if(action==='mark-good'||action==='undo-quality-override')return service.overrideQuality(id,body,actor,operationId,action==='undo-quality-override');
- if(action==='analyze'||action==='fetch')return service.queue(id,action==='analyze'?'analysis':'fetch',actor,operationId,controls.parse(body));
+ if(action==='analyze'||action==='fetch'){
+  if((await service.repo.dataset(id))?.idea_proposer)return fail('Use the mentor idea panel to start a new round.');
+  return service.queue(id,action==='analyze'?'analysis':'fetch',actor,operationId,controls.parse(body));
+ }
  if(action==='archive'||action==='restore'){if(!await service.repo.archive(id,actor,action==='archive'))return fail('Dataset not found',404);return {id,status:action==='archive'?'archived':'restored'};}
  if(action==='assignment'){const {studentName}=projectAssignment.parse(body);if(!await service.repo.assign(id,actor,studentName))return fail('Dataset not found',404);return {id,status:'completed'};}return fail('Unknown action',404);
  });return c.json(result,action==='analyze'||action==='fetch'?202:200);});
@@ -100,9 +119,10 @@ workspace.post('/mentor-ideas',bodyLimit({maxSize:16*1024,onError:c=>c.json({err
     return fail('Use a public HTTPS dataset URL without credentials or a fragment.',400);
    const eligible=await assessMentorScope(c.env,proposal.description,source.hostname+source.pathname);
    if(eligible===null)return fail('The idea eligibility check is unavailable. No run was started; please retry.',503);
-   if(!eligible||!eligible.eligible)return fail('Automated idea checks currently support clearly scoped, non-sensitive image-classification studies. No run was started.',400);
+   if(!eligible||!eligible.eligible)return fail('This idea is outside the supported non-sensitive research scope. No run was started.',400);
    options.subjectArea=eligible.category??options.subjectArea;
   }
+  if(mentorPublicCsv(url))return queueMentorTabular(c.env,{id,url,actor:identity.email,proposal,subjectArea:options.subjectArea});
   return service.importURL(options,identity.email,id,proposal);
  }),202);
 });

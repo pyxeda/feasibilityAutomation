@@ -1,3 +1,4 @@
+import {dispatchMentorTabular} from './services/mentor-tabular-persistence';
 import {advanceMentorReview} from './services/mentor-ideas';
 import {WorkshopPublicationRepository} from './repositories/workshop-publication';
 import {dispatchWorkshopExperiment} from './services/workshop-executor';
@@ -83,7 +84,7 @@ export default {
  async scheduled(event:ScheduledController,env:Env){
   // The curated mentor submissions must continue while bulk queue delivery is paused.
   if(event.cron==='*/5 * * * *'){
-   const steps=await Promise.allSettled([new WorkspaceService(env).processMentorCompute(),(async()=>{
+   const steps=await Promise.allSettled([new WorkspaceService(env).processMentorCompute(),dispatchMentorTabular(env),(async()=>{
     const runId=await new WorkshopPublicationRepository(env).pendingMentor();
     if(runId)await advanceMentorReview(env,runId);
    })()]);

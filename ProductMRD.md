@@ -69,3 +69,7 @@ The Completed Feasibilities library keeps historical IDs as entered; newly regis
 Search combines title, domain, summary, keywords and resources with novelty-window (TIE months) and target submission deadline filters. Keyword extraction uses the provided report text and metadata, not a network fetch. Updates can append attributed comments. The default group email is link-only; the sender can explicitly include details after previewing recipients and content. This never grants access.
 
 Check Feasibility has a mentor-idea mode for supported public image classification. It records the original hypothesis and credited proposer separately from the signed-in submitter. Global Dashboard search includes the proposer.
+
+### Mentor review rounds
+
+Public mentor submissions accept original research text and a proposer name. Image studies use the existing trainer; bounded direct CSV classification uses the dedicated CSV evaluator with identical five-fold and holdout splits across a baseline and scaling variant. A data URL is evidence, not an instruction or authorization to access private content. Non-final verdicts are listed under Needs publication review. The submitting account can request another round with comments or accept a terminal verdict; the original idea and earlier runs are kept. A Good classification still requires independently verified evidence and the catalog's publication and artifact checks. Arbitrary datasets, grouped/regression pipelines, and arbitrary experimental code are not supported by this release.

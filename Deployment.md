@@ -109,3 +109,5 @@ Apply additive migration 0042 before deploying mentor ideas. Existing dataset-on
 ## Mentor-only dispatch during a bulk pause
 
 The `*/5 * * * *` trigger processes only explicitly submitted mentor ideas. It handles download, analysis handoff, and mentor review. Its dedicated trainer allows one run at a time. Keep the shared queue delivery paused and do not add the old general scheduler. Verify a real mentor run starts and that no unrelated queued work moves. To roll back, remove this trigger before rolling back the Worker: older code handles every trigger as general reconciliation.
+
+Mentor review rounds (0.4.58): apply only additive migration 0043 before promoting the Worker. Keep the existing five-minute mentor-only tick and bulk delivery pause. Rollback is Worker-only: leave the additive migration and any review history intact.

@@ -1,3 +1,4 @@
+import {dispatchMentorTabular} from '../src/worker/services/mentor-tabular-persistence';
 import {automatorProjectCode,projectIdFromAutomatorCode} from '../src/shared/automator-project-code';
 import {WorkshopPublicationRepository} from '../src/worker/repositories/workshop-publication';
 import {describe,it,expect,vi} from 'vitest';
@@ -15,13 +16,13 @@ import {authenticate} from '../src/worker/adapters/cloudflareAccess';
 import {ruleConfig} from '../src/shared/workspace';
 import {localKit} from '../src/worker/services/local-kit';
 import type {AppBindings,Env} from '../src/worker/types';
-function fixture(kind?:'service'){
+function fixture(kind?:'service',email='alice@example.com'){
  const sqlite=new DatabaseSync(':memory:');sqlite.exec('PRAGMA foreign_keys=ON');for(const p of readdirSync('migrations').filter(x=>x.endsWith('.sql')).sort()){sqlite.exec('BEGIN');sqlite.exec(readFileSync('migrations/'+p,'utf8'));sqlite.exec('COMMIT');}
  const DB={prepare(query:string){const stmt=sqlite.prepare(query);let params:unknown[]=[];return {bind(...p:unknown[]){params=p;return this;},async run(){const r=stmt.run(...params as never[]);return {success:true,results:[],meta:{changes:Number(r.changes)}};},async first(){return stmt.get(...params as never[])??null;},async all(){const rows=stmt.all(...params as never[]);return {success:true,results:rows,meta:{changes:Number(sqlite.prepare('SELECT changes() AS n').get()!.n)}};}};},async batch(statements:{all:()=>Promise<unknown>}[]){sqlite.exec('BEGIN');try{const results=[];for(const statement of statements)results.push(await statement.all());sqlite.exec('COMMIT');return results;}catch(error){sqlite.exec('ROLLBACK');throw error;}}};
  const objects=new Map<string,string>();const ARTIFACTS={head:vi.fn(async(key:string)=>objects.has(key)?{size:objects.get(key)!.length,uploaded:new Date('2026-11-01T10:00:00Z')}:null),get:vi.fn(async(key:string)=>objects.has(key)?{size:objects.get(key)!.length,body:new Response(objects.get(key)).body,text:async()=>objects.get(key)}:null)};
  const start=vi.fn(async()=>new Response(null,{status:409})),JOBS={send:vi.fn(async()=>{})};
  const env={DB,ARTIFACTS,JOBS,TRAINER:{idFromName:()=> 'singleton',get:()=>({fetch:start})},TRAINING_ENABLED:'true',APP_RELEASE_VERSION:'test'} as unknown as Env;
- const service=new WorkspaceService(env);const app=new Hono<AppBindings>();app.use('*',async(c,next)=>{c.set('identity',{email:'alice@example.com',displayName:'Alice',subject:'test',kind});await next();});app.onError((e,c)=>c.json({error:e.message},('status' in e?(e as any).status:400)));app.route('/api',workspace);app.route('/api/projects',projects);app.route('/api/feasibility',feasibility);
+ const service=new WorkspaceService(env);const app=new Hono<AppBindings>();app.use('*',async(c,next)=>{c.set('identity',{email,displayName:'Alice',subject:'test',kind});await next();});app.onError((e,c)=>c.json({error:e.message},('status' in e?(e as any).status:400)));app.route('/api',workspace);app.route('/api/projects',projects);app.route('/api/feasibility',feasibility);
  const request=(path:string,method='GET',body?:unknown,key?:string)=>app.request('/api'+path,{method,headers:{'Content-Type':'application/json',...(key?{'Idempotency-Key':key}:{})},body:body===undefined?undefined:JSON.stringify(body)},env);
  const project=async(id='dataset1')=>{const p=await service.repo.insertProject(id,'alice@example.com','Flowers','Plants',{provider:'huggingface',repository:'owner/'+id},{});objects.set('snapshot-'+id,'PKxx');await service.repo.run("UPDATE dataset_projects SET stage='fetched',dataset_key=?,fetched_at=? WHERE id=?",'snapshot-'+id,'2026-11-01T10:00:00Z',id);return (await service.repo.dataset(p.id))!;};
  const interest=()=>service.save('interest','plants',{name:'Plants',terms:['flowers'],sourceIds:['huggingface']},'alice@example.com');
@@ -1123,12 +1124,52 @@ describe('mentor idea feasibility',()=>{
   const claim=await repo.claimMentor(run);expect(claim).toBeTruthy();expect(await repo.claimMentor(run)).toBeNull();
   expect(await repo.claim()).toBeNull();
   await repo.finish(claim!,'needs_review',{rationale:'Baseline only; hypothesis untested.'});
-  expect((await list()).datasets[0]).toMatchObject({dashboard_state:'weak',idea_verdict_reason:'Baseline only; hypothesis untested.'});
+  expect((await list()).datasets[0]).toMatchObject({dashboard_state:'needs_publication_review',idea_verdict_reason:'Baseline only; hypothesis untested.'});
   expect((await f.request('/datasets/'+a.datasetId+'/assignment','POST',{studentName:'Sample Student'})).status).toBe(409);
   await updateRun(f.env,b.runId,'failed','Import unreadable.');
-  expect((await (await f.request('/dashboard/datasets?q=other%20mentor')).json() as any).datasets[0]).toMatchObject({dashboard_state:'failed'});
+  expect((await (await f.request('/dashboard/datasets?q=other%20mentor')).json() as any).datasets[0]).toMatchObject({dashboard_state:'needs_publication_review'});
   const overview=await (await f.request('/dashboard')).json() as any;
-  expect(overview.rows.find((x:any)=>x.subject==='Needs classification')).toMatchObject({weak:1,failed:1,total:2,unassigned_good:0});
+  expect(overview.rows.find((x:any)=>x.subject==='Needs classification')).toMatchObject({needs_publication_review:2,weak:0,failed:0,total:2,unassigned_good:0});
+ });
+ it('preserves the original proposal, records revisions once, and classifies only after acceptance',async()=>{
+  const f=fixture();f.env.AI={run:vi.fn(async()=>({response:{eligible:true}}))} as any;
+  const original=await (await f.request('/mentor-ideas','POST',idea,'lifecycle')).json() as any;
+  const id=original.datasetId, path='/datasets/'+id+'/mentor-feedback';
+  await updateRun(f.env,original.runId,'failed','Upstream dataset unavailable.');
+  const draft={runId:original.runId,action:'revisit',comment:'Please retry the verified public archive and review the held-out split.'};
+  expect((await f.request('/datasets/'+id+'/fetch','POST',{})).status).toBe(409);
+  const a=await f.request(path,'POST',draft,'round2');expect(a.status).toBe(202);const next=await a.json() as any;
+  expect(await (await f.request(path,'POST',draft,'round2')).json()).toEqual(next);
+  expect((await f.request(path,'POST',{runId:original.runId,action:'accept'})).status).toBe(409);
+  expect(await f.service.repo.dataset(id)).toMatchObject({mentor_idea:idea.proposal.description,current_run_id:next.runId});
+  const detail=await (await f.request('/datasets/'+id)).json() as any;
+  expect(detail.mentorHistory).toEqual([expect.objectContaining({run_id:next.runId,previous_run_id:original.runId,comment:draft.comment})]);
+  await updateRun(f.env,next.runId,'failed','Still unavailable.');
+  const before=await (await f.request('/dashboard/datasets?q=Mentor')).json() as any;
+  expect(before.datasets[0].dashboard_state).toBe('needs_publication_review');
+  await expect(f.service.mentorFeedback(id,{runId:next.runId,action:'accept'},'other@example.com','other')).rejects.toMatchObject({status:403});
+  const accept={runId:next.runId,action:'accept'};
+  expect((await f.request(path,'POST',accept,'final')).status).toBe(200);
+  expect((await f.request(path,'POST',accept,'final')).status).toBe(200);
+  expect((await f.request(path,'POST',{...draft,runId:next.runId})).status).toBe(409);
+  expect(await f.service.repo.dataset(id)).toMatchObject({catalog_decision:'failed',mentor_accepted_run_id:next.runId});
+  expect((await (await f.request('/dashboard/datasets?q=Mentor')).json() as any).datasets[0].dashboard_state).toBe('failed');
+ });
+ it('queues supported non-image CSV input without routing it to the image trainer',async()=>{
+  const f=fixture();f.env.AI={run:vi.fn(async()=>({response:{eligible:true}}))} as any;
+  const r=await f.request('/mentor-ideas','POST',{url:'https://github.com/sample/project/blob/main/data.csv',proposal:{proposer:'CSV Mentor',description:'Compare classification of non-sensitive sample labels.\nTarget: category\nFeatures: magnitude\nIndependent rows: yes'}},'csv');
+  expect(r.status).toBe(202);const payload=await r.json() as any;
+  expect(await f.service.repo.dataset(payload.datasetId)).toMatchObject({current_run_kind:'mentor_tabular',mentor_workflow:1});
+  expect(await f.service.repo.pendingMentorCompute()).toBeNull();
+  const csv='magnitude,category\n'+Array.from({length:100},(_,i)=>i+','+(i<50?'left':'right')).join('\n');
+  const get=vi.fn(async()=>new Response(csv,{headers:{'Content-Type':'text/csv'}}));
+  vi.stubGlobal('fetch',get);
+  try {expect(await dispatchMentorTabular(f.env)).toMatchObject({id:payload.runId,status:'completed'});}
+  finally{vi.unstubAllGlobals();}
+  expect(get).toHaveBeenCalledWith('https://raw.githubusercontent.com/sample/project/main/data.csv',expect.objectContaining({redirect:'error'}));
+  expect(await f.service.repo.dataset(payload.datasetId)).toMatchObject({mentor_measured_verdict:'weak'});
+  expect(JSON.parse((await f.service.repo.first('SELECT result FROM feasibility_runs WHERE id=?',payload.runId))!.result).evidence).toMatchObject({holdoutRows:20,crossValidation:expect.any(Array),testedVariant:{deltaBalancedAccuracy:expect.any(Number)}});
+  expect((await f.request('/datasets/'+payload.datasetId+'/mentor-feedback','POST',{runId:payload.runId,action:'revisit',comment:'Use the documented group split before calculating accuracy.'},'csv-retry')).status).toBe(202);
  });
  it('rejects incomplete, oversized, unsafe and nonpublic requests before enqueue',async()=>{
   const f=fixture();const model=vi.fn(async()=>({response:{eligible:true}}));f.env.AI={run:model} as any;
