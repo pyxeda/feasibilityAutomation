@@ -1,3 +1,4 @@
+import {retryTiming} from '../../shared/run-retry';
 import {MentorIdea} from './MentorIdea';
 import {mentorResult} from '../../shared/mentor-ideas';
 import {TIESummary} from './ProjectTIE';
@@ -23,7 +24,8 @@ export function DatasetDetail({id,query=''}:{id:string;query?:string}){
  const [pollActive,setPollActive]=useState(false);
  const {data,error:loadError}=useData('/datasets/'+encodeURIComponent(id)+'?page='+page,revision,pollActive);const p=data?.dataset;
  useEffect(()=>{if(p)setStudentName(p.assigned_to??'');},[p?.id,p?.assigned_to]);
- useEffect(()=>{if(p)setPollActive(['fetch_queued','fetching','analysis_queued','analyzing'].includes(p.stage)||!!p.idea_proposer&&p.stage==='completed'&&!mentorResult(p));},[p?.stage,p?.idea_proposer,p?.publication_review_status,p?.catalog_decision,p?.mentor_measured_verdict]);
+ const retryPending=!!p?.idea_proposer&&!p.archived_at&&!p.mentor_accepted_run_id&&!p.catalog_decision&&!p.assigned_to&&!!retryTiming(data?.runs?.find((r:RecordData)=>r.id===p.current_run_id)??{});
+ useEffect(()=>{if(p)setPollActive(retryPending||['fetch_queued','fetching','analysis_queued','analyzing'].includes(p.stage)||!!p.idea_proposer&&p.stage==='completed'&&!mentorResult(p));},[p?.stage,p?.idea_proposer,p?.publication_review_status,p?.catalog_decision,p?.mentor_measured_verdict,retryPending]);
  async function act(path:string,body:unknown={},method='POST'){setBusy(true);setError('');setMessage('');try{await request(path,method,body);setMessage('Saved.');setEditing(null);setRevision(n=>n+1);}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
  if(!p)return <><a href="#datasets">← Datasets</a><Notice error={loadError}/>{!loadError&&<Empty>Loading…</Empty>}</>;
  const active=['fetch_queued','fetching','analysis_queued','analyzing'].includes(p.stage),disabled=active||!!p.archived_at||!p.dataset_key||!!p.invalid_result;

@@ -30,7 +30,10 @@ export async function runMentorTabular(source:string,idea:string,download:typeof
  if(/\b(?:patient|geographic|chronological|temporal|time series|grouped|longitudinal|repeated measures|regression|forecasting)\b/i.test(idea))
   return weak('This idea requires a different task or evaluation split than the independent-row classification runner.');
  try{
-  const response=await download(url.href,{redirect:'error',signal:AbortSignal.timeout(12000),headers:{Accept:'text/csv,text/plain,application/octet-stream'}});
+  let response:Response;
+  try{response=await download(url.href,{redirect:'error',signal:AbortSignal.timeout(12000),headers:{Accept:'text/csv,text/plain,application/octet-stream'}});}
+  catch(e){return failed(e instanceof Error&&e.name==='TimeoutError'?'The public CSV download timed out.':'The public CSV could not be downloaded.');}
+  if(response.status===408||response.status===429||response.status>=500)return failed('The public CSV provider is temporarily unavailable.');
   if(!response.ok||!response.body)return failed('The public CSV could not be downloaded.');
   const size=response.headers.get('Content-Length'), type=response.headers.get('Content-Type')??'';
   if(size!==null&&(!/^\d+$/.test(size)||Number(size)>TABULAR_LIMITS.bytes))return failed('The CSV exceeds the 750 KB baseline limit.');

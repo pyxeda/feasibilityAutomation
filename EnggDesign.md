@@ -62,3 +62,5 @@ Profile advice is computed from a bounded browser inventory and sampled annotati
 The named `HiveDatasetReader` Service Binding entrypoint provides read-only dataset metadata and the dashboard’s assigned and unassigned Good projects. It reuses the dashboard inventory to include staff studies and collapse linked studies into their dataset rows. Hive keeps its own project permissions. The entrypoint returns assigned status without naming assignees, and keeps artifact keys and raw run results in Feasibility.
 
 A mentor-requested run owns a separate project even when its source is already registered. The normal bounded fetch/analysis runs first, then a scoped queue review checks exact-source provenance and proposes variants without treating them as tested.
+
+Automatic retries atomically clone the current failed run's exact input and configuration, keep ownership and audit history, and never revive decided, assigned, archived or superseded projects. Bulk scheduling is unchanged.

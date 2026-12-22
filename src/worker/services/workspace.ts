@@ -1,3 +1,5 @@
+import {requeueRecoverableRuns} from './run-retry';
+import {retryTiming} from '../../shared/run-retry';
 import {queueMentorTabularRevision} from './mentor-tabular-persistence';
 import {reportDraft,uploadTitle} from './report-intake';
 import {resolveZenodoRecord} from '../adapters/public-datasets';
@@ -91,6 +93,7 @@ export class WorkspaceService {
  if(this.env.TRAINING_ENABLED!=='true')return;
  await this.locked('mentor-followups',()=>this.followups(true));
  for(const run of await this.repo.abandonedMentorClaims())await updateRun(this.env,run.id,'failed','Mentor job startup was interrupted. Retry manually.');
+ await requeueRecoverableRuns(this.env,true);
  const pending=await this.repo.pendingMentorCompute();
  if(pending)await this.startDedicated(String(pending.id),'mentor-on-demand');
  }
@@ -112,6 +115,7 @@ export class WorkspaceService {
  const verdict=mentorResult(p);
  if(!verdict||p.current_run_id!==body.runId||p.archived_at||p.mentor_accepted_run_id||p.catalog_decision||p.assigned_to)
   return fail('There is no current provisional verdict to review. Refresh the project.');
+ if(p.stage==='failed'&&retryTiming(await findRun(this.env,body.runId)??{}))return fail('The Automator will retry this recovery automatically.');
  if(body.action==='accept'){
   const now=timestamp(), reason=verdict==='failed'?'The submitter accepted the failed feasibility verdict. See the latest run for the reason.':'The submitter accepted the weak feasibility verdict. See the latest run and publication review for the evidence.';
   const guard=`id=? AND created_by=? AND current_run_id=? AND updated_at=? AND archived_at IS NULL AND mentor_accepted_run_id IS NULL
@@ -249,7 +253,7 @@ export class WorkspaceService {
  try{await this.stepBatch(b);}catch(error){await this.repo.activity(b.id,'system','batch_step_delayed',{error:error instanceof Error?error.message:'Batch processing unavailable'},'failed');}
  }});}finally{await this.dispatch();}}
  async scheduled(now=new Date()){
- try{await this.reconcile();}catch(error){console.error(JSON.stringify({event:'workspace_reconcile_failed',message:error instanceof Error?error.message:'Unknown'}));}
+ try{if(this.env.TRAINING_ENABLED==='true')await requeueRecoverableRuns(this.env,false);await this.reconcile();}catch(error){console.error(JSON.stringify({event:'workspace_reconcile_failed',message:error instanceof Error?error.message:'Unknown'}));}
  for(const raw of await this.repo.settings('rule')){const {id,...fields}=raw;const rule=ruleConfig.parse(fields);if(rule.enabled&&(!rule.startsOn||localClock(now,rule.timezone).date>=rule.startsOn)&&localClock(now,rule.timezone).time>=rule.time){try{await this.executeRule(id as string,'automation:'+id,now);}catch(error){await this.repo.activity(id as string,'system','automation_failed',{error:error instanceof Error?error.message:'Unknown'},'failed');}}}
  }
  async seed(){return this.locked('orchestration',async()=>{for(const p of await this.repo.sourceProjects())await this.repo.seedRegistry(sourceKey(parseJSON(p.source_spec)),p.id);await this.migrateUploads();await this.migrateSnapshots();});}

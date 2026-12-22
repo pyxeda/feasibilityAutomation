@@ -113,3 +113,5 @@ The `*/5 * * * *` trigger processes only explicitly submitted mentor ideas. It h
 Mentor review rounds (0.4.58): apply only additive migration 0043 before promoting the Worker. Keep the existing five-minute mentor-only tick and bulk delivery pause. Rollback is Worker-only: leave the additive migration and any review history intact.
 
 Public image import runs in the pinned `Trainer.images.importer` container. Rebuild it from the existing amd64 screening image with the verified ingest overlay when changing public fetch normalization. Existing analysis image variants remain unchanged. The scoped mentor poll continues independently of the bulk delivery pause.
+
+Before publishing a mentor experiment image, run the no-network compact comparison fixture through the built container's real runner; importing the HTTP server alone does not exercise lazy dependencies.

@@ -100,3 +100,5 @@ New uploads queue a link-only notice for the configured group and dispatch it in
 The Completed Feasibilities Date added range uses the UTC date first recorded for the study, not the date it was edited. Both endpoints are inclusive; either may be blank. More filters contains assignment, classification, deadlines, and novelty filters.
 
 For mentor ideas, a baseline score is not a publication outcome. Weak may mean the specific idea is untested or there is insufficient evidence. Open the project and read Publication case. Failed may mean fetch or analysis failed.
+
+Mentor studies automatically retry eligible infrastructure failures twice (after one minute, then five minutes, picked up by the mentor tick). Run history retains each attempt. Invalid input, blocked sources and configured budget exhaustion are not blindly retried.

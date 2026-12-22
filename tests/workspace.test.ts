@@ -1,3 +1,4 @@
+import {requeueRecoverableRuns} from '../src/worker/services/run-retry';
 import {dispatchMentorTabular} from '../src/worker/services/mentor-tabular-persistence';
 import {automatorProjectCode,projectIdFromAutomatorCode} from '../src/shared/automator-project-code';
 import {WorkshopPublicationRepository} from '../src/worker/repositories/workshop-publication';
@@ -1101,6 +1102,38 @@ describe('mentor idea feasibility',()=>{
   await f.service.processMentorCompute();
   expect(f.start).toHaveBeenCalledTimes(1);
   expect(JSON.parse((f.start.mock.calls as unknown as [string,{body:string}][])[0][1].body)).toEqual({runId:'analysis-'+mentor.runId});
+ });
+ it('automatically retries a recoverable mentor experiment twice without replaying a permanent or bulk failure',async()=>{
+  const f=fixture();const url='https://huggingface.co/datasets/example/flowers';
+  const proposal={proposer:'Mentor',description:'Compare compact models on flower photographs.'};
+  const m=await f.service.importURL({url},'alice@example.com','retry-study',proposal);
+  const permanent=await f.service.importURL({url},'alice@example.com','bad-study',proposal);
+  const bulk=await f.service.importURL({url},'alice@example.com','bad-bulk');
+  const cfg={trainingProtocol:'feature-screen-v1',mentorExperiments:['compact-image'],maxRunSeconds:1800};
+  const input={datasetKey:'runs/data/dataset.zip',limits:{maxSnapshotBytes:2147483648},qualityThreshold:.8};
+  const t=Date.now(),older=new Date(t-10*60_000).toISOString();
+  await f.service.repo.run("UPDATE feasibility_runs SET job_kind='analysis',config=?,input_spec=?,auto_analyze=0 WHERE id=?",JSON.stringify(cfg),JSON.stringify(input),m.runId);
+  await f.service.repo.run("UPDATE dataset_projects SET dataset_key=? WHERE id=?",input.datasetKey,m.datasetId);
+  await updateRun(f.env,m.runId,'failed',"No module named 'time_budget'");
+  await updateRun(f.env,permanent.runId,'failed','Provider returned HTTP 404');
+  await updateRun(f.env,bulk.runId,'failed','Provider returned HTTP 503');
+  await f.service.repo.run("UPDATE feasibility_runs SET finished_at=? WHERE status='failed'",older);
+  expect(await requeueRecoverableRuns(f.env,true,t)).toBe(1);
+  expect(await requeueRecoverableRuns(f.env,true,t)).toBe(0);
+  const first='auto-retry-1-'+m.runId,second='auto-retry-2-'+m.runId;
+  expect(await f.service.repo.first('SELECT * FROM feasibility_runs WHERE id=?',first)).toMatchObject({owner:'alice@example.com',job_kind:'analysis',status:'queued',parent_run_id:m.runId,input_spec:JSON.stringify(input),config:JSON.stringify(cfg)});
+  expect(await f.service.repo.dataset(m.datasetId)).toMatchObject({current_run_id:first,stage:'analysis_queued',dataset_key:input.datasetKey,created_by:'alice@example.com'});
+  await updateRun(f.env,first,'failed','Job container stopped unexpectedly');
+  await f.service.repo.run("UPDATE feasibility_runs SET finished_at=? WHERE id=?",new Date(t-60_000).toISOString(),first);
+  expect(await requeueRecoverableRuns(f.env,true,t)).toBe(0);
+  await f.service.repo.run("UPDATE feasibility_runs SET finished_at=? WHERE id=?",older,first);
+  expect(await requeueRecoverableRuns(f.env,true,t)).toBe(1);
+  await updateRun(f.env,second,'failed','Job container stopped unexpectedly');
+  await f.service.repo.run("UPDATE feasibility_runs SET finished_at=? WHERE id=?",older,second);
+  expect(await requeueRecoverableRuns(f.env,true,t)).toBe(0);
+  expect(await f.service.repo.dataset(permanent.datasetId)).toMatchObject({stage:'failed'});
+  expect(await f.service.repo.dataset(bulk.datasetId)).toMatchObject({stage:'failed'});
+  expect((await f.service.repo.first("SELECT count(*) n FROM project_audit WHERE project_id=? AND action='automatic_retry_queued'",m.datasetId))?.n).toBe(2);
  });
  const idea={url:'https://huggingface.co/datasets/test/flower-pictures',proposal:{proposer:'  Mentor Name  ',description:'Compare classification of flower photographs grouped by camera.'}};
  it('keeps two ideas on one public dataset distinct and finds the author and current outcome',async()=>{
