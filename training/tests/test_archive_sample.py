@@ -3,7 +3,7 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from PIL import Image
 from archive_sample import sample_zip
-from fetcher import parquet_rows,normalize_rows
+from fetcher import parquet_rows,normalize_rows,folder_rows
 from engine import safe_extract
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -53,6 +53,40 @@ class ArchiveSamplingTests(unittest.TestCase):
                 for c in ['a','b']:
                     for i in range(10):z.writestr(f'{c}/{i}.png',png(i))
             with self.assertRaisesRegex(ValueError,'conflicting'):sample_zip(src,root/'out',{'maxImages':20},{},lambda *a,**k:None)
+    def test_conflicting_pixels_are_quarantined_refilled_and_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);src=root/'mixed.zip'
+            with zipfile.ZipFile(src,'w') as z:
+                for c,base in [('a',10),('b',50)]:
+                    z.writestr(f'{c}/a-conflict.png',png(8))
+                    z.writestr(f'{c}/b-conflict.png',png(8))
+                    for i in range(10):z.writestr(f'{c}/unique-{i}.png',png(base+i))
+            p={};events=[]
+            rows,_=sample_zip(src,root/'sample',{'maxImages':20},p,lambda x,**kw:events.append((x,kw)))
+            self.assertEqual(len(rows),20)
+            self.assertEqual(p['conflictingLabelRepair']['groups'],1)
+            self.assertGreaterEqual(p['conflictingLabelRepair']['samplesExcluded'],2)
+            self.assertEqual(set(p['conflictingLabelRepair']['excludedByCategory']),{'a','b'})
+            self.assertTrue(all(Path(r['path']).read_bytes()!=png(8) for r in rows))
+            self.assertTrue(any(k=='warning' and 'labels were not guessed' in v['message'] for k,v in events))
+            r=normalize_rows(rows,root/'out',{'maxImages':20},p,lambda *a,**k:None)
+            with zipfile.ZipFile(root/'out'/'dataset.zip') as z:
+                self.assertEqual(json.loads(z.read('_feasibility_source.json'))['conflictingLabelRepair']['groups'],1)
+            self.assertEqual(r['imageCount'],20)
+
+    def test_public_folder_uses_the_same_cleanup(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            for c,base in [('a',10),('b',50)]:
+                (root/c).mkdir()
+                (root/c/'conflict.png').write_bytes(png(9))
+                for i in range(10):(root/c/f'{i}.png').write_bytes(png(base+i))
+            rows,_=folder_rows(root,{'maxImages':22})
+            self.assertEqual(len(rows),22)
+            result=normalize_rows(rows,root/'out',{'maxImages':22},{},lambda *a,**k:None)
+            self.assertEqual(result['imageCount'],20)
+            self.assertEqual(result['provenance']['conflictingLabelRepair']['samplesExcluded'],2)
+
     def test_csv_conflicts_ambiguity_and_symlinks_are_rejected(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);src=self.fixture(root,True)

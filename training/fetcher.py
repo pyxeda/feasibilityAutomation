@@ -78,7 +78,7 @@ class Downloader:
 
 def normalize_rows(rows,output,limits,provenance,emit):
     """Validate pixels, deduplicate, then sample equally by category if requested cap binds."""
-    unique={}; rejected=0;expanded=0
+    unique={}; observed={}; conflicts=set(); rejected=0;expanded=0
     Image.MAX_IMAGE_PIXELS=40_000_000
     for row in rows:
         try:
@@ -87,16 +87,25 @@ def normalize_rows(rows,output,limits,provenance,emit):
                 image=ImageOps.exif_transpose(image).convert('RGB')
                 digest=hashlib.sha256(str(image.size).encode()+image.tobytes()).hexdigest()
         except Exception:rejected+=1;continue
+        label=row['category'];observed.setdefault(digest,Counter())[label]+=1
+        if digest in conflicts:continue
         if digest in unique:
-            if unique[digest]['category']!=row['category']:raise ValueError('Identical image has conflicting labels')
+            if unique[digest]['category']!=label:
+                conflicts.add(digest);unique.pop(digest)
             continue
         expanded+=Path(row['path']).stat().st_size
         if expanded>limits.get('maxExtractedBytes',MAX_EXTRACTED_BYTES):raise ValueError('Decoded dataset file budget exceeds configured extracted-byte limit')
         unique[digest]={**row,'sha256':digest}
+    if conflicts:
+        excluded=Counter()
+        for digest in conflicts:excluded.update(observed[digest])
+        repair={'policy':'exclude all observed copies of exact decoded images with inconsistent labels','groups':len(conflicts),'samplesExcluded':sum(excluded.values()),'excludedByCategory':dict(sorted(excluded.items()))}
+        provenance['conflictingLabelRepair']=repair
+        emit('warning',message='Excluded exact decoded-image groups with conflicting category labels; labels were not guessed',**repair)
     groups={}
     for row in unique.values():groups.setdefault(row['category'],[]).append(row)
     counts={c:len(v) for c,v in groups.items()}
-    if len(groups)<2 or min(counts.values(),default=0)<10:raise ValueError('Fetched dataset requires at least two categories and ten unique decodable images per category')
+    if len(groups)<2 or (conflicts and any(c not in groups for v in observed.values() for c in v)) or min(counts.values(),default=0)<10:raise ValueError('Fetched dataset requires at least two categories and ten unique decodable images per category after label cleanup')
     if len(groups)>1000:raise ValueError('V1 supports at most 1000 categories to bound cross-validation metric size')
     selected=list(unique.values());sampling=None
     if len(selected)>limits['maxImages']:
@@ -131,7 +140,7 @@ def normalize_rows(rows,output,limits,provenance,emit):
 
 
 def folder_rows(root,limits=None):
-    rows,info=inspect_dataset(root,limits)
+    rows,info=inspect_dataset(root,limits,preserve_for_public_normalization=True)
     return rows,info['existingSplits']
 
 
@@ -288,6 +297,8 @@ def fetch_dataset(payload,work,emit):
     result=normalize_rows(rows,output,limits,provenance,emit)
     if any(provenance.get(k) for k in ('archiveSampling','parquetSampling','repositorySampling')):
         result['warnings'].append('Only selected image pixels are validated; source sampling and label provenance are recorded')
+    if repair:=provenance.get('conflictingLabelRepair'):
+        result['warnings'].append(f"Excluded {repair['samplesExcluded']} observed samples in {repair['groups']} contradictory-label groups before train/test splitting; no labels were guessed")
     result['downloadBytes']=fetch.total;result['elapsedSeconds']=time.monotonic()-fetch.started
     usage=resource.getrusage(resource.RUSAGE_SELF)
     result['resourceUsage']={'cpuSeconds':usage.ru_utime+usage.ru_stime,'peakMemoryBytes':usage.ru_maxrss*(1 if sys.platform=='darwin' else 1024)}

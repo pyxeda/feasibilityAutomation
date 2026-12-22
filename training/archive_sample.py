@@ -93,30 +93,54 @@ def sample_zip(source, target, limits, provenance, emit):
         if len(groups)>1000:raise ValueError('V1 supports at most 1000 categories')
         quota=min(limits['maxImages']//len(groups),min(map(len,groups.values())))
         if quota<10:raise ValueError('Each category needs ten images within the configured sample cap')
-        rng=random.Random(42);rows=[];hashes={};written=0;rejected=0;duplicates=0;scanned=0
-        Image.MAX_IMAGE_PIXELS=40_000_000
+        rng=random.Random(42);rows={};hashes={};written=0;read_bytes=0;rejected=0;scanned=0
+        kept=Counter()
+        conflicts=set();conflict_samples=Counter();observed=defaultdict(Counter)
+        queues={}
         for label in sorted(groups):
-            names=sorted(groups[label]);rng.shuffle(names);kept=0
-            for name in names:
-                if kept>=quota:break
-                info=members[name];scanned+=1
-                if info.file_size>100*1024**2:raise ValueError('Image exceeds 100 MiB per-file limit')
-                if info.file_size+written>safety['maxExtractedBytes']:raise ValueError('Selected images exceed extraction limit')
-                if info.file_size>max(0,shutil.disk_usage(target).free-512*1024**2):raise ValueError('Insufficient container disk for selected images')
-                data=archive.read(info)
-                try:
-                    with Image.open(io.BytesIO(data)) as im:
-                        if im.width*im.height>40_000_000:raise ValueError('Image pixel limit exceeded')
-                        im=ImageOps.exif_transpose(im).convert('RGB');digest=hashlib.sha256(str(im.size).encode()+im.tobytes()).hexdigest()
-                except Exception:rejected+=1;continue
-                if digest in hashes:
-                    if hashes[digest]!=label:raise ValueError('Identical decoded image occurs under conflicting category labels')
-                    duplicates+=1;continue
-                hashes[digest]=label
-                path=target/f'{len(rows):08d}.image';path.write_bytes(data);written+=len(data);kept+=1
-                rows.append({'path':str(path),'category':label})
-            if kept<10:raise ValueError(f'Each category needs ten unique decodable images; {label} has {kept}')
+            names=sorted(groups[label]);rng.shuffle(names);queues[label]=iter(names)
+        Image.MAX_IMAGE_PIXELS=40_000_000
+        while True:
+            progressed=False
+            for label,names in queues.items():
+                for name in names if kept[label]<quota else ():
+                    progressed=True
+                    info=members[name];scanned+=1
+                    if info.file_size>100*1024**2:raise ValueError('Image exceeds 100 MiB per-file limit')
+                    read_bytes+=info.file_size
+                    if read_bytes>safety['maxExtractedBytes']:raise ValueError('Selected images exceed extraction limit')
+                    if info.file_size>max(0,shutil.disk_usage(target).free-512*1024**2):raise ValueError('Insufficient container disk for selected images')
+                    data=archive.read(info)
+                    try:
+                        with Image.open(io.BytesIO(data)) as im:
+                            if im.width*im.height>40_000_000:raise ValueError('Image pixel limit exceeded')
+                            im=ImageOps.exif_transpose(im).convert('RGB');digest=hashlib.sha256(str(im.size).encode()+im.tobytes()).hexdigest()
+                    except Exception:rejected+=1;continue
+                    observed[digest][label]+=1
+                    if digest in conflicts:
+                        conflict_samples[label]+=1;continue
+                    if digest in hashes:
+                        earlier=hashes[digest]
+                        if earlier==label:continue
+                        conflicts.add(digest);conflict_samples.update(observed[digest])
+                        if previous:=rows.pop(digest,None):
+                            previous_path=Path(previous['path']);written-=previous_path.stat().st_size
+                            previous_path.unlink();kept[earlier]-=1
+                        continue
+                    hashes[digest]=label
+                    path=target/f'{scanned:08d}.image';path.write_bytes(data);written+=len(data);kept[label]+=1
+                    rows[digest]={'path':str(path),'category':label}
+                    if kept[label]>=quota:break
+            if not progressed:break
+        rows=list(rows.values())
+        if conflicts:
+            repair={'policy':'exclude all observed copies of exact decoded images with inconsistent labels','groups':len(conflicts),'samplesExcluded':sum(conflict_samples.values()),'excludedByCategory':dict(sorted(conflict_samples.items()))}
+            provenance['conflictingLabelRepair']=repair
+            emit('warning',message='Excluded exact decoded-image groups with conflicting category labels; labels were not guessed',**repair)
+        for label in queues:
+            if kept[label]<10:
+                raise ValueError(f'Each category needs ten unique decodable images after conflicting-label repair; {label} has {kept[label]}')
         splits=[] if provenance.get("sourcePartition") else sorted({p for n in images for p in PurePosixPath(n).parts[:-1] if SPLIT.fullmatch(p)})
-        provenance['archiveSampling']={'method':'seeded per-class sampling before extraction','seed':42,'sourceImageCount':len(images),'sourceCategoryCounts':{c:len(v) for c,v in groups.items()},'selectedImages':len(rows),'decodedCandidates':scanned,'extractedBytes':written,'labelManifests':manifests,'unlabeledImagesSkipped':len(images)-len(labels),'rejectedImages':rejected,'duplicatesRemoved':duplicates,'validationScope':'Selected sample; unselected image pixels are not validated'}
+        provenance['archiveSampling']={'method':'seeded per-class sampling before extraction','seed':42,'sourceImageCount':len(images),'sourceCategoryCounts':{c:len(v) for c,v in groups.items()},'selectedImages':len(rows),'decodedCandidates':scanned,'extractedBytes':written,'labelManifests':manifests,'unlabeledImagesSkipped':len(images)-len(labels),'rejectedImages':rejected,'duplicatesRemoved':sum(sum(v.values())-1 for d,v in observed.items() if d not in conflicts),'validationScope':'Selected sample; unselected image pixels are not validated'}
         emit('archive_sampled',**provenance['archiveSampling'])
         return rows,splits

@@ -10,7 +10,7 @@ export class Trainer extends DurableObject<Env>{
  async ready(kind:'fetch'|'analysis'='analysis',recovery=false,economy=false,instance:'standard-2'|'standard-4'='standard-4',screening=false,singlepass=false,continuation=false){
   const container=this.ctx.container!;
   // Only the fixed public-source importer requires Internet. Uploaded dataset code is never executed.
-  if(!container.running)container.start({image:continuation?container.images.continuation:singlepass?container.images.singlepass:screening?container.images.screening:economy?container.images.economy:recovery?container.images.recovery:container.images.base,instance,enableInternet:kind==='fetch'});
+  if(!container.running)container.start({image:kind==='fetch'&&container.images.importer?container.images.importer:continuation?container.images.continuation:singlepass?container.images.singlepass:screening?container.images.screening:economy?container.images.economy:recovery?container.images.recovery:container.images.base,instance,enableInternet:kind==='fetch'});
   await container.setInactivityTimeout(180000);
   const port=container.getTcpPort(8080),until=Date.now()+180000;
   let error='No response';

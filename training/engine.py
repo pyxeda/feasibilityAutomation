@@ -84,7 +84,7 @@ def safe_extract(source: Path, target: Path, limits=None):
         archive.extractall(target)
 
 
-def inspect_dataset(root: Path, limits=None):
+def inspect_dataset(root: Path, limits=None, *, preserve_for_public_normalization=False):
     limits=validate_data_limits(limits)
     from PIL import Image, ImageOps
     Image.MAX_IMAGE_PIXELS = 40_000_000
@@ -117,7 +117,7 @@ def inspect_dataset(root: Path, limits=None):
                 digest = hashlib.sha256(str(image.size).encode() + image.tobytes()).hexdigest()
         except Exception as exc:
             rejected.append({'path':str(path.relative_to(root)), 'reason':str(exc)[:200]}); continue
-        if digest in hashes:
+        if digest in hashes and not preserve_for_public_normalization:
             previous = hashes[digest]
             if previous['category'] != category: raise ValueError('Identical decoded image occurs under conflicting category labels')
             duplicates.append(str(path.relative_to(root))); continue

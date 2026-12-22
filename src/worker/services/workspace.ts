@@ -55,9 +55,16 @@ export class WorkspaceService {
  return this.queue(p.id,'analysis',actor,operationId,controls.parse(input),null,'pool',runId);
  }
  async retryImport(runId:string,input:unknown,actor:string,operationId:string){
- const previous=await findRun(this.env,runId);if(!previous||previous.job_kind!=='fetch'||previous.status!=='failed'||!importFailureReason(previous.error))return fail('Choose an import limit failure',400);
+ const previous=await findRun(this.env,runId),reason=importFailureReason(previous?.error);
+ if(!previous||previous.job_kind!=='fetch'||previous.status!=='failed'||!reason)return fail('Choose a recoverable import failure',400);
  const accepted=await findRun(this.env,'recovery-'+operationId);if(accepted)return {runId:accepted.id,status:accepted.status,statusUrl:'/api/feasibility/runs/'+accepted.id};
  const p=await this.repo.dataset(previous.project_id);if(!p||p.current_run_id!==runId||p.stage!=='failed')return fail('This attempt has newer work. Open the dataset for its current state.');
+ if(reason==='conflicting-labels'){
+  if(p.archived_at||p.assigned_to||p.mentor_accepted_run_id||p.catalog_decision)return fail('Only an active, unassigned study without a final decision can be retried.');
+  if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length)return fail('Label cleanup keeps the existing dataset and settings.',400);
+  const priorInput=parseJSON<Row>(previous.input_spec);
+  return this.queue(p.id,'fetch',actor,'recovery-'+operationId,{fetchLimits:priorInput.limits,analysisConfig:parseJSON(previous.config),qualityThreshold:priorInput.qualityThreshold},runId,'dedicated',runId);
+ }
  const overrides=controls.parse(input);if(!overrides.fetchLimits)return fail('Specify retry limits',400);
  overrides.fetchLimits={maxFiles:100000,maxExtractedBytes:1073741824,maxSnapshotBytes:1073741824,...overrides.fetchLimits};
  return this.queue(p.id,'fetch',actor,'recovery-'+operationId,overrides,null,'dedicated',runId);

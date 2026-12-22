@@ -56,6 +56,9 @@
       "class_name": "Trainer",
       "scheduling_policy": "durable_object",
       "images": {
+        "importer": {
+          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-public-image-importer@sha256:e05f456da7004c506083c6e7d6373d56fe60c9683c7c3c14337af29a1b706001"
+        },
         "base": {
           "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-base@sha256:878762c2f3840af2229070da755c7cf58e58637eec91eb7349e2af36dba05690"
         },
@@ -131,7 +134,7 @@
   },
   "vars": {
     "APP_URL": "https://feasibility.schovia.work",
-    "APP_RELEASE_VERSION": "0.4.58",
+    "APP_RELEASE_VERSION": "0.4.60",
     "WORKSHOP_SOURCING_UI": "true",
     "WORKSHOP_EXPERIMENT_UI": "true",
     "WORKSHOP_REVIEW_ENABLED": "true",

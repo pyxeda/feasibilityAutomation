@@ -1183,3 +1183,22 @@ describe('mentor idea feasibility',()=>{
   expect(serviceUser.JOBS.send).not.toHaveBeenCalled();
  });
 });
+
+it('retries an old contradictory-image fetch in place without changing provenance or limits',async()=>{
+ const f=fixture();
+ await f.project('repair-study');
+ await f.service.repo.run("UPDATE dataset_projects SET idea_proposer='Mentor',mentor_idea='Original research idea',created_by='mentor@example.com' WHERE id='repair-study'");
+ await f.service.queue('repair-study','fetch','mentor@example.com','old-conflict');
+ const before=await f.service.repo.first("SELECT input_spec FROM feasibility_runs WHERE id='old-conflict'");
+ await updateRun(f.env,'old-conflict','failed','Identical decoded image occurs under conflicting category labels');
+ const bad=await f.request('/failed-imports/old-conflict/retry','POST',{fetchLimits:{maxSeconds:3600}});
+ expect(bad.status).toBe(400);
+ const repaired=await f.request('/failed-imports/old-conflict/retry','POST',{},'clean');
+ expect(repaired.status).toBe(202);
+ const next=(await repaired.json() as {runId:string}).runId;
+ const run=await f.service.repo.first('SELECT * FROM feasibility_runs WHERE id=?',next);
+ expect(run).toMatchObject({parent_run_id:'old-conflict',execution_mode:'dedicated',project_id:'repair-study',status:'queued'});
+ expect(JSON.parse(run!.input_spec)).toEqual(JSON.parse(before!.input_spec));
+ expect(await f.service.repo.dataset('repair-study')).toMatchObject({idea_proposer:'Mentor',mentor_idea:'Original research idea',created_by:'mentor@example.com'});
+ expect((await f.request('/failed-imports/old-conflict/retry','POST',{},'another')).status).toBe(409);
+});

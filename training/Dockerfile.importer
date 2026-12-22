@@ -1,0 +1,2 @@
+FROM registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-screening@sha256:9910e6fcfa707ffcf7f33d523bead8764ac00e664419e1828e423247ce5ad8b2
+COPY archive_sample.py fetcher.py engine.py /app/
