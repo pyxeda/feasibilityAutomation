@@ -237,7 +237,7 @@ export class WorkshopPublicationService {
    if(obj&&obj.size<=4000000)result=parseJSON(await obj.text());
   }
   const measured=z.record(z.string(),z.unknown()).safeParse(result.holdoutMetrics);
-  const evidence=JSON.stringify({metrics:reviewMetrics(result),holdout:reviewMetrics(result.holdoutMetrics??result.holdout),macro:reviewMetrics(measured.success?measured.data.macro:null),protocol:reviewMetrics(result.protocol),reported:reviewMetrics(result.metrics),caveats:z.array(z.string().max(300)).max(10).safeParse(result.caveats).data??[],recordedAccuracy:typeof dataset.accuracy==='number'?dataset.accuracy:null,manualTechnicalOverride:!!dataset.quality_override});
+  const evidence=JSON.stringify({metrics:reviewMetrics(result),holdout:reviewMetrics(result.holdoutMetrics??result.holdout),macro:reviewMetrics(measured.success?measured.data.macro:null),protocol:reviewMetrics(result.protocol),reported:reviewMetrics(result.metrics),caveats:z.array(z.string().max(300)).max(10).safeParse(result.caveats).data??[],mentorExperiment:result.mentorExperiment??null,recordedAccuracy:typeof dataset.accuracy==='number'?dataset.accuracy:null,manualTechnicalOverride:!!dataset.quality_override});
   const trusted=await readTrustedWorkshopComparison(this.env,job);
   const comparison=trusted?.comparison??'';
   const mentorIdea=typeof dataset.mentor_idea==='string'?dataset.mentor_idea:undefined;

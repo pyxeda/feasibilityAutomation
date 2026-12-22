@@ -3,6 +3,7 @@ import {reportDraft,uploadTitle} from './report-intake';
 import {resolveZenodoRecord} from '../adapters/public-datasets';
 import {importFailureReason} from '../../shared/import-failures';
 import {controls,qualityOverrideInput} from '../../shared/workspace';
+import {runConfig} from '../../shared/contracts';
 import {backfillProjectIdeas} from '../repositories/project-ideas';
 import {WorkspaceRepository,type Row,timestamp} from '../repositories/workspace';
 import {batchConfig,urlImport,ruleConfig,sourceConfig,interestConfig,parseJSON,type BatchConfig,type RuleConfig,type Controls} from '../../shared/workspace';
@@ -13,7 +14,7 @@ import {AppError} from '../lib/errors';
 import {relevanceReason} from './dataset-preflight';
 import {discoverProjects} from './project-discovery';
 import {findRun,updateRun} from '../repositories/runs';
-import {mentorFeedback,mentorResult,type MentorProposal} from '../../shared/mentor-ideas';
+import {mentorFeedback,mentorImageRevision,mentorResult,type MentorProposal} from '../../shared/mentor-ideas';
 import {assessMentorScope} from './mentor-ideas';
 export const fail=(message:string,status:400|401|403|404|409|413|503=409):never=>{throw new AppError(status,'workspace_error',message);};
 export function sourceKey(source:Row){return JSON.stringify([source.provider,source.provider==='zip'?new URL(source.repository).href:source.repository,source.revision??'main',source.subset??'']);}
@@ -132,15 +133,29 @@ export class WorkspaceService {
  if(scope===null)return fail('The idea eligibility check is temporarily unavailable. No run was started.',503);
  if(!scope||!scope.eligible)return fail('The revised idea is outside the supported research scope. No run was started.',400);
  if(p.current_run_kind==='mentor_tabular'){
+  const explicitComparison=/^\s*(?:Target|Features|Independent rows)\s*:\s*\S/gim.test(comment)||/\b(?:robust scaling|median.?iqr|standard scal(?:ing|er)|repeat the baseline|rerun the baseline)\b/i.test(comment);
+  if(!explicitComparison||/\b(?:group(?:ed)? split|chronological|temporal|geographic|time series|forecast\w*|regression|patient)\b/i.test(comment))
+   return fail('This CSV suggestion has no implemented experiment yet. No baseline was rerun. For independent rows, specify a target or feature change or compare robust scaling.',400);
   const queued=await queueMentorTabularRevision(this.env,{id:operationId,projectId:id,previousRunId:body.runId,comment,actor});
   if(!queued)return fail('The verdict changed. Refresh and retry.');
   return queued;
  }
+ const plan=mentorImageRevision(comment);
+ if(plan.kind==='unsupported')return fail('This image suggestion has no implemented experiment yet. No baseline was rerun. Supported comparisons: lower compute, grayscale, or lower resolution. You can also request data cleanup or explicitly repeat the baseline.',400);
  const sourceAvailable=p.dataset_key&&!p.invalid_result&&await this.env.ARTIFACTS.head(p.dataset_key);
- const kind=sourceAvailable?'analysis':'fetch';
- await this.repo.enqueue(p,kind,actor,runId,{},null,'dedicated',{comment,previousRunId:body.runId});
- // The scoped mentor cron continues during bulk pause.
- return {id,runId,status:'queued'};
+ if(plan.kind==='experiment'&&!sourceAvailable)return fail('A usable dataset snapshot is required for this experiment. Request dataset cleanup or a new download first.',400);
+ const kind=plan.kind==='repair'||!sourceAvailable?'fetch':'analysis';
+ const previous=await findRun(this.env,body.runId);
+ const base=runConfig.parse(parseJSON(previous?.config??p.analysis_config));
+ const {mentorExperiments:priorVariants,...baseWithoutVariants}=base;
+ const previousInput=parseJSON<Row>(previous?.input_spec??'{}');
+ const assetRun=sourceAvailable&&String(p.dataset_key).startsWith('runs/')?await findRun(this.env,String(p.dataset_key).split('/')[1]):null;
+ const snapshotLimits=assetRun?.project_id===p.id?parseJSON<Row>(assetRun?.input_spec??'{}').limits:undefined;
+ const overrides=plan.kind==='experiment'
+  ?{analysisConfig:{...baseWithoutVariants,trainingProtocol:'feature-screen-v1' as const,mentorExperiments:plan.variants,maxRunSeconds:Math.min(base.maxRunSeconds,1800)},fetchLimits:snapshotLimits??previousInput.limits,qualityThreshold:previousInput.qualityThreshold}
+  :{analysisConfig:baseWithoutVariants,fetchLimits:snapshotLimits??previousInput.limits,qualityThreshold:previousInput.qualityThreshold};
+ await this.repo.enqueue(p,kind,actor,runId,overrides,null,'dedicated',{comment,previousRunId:body.runId});
+ return {id,runId,status:'queued',plan:plan.kind,...(plan.kind==='experiment'?{experiments:plan.variants}:{})};
  }
  async importURL(input:unknown,actor:string,id:string,proposal?:MentorProposal){return this.locked('orchestration',async()=>{
  const config=urlImport.parse(input),url=new URL(config.url);

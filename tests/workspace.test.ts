@@ -1169,7 +1169,8 @@ describe('mentor idea feasibility',()=>{
   expect(get).toHaveBeenCalledWith('https://raw.githubusercontent.com/sample/project/main/data.csv',expect.objectContaining({redirect:'error'}));
   expect(await f.service.repo.dataset(payload.datasetId)).toMatchObject({mentor_measured_verdict:'weak'});
   expect(JSON.parse((await f.service.repo.first('SELECT result FROM feasibility_runs WHERE id=?',payload.runId))!.result).evidence).toMatchObject({holdoutRows:20,crossValidation:expect.any(Array),testedVariant:{deltaBalancedAccuracy:expect.any(Number)}});
-  expect((await f.request('/datasets/'+payload.datasetId+'/mentor-feedback','POST',{runId:payload.runId,action:'revisit',comment:'Use the documented group split before calculating accuracy.'},'csv-retry')).status).toBe(202);
+  expect((await f.request('/datasets/'+payload.datasetId+'/mentor-feedback','POST',{runId:payload.runId,action:'revisit',comment:'Use the documented group split before calculating accuracy.'},'csv-retry')).status).toBe(400);
+  expect((await f.request('/datasets/'+payload.datasetId+'/mentor-feedback','POST',{runId:payload.runId,action:'revisit',comment:'Compare robust scaling on the same holdout.'},'csv-robust')).status).toBe(202);
  });
  it('rejects incomplete, oversized, unsafe and nonpublic requests before enqueue',async()=>{
   const f=fixture();const model=vi.fn(async()=>({response:{eligible:true}}));f.env.AI={run:model} as any;
@@ -1201,4 +1202,32 @@ it('retries an old contradictory-image fetch in place without changing provenanc
  expect(JSON.parse(run!.input_spec)).toEqual(JSON.parse(before!.input_spec));
  expect(await f.service.repo.dataset('repair-study')).toMatchObject({idea_proposer:'Mentor',mentor_idea:'Original research idea',created_by:'mentor@example.com'});
  expect((await f.request('/failed-imports/old-conflict/retry','POST',{},'another')).status).toBe(409);
+});
+
+
+it('dispatches a bounded measured mentor comparison and never reruns the baseline for unsupported requests',async()=>{
+ const f=fixture();
+ f.env.AI={run:vi.fn(async()=>({response:{eligible:true}}))} as any;
+ await f.project('solar-edge');
+ await f.service.repo.run("UPDATE dataset_projects SET idea_proposer='Amit',mentor_idea='Assess image classification feasibility.' WHERE id='solar-edge'");
+ await f.service.queue('solar-edge','fetch','alice@example.com','solar-edge-fetch');
+ f.objects.set('runs/solar-edge-fetch/dataset.zip','PKxx');
+ await updateRun(f.env,'solar-edge-fetch','completed',null,{kind:'fetch'});
+ await f.service.followups();
+ const previous='analysis-solar-edge-fetch';
+ await updateRun(f.env,previous,'completed',null,{holdoutMetrics:{accuracy:.77}});
+ await f.service.repo.run("INSERT INTO workshop_publication_reviews(project_id,run_id,status,requested_by,updated_at) VALUES('solar-edge',?,'needs_review','mentor-idea','now')",previous);
+ const path='/datasets/solar-edge/mentor-feedback';
+ expect((await f.request(path,'POST',{runId:previous,action:'revisit',comment:'Try training an unimplemented custom architecture for this dataset.'},'unknown')).status).toBe(400);
+ expect((await f.service.repo.dataset('solar-edge'))?.current_run_id).toBe(previous);
+ const body={runId:previous,action:'revisit',comment:'Try a low power angle as well as grayscale.'};
+ const response=await f.request(path,'POST',body,'power');
+ expect(response.status).toBe(202);
+ const result=await response.json() as any;
+ expect(result).toMatchObject({plan:'experiment',experiments:['compact-image','grayscale-image']});
+ const job=await f.service.repo.first('SELECT * FROM feasibility_runs WHERE id=?',result.runId);
+ expect(JSON.parse(job!.config)).toMatchObject({mentorExperiments:['compact-image','grayscale-image'],maxRunSeconds:1800});
+ expect(JSON.parse(job!.input_spec)).toMatchObject({datasetKey:'runs/solar-edge-fetch/dataset.zip'});
+ expect(await (await f.request(path,'POST',body,'power')).json()).toEqual(result);
+ expect((await f.service.repo.all('SELECT * FROM mentor_idea_revisions WHERE project_id=?','solar-edge')).length).toBe(1);
 });

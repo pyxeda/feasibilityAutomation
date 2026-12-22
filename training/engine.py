@@ -176,6 +176,13 @@ def validate_config(config):
     seconds=config.get('maxRunSeconds',14400)
     if isinstance(seconds,bool) or not isinstance(seconds,int) or not 60<=seconds<=14400:raise ValueError('maxRunSeconds must be 60–14400')
     if 'trainingProtocol' in config:result['trainingProtocol']=protocol
+    if 'mentorExperiments' in config:
+        variants=config['mentorExperiments']
+        allowed=('compact-image','grayscale-image','low-resolution-image')
+        if protocol!='feature-screen-v1' or not isinstance(variants,list) or not 1<=len(variants)<=3 or any(v not in allowed for v in variants) or len(set(variants))!=len(variants):
+            raise ValueError('Invalid mentor image experiment list')
+        result['mentorExperiments']=variants
+
     if 'expandSample' in config:
         if not isinstance(config['expandSample'],bool):raise ValueError('expandSample must be boolean')
         result['expandSample']=config['expandSample']

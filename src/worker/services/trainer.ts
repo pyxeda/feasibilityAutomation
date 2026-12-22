@@ -7,10 +7,11 @@ import {findRun,updateRun,logEvent,claimRun} from '../repositories/runs';
 type Active={runId:string;started:number;deadline:number;cursor:number;kind?:'fetch'|'analysis';phase?:'starting'|'running';originalDeadline?:number;extensionSeconds?:number;extended?:boolean;totalFolds?:number;qualityThreshold?:number;artifactDeadline?:number};
 export class Trainer extends DurableObject<Env>{
  private starting:Promise<void>|undefined;
- async ready(kind:'fetch'|'analysis'='analysis',recovery=false,economy=false,instance:'standard-2'|'standard-4'='standard-4',screening=false,singlepass=false,continuation=false){
+ async ready(kind:'fetch'|'analysis'='analysis',recovery=false,economy=false,instance:'standard-2'|'standard-4'='standard-4',screening=false,singlepass=false,continuation=false,mentorExperiment=false){
   const container=this.ctx.container!;
+  if(mentorExperiment&&!container.images.experiment)throw new Error('Mentor experiment runner is not configured; no baseline was run');
   // Only the fixed public-source importer requires Internet. Uploaded dataset code is never executed.
-  if(!container.running)container.start({image:kind==='fetch'&&container.images.importer?container.images.importer:continuation?container.images.continuation:singlepass?container.images.singlepass:screening?container.images.screening:economy?container.images.economy:recovery?container.images.recovery:container.images.base,instance,enableInternet:kind==='fetch'});
+  if(!container.running)container.start({image:kind==='fetch'&&container.images.importer?container.images.importer:mentorExperiment?container.images.experiment:continuation?container.images.continuation:singlepass?container.images.singlepass:screening?container.images.screening:economy?container.images.economy:recovery?container.images.recovery:container.images.base,instance,enableInternet:kind==='fetch'});
   await container.setInactivityTimeout(180000);
   const port=container.getTcpPort(8080),until=Date.now()+180000;
   let error='No response';
@@ -53,7 +54,7 @@ export class Trainer extends DurableObject<Env>{
     instance=downloadInstance(input.limits,preflight);
    }
    console.log(JSON.stringify({event:'container_selected',runId,instance,kind:state!.kind,economy,singlepass}));
-   this.starting??=this.ready(state!.kind,!!input.limits&&(!!input.limits.maxSnapshotBytes||!!input.limits.maxExtractedBytes||!!input.limits.maxFiles||input.limits.maxDownloadBytes>21474836480||input.limits.maxImages>10000),economy,instance,screening,singlepass,continuation).finally(()=>{this.starting=undefined});await this.starting;
+   this.starting??=this.ready(state!.kind,!!input.limits&&(!!input.limits.maxSnapshotBytes||!!input.limits.maxExtractedBytes||!!input.limits.maxFiles||input.limits.maxDownloadBytes>21474836480||input.limits.maxImages>10000),economy,instance,screening,singlepass,continuation,Array.isArray(config.mentorExperiments)).finally(()=>{this.starting=undefined});await this.starting;
    const port=this.ctx.container!.getTcpPort(8080);
    if(state!.kind!=='fetch'){
     const dataset=await this.env.ARTIFACTS.get(input.datasetKey??`runs/${runId}/dataset.zip`);

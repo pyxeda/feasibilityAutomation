@@ -30,6 +30,26 @@ class ScreenTests(unittest.TestCase):
                 manifest=json.loads((out/'manifest.json').read_text());self.assertFalse({r['sha256'] for r in manifest['train']}&{r['sha256'] for r in manifest['holdout']})
                 checkpoint=torch.load(out/'model.pt',weights_only=True);self.assertEqual(checkpoint['protocol'],'feature-screen-v1');results.append(result['holdoutMetrics'])
             self.assertEqual(*results)
+    def test_mentor_variants_execute_on_same_folds_and_instrument_latency(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);info,train,hold,balance=self.data(root/'data');out=root/'out';out.mkdir();events=[]
+            cfg={'seed':42,'maxRunSeconds':70,'expandSample':False,'trainingProtocol':'feature-screen-v1','mentorExperiments':['compact-image','grayscale-image','low-resolution-image']}
+            self.assertEqual(validate_config(cfg)['mentorExperiments'],cfg['mentorExperiments'])
+            result=run_screen(out,cfg,info,train,train,hold,balance,{},['a','b'],lambda event,**kw:events.append(event),.8,feature_factory=Features)
+            experiment=result['mentorExperiment']
+            self.assertEqual(experiment['holdoutImages'],len(hold))
+            self.assertEqual(experiment['trainingImages'],len(train))
+            self.assertEqual(experiment['baseline']['accuracy'],1)
+            self.assertEqual([v['id'] for v in experiment['variants']],cfg['mentorExperiments'])
+            self.assertEqual(events.count('mentor_variant_measured'),3)
+            for v in experiment['variants']:
+                self.assertEqual(v['accuracy'],1)
+                self.assertEqual(v['deltaAccuracyCI95'],[0,0])
+                self.assertGreater(v['timing']['medianMs'],0)
+                self.assertTrue(all(len(t['foldAccuracies'])==5 for t in v['crossValidation']))
+            self.assertEqual(set(torch.load(out/'model.pt',weights_only=True)['mentorVariants']),set(cfg['mentorExperiments']))
+            with self.assertRaises(ValueError):validate_config({**cfg,'mentorExperiments':['shell']})
+
     def test_single_pass_selects_best_trial_and_refits_without_expansion(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);info,train,hold,balance=self.data(root/'data');out=root/'out';out.mkdir();events=[]
