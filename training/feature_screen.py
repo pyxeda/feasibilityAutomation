@@ -106,6 +106,29 @@ def run_screen(output,config,inspection,train,expanded_train,holdout,balance,sam
     return result
 
 
+def mentor_image_backbone(name):
+    """Use only in-image, official pretrained weights. Never download at runtime."""
+    import torch
+    from urllib.parse import urlsplit
+    from torchvision import models
+    entries={
+        'mobilenet-v2':(models.mobilenet_v2,models.MobileNet_V2_Weights.IMAGENET1K_V1),
+        'mobilenet-v3-small':(models.mobilenet_v3_small,models.MobileNet_V3_Small_Weights.IMAGENET1K_V1),
+        'efficientnet-b0':(models.efficientnet_b0,models.EfficientNet_B0_Weights.IMAGENET1K_V1),
+    }
+    factory,weights=entries[name]
+    checkpoint=Path(torch.hub.get_dir())/'checkpoints'/Path(urlsplit(weights.url).path).name
+    if not checkpoint.is_file():
+        raise FileNotFoundError('Pinned pretrained weights are not available in this runner')
+    # Load the local file directly so a missing/corrupt checkpoint cannot cause network access.
+    extractor=factory(weights=None)
+    extractor.load_state_dict(torch.load(checkpoint,map_location='cpu',weights_only=True))
+    extractor.classifier=torch.nn.Identity()
+    extractor.eval().cpu()
+    for parameter in extractor.parameters():parameter.requires_grad_(False)
+    return extractor,weights.transforms(),str(weights)
+
+
 def run_mentor_experiments(output,config,train,holdout,categories,baseline_score,baseline_predictions,baseline_predict,budget,emit):
     import io
     import torch
@@ -131,42 +154,81 @@ def run_mentor_experiments(output,config,train,holdout,categories,baseline_score
         return {'medianMs':float(np.median(ms)),'p95Ms':float(np.percentile(ms,95)),'images':len(ms)}
     baseline_timing=timing(baseline_predict)
     base_correct=np.asarray(baseline_predictions)==yh
-    variants=[];model_variants={}
+    variants=[];model_variants={};unmeasured=[]
     shape={'compact-image':(16,'RGB'),'grayscale-image':(32,'L'),'low-resolution-image':(32,'RGB')}
-    for name in config['mentorExperiments']:
-        side,mode=shape[name]
-        def descriptor(image):
-            return np.asarray(image.convert(mode).resize((side,side),Image.Resampling.BILINEAR),dtype=np.float32).ravel()/255
-        def matrix(rows):
-            out=[]
-            for row in rows:
-                budget.check(True);out.append(from_path(row,descriptor))
-            return np.stack(out)
-        x=matrix(train)
-        def train_model(ids,alpha):
-            budget.check(True);return RidgeClassifier(alpha=alpha,solver='lsqr',max_iter=200,tol=1e-4).fit(x[ids],yt[ids])
-        cv=[]
-        for alpha in (1.,10.,100.):
-            values=[float(np.mean(train_model(fit,alpha).predict(x[val])==yt[val])) for fit,val in folds]
-            cv.append({'alpha':alpha,'foldAccuracies':values,'meanAccuracy':float(np.mean(values))})
-        best=max(cv,key=lambda a:(a['meanAccuracy'],-a['alpha']))
-        model=train_model(np.arange(len(yt)),best['alpha'])
-        predictions=model.predict(matrix(holdout))
-        accuracy=metrics(yh,predictions,categories)
-        correct=predictions==yh
-        delta=correct.astype(np.int8)-base_correct.astype(np.int8)
-        rng=np.random.default_rng(config['seed'])
-        by_class=[delta[yh==i] for i in range(len(categories))]
-        sampled=sum(np.sum(rng.choice(g,size=(1000,len(g)),replace=True),axis=1) for g in by_class)/len(yh)
-        weights={'coef':torch.tensor(model.coef_),'intercept':torch.tensor(model.intercept_),'classes':torch.tensor(model.classes_),'categories':categories,'imageSide':side,'colorMode':mode}
-        model_variants[name]=weights
-        buf=io.BytesIO();torch.save(weights,buf)
-        less=timing(lambda im:int(model.predict(descriptor(im)[None,:])[0]))
-        variant={'id':name,'imageSide':side,'colorMode':mode,'accuracy':accuracy['accuracy'],'macroF1':accuracy['macro']['f1'],
-          'deltaAccuracy':float(np.mean(delta)),'deltaAccuracyCI95':[float(i) for i in np.percentile(sampled,[2.5,97.5])],
-          'crossValidation':cv,'selectedAlpha':best['alpha'],'modelBytes':buf.tell(),'timing':less}
-        variants.append(variant);emit('mentor_variant_measured',variant=name,accuracy=accuracy['accuracy'],medianMs=less['medianMs'])
+    requested=config['mentorExperiments']
+    for index,name in enumerate(requested):
+        # Share the remaining clock across attempts; leave room for persistence rather than
+        # risking all completed results by spending the hard deadline on the last alternative.
+        try:
+            budget.check(True)
+            now=budget.clock()
+            stop=now+max(0,budget.deadline-now-10)/(len(requested)-index)
+            def check_variant():
+                budget.check(True)
+                if budget.clock()>=stop:raise TimeoutError('Allocated time for this variant expired')
+            check_variant()
+            pretrained=None
+            if name in shape:
+                side,mode=shape[name]
+                def descriptor(image):
+                    return np.asarray(image.convert(mode).resize((side,side),Image.Resampling.BILINEAR),dtype=np.float32).ravel()/255
+                def matrix(rows):
+                    out=[]
+                    for row in rows:
+                        check_variant();out.append(from_path(row,descriptor))
+                    return np.stack(out)
+                def feature_state():
+                    return {'imageSide':side,'colorMode':mode}
+            else:
+                extractor,prepare,pretrained=mentor_image_backbone(name)
+                side=224;mode='RGB'
+                def forward(tensors):
+                    with torch.inference_mode():values=extractor(torch.stack(tensors)).numpy()
+                    if values.ndim!=2 or not np.isfinite(values).all():raise ValueError('Invalid mentor image features')
+                    return values
+                def descriptor(image):return forward([prepare(image)])[0]
+                def matrix(rows):
+                    chunks=[]
+                    for offset in range(0,len(rows),16):
+                        check_variant()
+                        chunks.append(forward([from_path(row,prepare) for row in rows[offset:offset+16]]))
+                    return np.concatenate(chunks)
+                def feature_state():
+                    return {'architecture':name,'pretrainedWeights':pretrained,'feature_state_dict':extractor.state_dict()}
+            x=matrix(train)
+            def train_model(ids,alpha):
+                check_variant();return RidgeClassifier(alpha=alpha,solver='lsqr',max_iter=200,tol=1e-4).fit(x[ids],yt[ids])
+            cv=[]
+            for alpha in (1.,10.,100.):
+                values=[float(np.mean(train_model(fit,alpha).predict(x[val])==yt[val])) for fit,val in folds]
+                cv.append({'alpha':alpha,'foldAccuracies':values,'meanAccuracy':float(np.mean(values))})
+            best=max(cv,key=lambda a:(a['meanAccuracy'],-a['alpha']))
+            model=train_model(np.arange(len(yt)),best['alpha'])
+            predictions=model.predict(matrix(holdout))
+            accuracy=metrics(yh,predictions,categories)
+            correct=predictions==yh
+            delta=correct.astype(np.int8)-base_correct.astype(np.int8)
+            rng=np.random.default_rng(config['seed'])
+            by_class=[delta[yh==i] for i in range(len(categories))]
+            sampled=sum(np.sum(rng.choice(group,size=(1000,len(group)),replace=True),axis=1) for group in by_class)/len(yh)
+            weights={'coef':torch.tensor(model.coef_),'intercept':torch.tensor(model.intercept_),'classes':torch.tensor(model.classes_),'categories':categories,**feature_state()}
+            buf=io.BytesIO();torch.save(weights,buf)
+            def timed_predict(image):
+                check_variant();return int(model.predict(descriptor(image)[None,:])[0])
+            less=timing(timed_predict)
+            variant={'id':name,'imageSide':side,'colorMode':mode,'accuracy':accuracy['accuracy'],'macroF1':accuracy['macro']['f1'],
+              'macroRecall':accuracy['macro']['recall'],'confusionMatrix':accuracy['confusionMatrix'],
+              'deltaAccuracy':float(np.mean(delta)),'deltaAccuracyCI95':[float(i) for i in np.percentile(sampled,[2.5,97.5])],
+              'crossValidation':cv,'selectedAlpha':best['alpha'],'modelBytes':buf.tell(),'timing':less}
+            if pretrained:variant.update(pretrainedWeights=pretrained,model='Frozen pretrained features + ridge')
+            model_variants[name]=weights
+            variants.append(variant);emit('mentor_variant_measured',variant=name,accuracy=accuracy['accuracy'],medianMs=less['medianMs'])
+        except (FileNotFoundError,TimeoutError) as error:
+            reason='time_budget' if isinstance(error,TimeoutError) else 'model_or_input_unavailable'
+            unmeasured.append({'id':name,'reason':reason})
+            emit('mentor_variant_unmeasured',variant=name,reason=reason)
     return {'_weights':model_variants,'protocol':'mentor-matched-image-v1','holdoutImages':len(yh),'trainingImages':len(yt),
       'baseline':{'name':'ResNet-18 frozen features + ridge','accuracy':baseline_score['accuracy'],'macroF1':baseline_score['macro']['f1'],'timing':baseline_timing},
-      'variants':variants,'measurement':'Warmed batch-one CPU latency includes decoding and preprocessing; model bytes and latency are compute proxies. No electrical power measurement.',
+      'variants':variants,'unmeasuredVariants':unmeasured,'allVariantsMeasured':not unmeasured,'measurement':'Warmed batch-one CPU latency includes decoding and preprocessing; model bytes and latency are compute proxies. No electrical power measurement.',
       'splitCaveat':'Exploratory reuse of this project’s internal holdout. Confidence interval is paired and stratified by label, not by source groups. No independent device or source-group validation.'}

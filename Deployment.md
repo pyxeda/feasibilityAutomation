@@ -115,3 +115,6 @@ Mentor review rounds (0.4.58): apply only additive migration 0043 before promoti
 Public image import runs in the pinned `Trainer.images.importer` container. Rebuild it from the existing amd64 screening image with the verified ingest overlay when changing public fetch normalization. Existing analysis image variants remain unchanged. The scoped mentor poll continues independently of the bulk delivery pause.
 
 Before publishing a mentor experiment image, run the no-network compact comparison fixture through the built container's real runner; importing the HTTP server alone does not exercise lazy dependencies.
+
+## Mentor autonomous evaluation
+\nPin the separate mentor experiment container digest; verify its pretrained checkpoints offline and keep the production bulk queue pause unchanged. Mentors remain served by their existing isolated five-minute dispatch. No migration is needed for this release.

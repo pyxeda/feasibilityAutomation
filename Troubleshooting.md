@@ -102,3 +102,6 @@ The Completed Feasibilities Date added range uses the UTC date first recorded fo
 For mentor ideas, a baseline score is not a publication outcome. Weak may mean the specific idea is untested or there is insufficient evidence. Open the project and read Publication case. Failed may mean fetch or analysis failed.
 
 Mentor studies automatically retry eligible infrastructure failures twice (after one minute, then five minutes, picked up by the mentor tick). Run history retains each attempt. Invalid input, blocked sources and configured budget exhaustion are not blindly retried.
+
+## Mentor checks: recoveries and unsupported cases
+\nTransient failures have bounded automatic retry. Oversize normalized mentor snapshots retry with a smaller balanced sample, never higher network limits. Missing or unsafe sources, ambiguous labels, unimplemented grouped or multimodal studies, and unverified evidence can still prevent a verdict of Good. An incomplete model comparison is shown as unmeasured rather than failed evidence.

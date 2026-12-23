@@ -1102,6 +1102,19 @@ describe('mentor idea feasibility',()=>{
   await f.service.processMentorCompute();
   expect(f.start).toHaveBeenCalledTimes(1);
   expect(JSON.parse((f.start.mock.calls as unknown as [string,{body:string}][])[0][1].body)).toEqual({runId:'analysis-'+mentor.runId});
+  expect(JSON.parse(String((await f.service.repo.first('SELECT config FROM feasibility_runs WHERE id=?','analysis-'+mentor.runId))?.config)).mentorExperiments).toEqual(['mobilenet-v3-small','efficientnet-b0','compact-image']);
+ });
+ it('retries an oversized normalized mentor snapshot with a smaller balanced sample without raising safety limits',async()=>{
+  const f=fixture();
+  const m=await f.service.importURL({url:'https://huggingface.co/datasets/test/flowers',controls:{fetchLimits:{maxImages:1600,maxSnapshotBytes:2147483648,maxDownloadBytes:2147483648}}},'alice@example.com','large-mentor',{proposer:'Mentor',description:'Compare classification models using flower images.'});
+  await updateRun(f.env,m.runId,'failed','Normalized dataset ZIP exceeds configured snapshot byte budget');
+  const t=Date.now();
+  await f.service.repo.run("UPDATE feasibility_runs SET finished_at=? WHERE id=?",new Date(t-120000).toISOString(),m.runId);
+  expect(await requeueRecoverableRuns(f.env,true,t)).toBe(1);
+  const queued=await f.service.repo.first("SELECT * FROM feasibility_runs WHERE id=?",'auto-retry-1-'+m.runId);
+  expect(queued).toMatchObject({status:'queued',job_kind:'fetch',parent_run_id:m.runId,owner:'alice@example.com'});
+  expect(JSON.parse(String(queued?.input_spec)).limits).toMatchObject({maxImages:960,maxSnapshotBytes:2147483648,maxDownloadBytes:2147483648});
+  expect(await requeueRecoverableRuns(f.env,true,t)).toBe(0);
  });
  it('automatically retries a recoverable mentor experiment twice without replaying a permanent or bulk failure',async()=>{
   const f=fixture();const url='https://huggingface.co/datasets/example/flowers';

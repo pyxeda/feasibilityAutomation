@@ -1,3 +1,7 @@
 FROM registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-screening@sha256:9910e6fcfa707ffcf7f33d523bead8764ac00e664419e1828e423247ce5ad8b2
+USER root
+RUN python -c "from torchvision.models import MobileNet_V2_Weights,MobileNet_V3_Small_Weights,EfficientNet_B0_Weights; [w.get_state_dict(progress=False,check_hash=True) for w in (MobileNet_V2_Weights.IMAGENET1K_V1,MobileNet_V3_Small_Weights.IMAGENET1K_V1,EfficientNet_B0_Weights.IMAGENET1K_V1)]" \
+    && chmod -R a+rX "$TORCH_HOME"
 COPY engine.py feature_screen.py time_budget.py runner.py server.py /app/
+USER trainer
 RUN python -c "from time_budget import AnalysisBudget; from engine import run_experiment; from feature_screen import run_screen; from runner import main"

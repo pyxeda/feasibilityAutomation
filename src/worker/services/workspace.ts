@@ -16,7 +16,7 @@ import {AppError} from '../lib/errors';
 import {relevanceReason} from './dataset-preflight';
 import {discoverProjects} from './project-discovery';
 import {findRun,updateRun} from '../repositories/runs';
-import {mentorFeedback,mentorImageRevision,mentorResult,type MentorProposal} from '../../shared/mentor-ideas';
+import {autoselectMentorImageExperiments,mentorFeedback,mentorImageRevision,mentorResult,type MentorProposal} from '../../shared/mentor-ideas';
 import {assessMentorScope} from './mentor-ideas';
 export const fail=(message:string,status:400|401|403|404|409|413|503=409):never=>{throw new AppError(status,'workspace_error',message);};
 export function sourceKey(source:Row){return JSON.stringify([source.provider,source.provider==='zip'?new URL(source.repository).href:source.repository,source.revision??'main',source.subset??'']);}
@@ -72,7 +72,12 @@ export class WorkspaceService {
  overrides.fetchLimits={maxFiles:100000,maxExtractedBytes:1073741824,maxSnapshotBytes:1073741824,...overrides.fetchLimits};
  return this.queue(p.id,'fetch',actor,'recovery-'+operationId,overrides,null,'dedicated',runId);
  }
- async followups(mentorOnly=false){for(const run of await this.repo.followups(mentorOnly)){const p=await this.repo.dataset(run.project_id);if(!p||p.current_run_id!==run.id||p.stage!=='fetched')continue;const obj=await this.env.ARTIFACTS.head(p.dataset_key);if(!obj)continue;await this.repo.snapshot(p,run,obj,parseJSON(run.result));await this.queue(p.id,'analysis',run.owner,'analysis-'+run.id,{fetchLimits:parseJSON<Row>(run.input_spec).limits,analysisConfig:parseJSON(run.config),qualityThreshold:parseJSON<Row>(run.input_spec).qualityThreshold},run.id,run.execution_mode??'pool');}}
+ async followups(mentorOnly=false){for(const run of await this.repo.followups(mentorOnly)){const p=await this.repo.dataset(run.project_id);if(!p||p.current_run_id!==run.id||p.stage!=='fetched')continue;const obj=await this.env.ARTIFACTS.head(p.dataset_key);if(!obj)continue;await this.repo.snapshot(p,run,obj,parseJSON(run.result));
+ const input=parseJSON<Row>(run.input_spec),base=runConfig.parse(parseJSON(run.config));
+ const initial=!!p.idea_proposer&&String(run.id).replace(/^auto-retry-[12]-/,'').startsWith('import-fetch-');
+ const variants=initial?autoselectMentorImageExperiments(String(p.mentor_idea??'')):[];
+ const analysisConfig=variants.length?{...base,trainingProtocol:'feature-screen-v1' as const,mentorExperiments:variants,maxRunSeconds:Math.min(base.maxRunSeconds,2400)}:base;
+ await this.queue(p.id,'analysis',run.owner,'analysis-'+run.id,{fetchLimits:input.limits,analysisConfig,qualityThreshold:input.qualityThreshold},run.id,run.execution_mode??'pool');}}
  async dispatch(){
  // Keep the original slot name so an in-flight singleton job survives rollout.
  for(const run of await this.repo.abandonedClaims())await updateRun(this.env,run.id,'failed','Trainer startup was interrupted. Retry manually.');
@@ -115,7 +120,7 @@ export class WorkspaceService {
  const verdict=mentorResult(p);
  if(!verdict||p.current_run_id!==body.runId||p.archived_at||p.mentor_accepted_run_id||p.catalog_decision||p.assigned_to)
   return fail('There is no current provisional verdict to review. Refresh the project.');
- if(p.stage==='failed'&&retryTiming(await findRun(this.env,body.runId)??{}))return fail('The Automator will retry this recovery automatically.');
+ if(p.stage==='failed'&&retryTiming(await findRun(this.env,body.runId)??{},Date.now(),true))return fail('The Automator will retry this recovery automatically.');
  if(body.action==='accept'){
   const now=timestamp(), reason=verdict==='failed'?'The submitter accepted the failed feasibility verdict. See the latest run for the reason.':'The submitter accepted the weak feasibility verdict. See the latest run and publication review for the evidence.';
   const guard=`id=? AND created_by=? AND current_run_id=? AND updated_at=? AND archived_at IS NULL AND mentor_accepted_run_id IS NULL
@@ -137,9 +142,9 @@ export class WorkspaceService {
  if(scope===null)return fail('The idea eligibility check is temporarily unavailable. No run was started.',503);
  if(!scope||!scope.eligible)return fail('The revised idea is outside the supported research scope. No run was started.',400);
  if(p.current_run_kind==='mentor_tabular'){
-  const explicitComparison=/^\s*(?:Target|Features|Independent rows)\s*:\s*\S/gim.test(comment)||/\b(?:robust scaling|median.?iqr|standard scal(?:ing|er)|repeat the baseline|rerun the baseline)\b/i.test(comment);
-  if(!explicitComparison||/\b(?:group(?:ed)? split|chronological|temporal|geographic|time series|forecast\w*|regression|patient)\b/i.test(comment))
-   return fail('This CSV suggestion has no implemented experiment yet. No baseline was rerun. For independent rows, specify a target or feature change or compare robust scaling.',400);
+  const explicitComparison=/^\s*(?:Target|Features|Independent rows|Timestamp|Time column)\s*:\s*\S/gim.test(comment)||/\b(?:robust scaling|median.?iqr|standard scal(?:ing|er)|gaussian|forward split|chronological|time[ -]series|forecast\w*|rolling origin|repeat the baseline|rerun the baseline)\b/i.test(comment);
+  if(!explicitComparison||/\b(?:group(?:ed)? split|geographic|patient|multimodal)\b/i.test(comment))
+   return fail('This CSV suggestion has no implemented experiment yet. No baseline was rerun. Supported: change target/features, compare scaling or test a one-step forecast with forward splits.',400);
   const queued=await queueMentorTabularRevision(this.env,{id:operationId,projectId:id,previousRunId:body.runId,comment,actor});
   if(!queued)return fail('The verdict changed. Refresh and retry.');
   return queued;

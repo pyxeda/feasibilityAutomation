@@ -57,7 +57,7 @@
       "scheduling_policy": "durable_object",
       "images": {
         "experiment": {
-          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-mentor-experiment@sha256:024d723cb51fbcda95cca6155dbe2a6d48888da20ed619b268158c0f6e973ee9"
+          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-mentor-experiment@sha256:4ae70385b06e3445035ecf2c7fdb0bea23ab3a0e22ae1ff32199c62f4dfff796"
         },
         "importer": {
           "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-public-image-importer@sha256:e05f456da7004c506083c6e7d6373d56fe60c9683c7c3c14337af29a1b706001"
@@ -137,7 +137,7 @@
   },
   "vars": {
     "APP_URL": "https://feasibility.schovia.work",
-    "APP_RELEASE_VERSION": "0.4.62",
+    "APP_RELEASE_VERSION": "0.4.63",
     "WORKSHOP_SOURCING_UI": "true",
     "WORKSHOP_EXPERIMENT_UI": "true",
     "WORKSHOP_REVIEW_ENABLED": "true",

@@ -8,11 +8,14 @@ export function MentorIdea({project,currentRun,history,onChange}:{project:Record
  const {data:me}=useData('/me',0,false);
  const [comment,setComment]=useState(''),[show,setShow]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const key=useRef<{body:string;id:string}|null>(null);
+ const percentage=(value:unknown)=>typeof value==='number'?`${(100*value).toFixed(1)}%`:'Not measured';
+ const errorValue=(value:unknown)=>typeof value==='number'?value.toPrecision(4):'Not measured';
  const verdict=mentorResult(project),final=!!project.mentor_accepted_run_id||!!project.catalog_decision;
  const plan=read(currentRun?.config).mentorExperiments;
- const measured=read(currentRun?.result).mentorExperiment;
- const labels:Record<string,string>={'compact-image':'Compact RGB model','grayscale-image':'Grayscale model','low-resolution-image':'Lower-resolution RGB model'};
- const retry=!final&&!project.archived_at&&!project.assigned_to?retryTiming(currentRun??{}):null,attempt=retryAttempt(currentRun?.id);
+ const result=read(currentRun?.result),measured=result.mentorExperiment;
+ const inspection=result.evidence?.inspection??result.inspection,tableEvidence=result.evidence;
+ const labels:Record<string,string>={'compact-image':'Compact RGB model','grayscale-image':'Grayscale model','low-resolution-image':'Lower-resolution RGB model','mobilenet-v2':'MobileNetV2','mobilenet-v3-small':'MobileNetV3 Small','efficientnet-b0':'EfficientNet-B0'};
+ const retry=!final&&!project.archived_at&&!project.assigned_to?retryTiming(currentRun??{},Date.now(),true):null,attempt=retryAttempt(currentRun?.id);
  const canReview=!retry&&!!verdict&&!final&&!project.archived_at&&me?.email===project.created_by;
  async function send(action:'accept'|'revisit'){
   const body={runId:project.current_run_id,action,...(action==='revisit'?{comment:comment.trim()}:{})};
@@ -30,8 +33,17 @@ export function MentorIdea({project,currentRun,history,onChange}:{project:Record
   {Array.isArray(plan)&&plan.length>0&&<p><strong>Experiment:</strong> {plan.map(x=>labels[x]??x).join(', ')} versus the standard ResNet-18 baseline on the same images.</p>}
   {measured&&Array.isArray(measured.variants)&&<div className="table-wrap"><table><thead><tr><th>Model</th><th>Holdout accuracy</th><th>Median CPU time per image</th><th>Saved model</th></tr></thead><tbody>
   {[{...measured.baseline,id:'Baseline'},...measured.variants].map((v:RecordData)=><tr key={v.id}><th>{labels[v.id]??v.id}</th><td>{(v.accuracy*100).toFixed(1)}%</td><td>{v.timing.medianMs.toFixed(2)} ms</td><td>{(v.modelBytes/1024).toFixed(1)} KiB</td></tr>)}</tbody></table><p className="muted">{measured.measurement} {measured.splitCaveat}</p></div>}
+  {Array.isArray(measured?.unmeasuredVariants)&&measured.unmeasuredVariants.length>0&&<p role="status">Not measured: {measured.unmeasuredVariants.map((v:RecordData)=>[labels[v.id]??v.id,(v.reason==='time_budget'?'time budget reached':v.reason==='model_or_input_unavailable'?'model or input unavailable':v.reason)].filter(Boolean).join(' — ')).join('; ')}. A partial comparison is not a completed test.</p>}
+  {inspection&&Number.isInteger(inspection.rows)&&<p><strong>Dataset inspection:</strong> {inspection.rows} rows, {inspection.columns} columns. {inspection.observedClockColumns>0?'Observed time column detected.':''}</p>}
+  {tableEvidence?.repair&&<p><strong>Dataset cleanup:</strong> {tableEvidence.repair.removedInvalid??0} incomplete or invalid rows and {tableEvidence.repair.removedConflicting??0} conflicting rows excluded. The original source was not changed.</p>}
+  {tableEvidence?.model&&tableEvidence?.majorityBaseline&&<div className="table-wrap"><table><caption>Matched tabular results on held-out rows</caption><thead><tr><th>Model</th><th>Balanced accuracy</th></tr></thead><tbody>
+   {[['Majority baseline',tableEvidence.majorityBaseline],['Standard scaling',tableEvidence.model],['Robust scaling',tableEvidence.testedVariant?.model],['Gaussian Naive Bayes',tableEvidence.secondModel?.model]].filter(([,v])=>!!v).map(([name,v])=><tr key={name}><th>{name}</th><td>{percentage(v.balancedAccuracy)}</td></tr>)}
+  </tbody></table><p className="muted">{tableEvidence.splitAssumption}</p></div>}
+  {tableEvidence?.holdout?.persistenceMAE!=null&&<div className="table-wrap"><table><caption>One-step forecasts on the final chronological holdout</caption><thead><tr><th>Model</th><th>Mean absolute error</th></tr></thead><tbody>
+   {[['Last observation',tableEvidence.holdout.persistenceMAE],['Drift',tableEvidence.holdout.driftMAE],['Lag-1 regression',tableEvidence.holdout.autoregressiveMAE]].map(([name,v])=><tr key={name}><th>{name}</th><td>{errorValue(v)}</td></tr>)}
+  </tbody></table><p className="muted">{tableEvidence.holdout.testObservations} held-out observations after five chronological validation blocks.</p></div>}
   {project.mentor_measured_reason&&<p>{project.mentor_measured_reason}</p>}
-  {retry&&<p>The Automator will retry without your input (attempt {retry.attempt} of {RETRY_LIMIT}).</p>}
+  {retry&&<p>The Automator will retry without your input (attempt {retry.attempt} of {RETRY_LIMIT}){retry.repair==='smaller-snapshot'?' with a smaller balanced sample':''}.</p>}
   {!retry&&attempt>0&&<p className="muted">Automatic retry {attempt} of {RETRY_LIMIT}{currentRun?.status==='failed'?' ended without a result.':'.'}</p>}
   {verdict&&!final&&!retry&&<p className="muted">Add feedback to run a supported experiment, or accept this verdict. A proposal is not a measured result.</p>}
   {history.length>0&&<details><summary>Revision history ({history.length})</summary>{history.map(round=><div key={round.run_id}><p><strong>{date(round.created_at)}</strong></p><p style={{whiteSpace:'pre-wrap'}}>{round.comment}</p></div>)}</details>}

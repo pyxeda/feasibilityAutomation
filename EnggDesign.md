@@ -64,3 +64,6 @@ The named `HiveDatasetReader` Service Binding entrypoint provides read-only data
 A mentor-requested run owns a separate project even when its source is already registered. The normal bounded fetch/analysis runs first, then a scoped queue review checks exact-source provenance and proposes variants without treating them as tested.
 
 Automatic retries atomically clone the current failed run's exact input and configuration, keep ownership and audit history, and never revive decided, assigned, archived or superseded projects. Bulk scheduling is unchanged.
+
+## Mentor first-pass experiment policy
+\nThe image importer validates and normalizes labelled snapshots; the first analysis uses only fixed model families and a shared holdout. A bounded mentor-only recovery adapts sample count after a normalized snapshot limit, preserving the parent, original source and byte caps. Direct supported CSVs are inspected before choosing independent classification or single-series one-step forecasting; safety and private-source restrictions remain.

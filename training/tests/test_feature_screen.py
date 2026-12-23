@@ -50,6 +50,29 @@ class ScreenTests(unittest.TestCase):
             self.assertEqual(set(torch.load(out/'model.pt',weights_only=True)['mentorVariants']),set(cfg['mentorExperiments']))
             with self.assertRaises(ValueError):validate_config({**cfg,'mentorExperiments':['shell']})
 
+    def test_learned_mentor_models_use_identical_splits_and_explicit_missing_results(self):
+        from torchvision.transforms import ToTensor
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);info,train,hold,balance=self.data(root/'data');out=root/'out';out.mkdir();events=[]
+            cfg=validate_config({'seed':42,'maxRunSeconds':70,'expandSample':False,'trainingProtocol':'feature-screen-v1',
+                'mentorExperiments':['mobilenet-v3-small','efficientnet-b0','mobilenet-v2']})
+            def backbone(name):
+                if name=='efficientnet-b0':raise FileNotFoundError()
+                return Features(),ToTensor(),'fixture-weights'
+            with patch('feature_screen.mentor_image_backbone',side_effect=backbone):
+                result=run_screen(out,cfg,info,train,train,hold,balance,{},['a','b'],lambda event,**kw:events.append(event),.8,feature_factory=Features)
+            experiment=result['mentorExperiment']
+            self.assertEqual([v['id'] for v in experiment['variants']],['mobilenet-v3-small','mobilenet-v2'])
+            self.assertEqual(experiment['unmeasuredVariants'],[{'id':'efficientnet-b0','reason':'model_or_input_unavailable'}])
+            self.assertFalse(experiment['allVariantsMeasured'])
+            self.assertEqual(events.count('mentor_variant_measured'),2)
+            self.assertEqual(events.count('mentor_variant_unmeasured'),1)
+            for v in experiment['variants']:
+                self.assertEqual(v['pretrainedWeights'],'fixture-weights')
+                self.assertTrue(all(len(t['foldAccuracies'])==5 for t in v['crossValidation']))
+                self.assertEqual(sum(sum(row) for row in v['confusionMatrix']),len(hold))
+            self.assertEqual(set(torch.load(out/'model.pt',weights_only=True)['mentorVariants']),{'mobilenet-v3-small','mobilenet-v2'})
+
     def test_single_pass_selects_best_trial_and_refits_without_expansion(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);info,train,hold,balance=self.data(root/'data');out=root/'out';out.mkdir();events=[]

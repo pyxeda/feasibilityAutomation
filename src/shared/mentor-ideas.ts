@@ -24,14 +24,42 @@ export const mentorFeedback=z.object({
 // Convert supported mentor objectives to finite, locally implemented experiments.
 export function mentorImageRevision(text:string){
  const s=text.normalize('NFKC').toLowerCase(),variants:MentorExperimentType[]=[];
- const specific=/\b(?:int[ -]?8|quantiz\w*|mobilenet|efficientnet|squeezenet|yolo\w*|esp32|raspberry pi|segmentation|augment\w*|group split|official split|different label)\b/i.test(s);
+ const requested:MentorExperimentType[]=[];
+ if(/\bmobilenet[ -]?(?:v[ -]?)?2\b/.test(s))requested.push('mobilenet-v2');
+ if(/\bmobilenet[ -]?(?:v[ -]?)?3(?:[ -]?small)?\b/.test(s))requested.push('mobilenet-v3-small');
+ if(/\befficientnet[ -]?b[ -]?0\b/.test(s))requested.push('efficientnet-b0');
+ const specific=/\b(?:int[ -]?8|quantiz\w*|squeezenet|yolo\w*|esp32|raspberry pi|segmentation|augment\w*|group split|official split|different label)\b/i.test(s);
  const negated=/\b(?:do not|don.t|avoid|no|without)\s+(?:use |test |run |a )?(?:low[ -]?power|gr[ae]yscale|low[ -]?resolution|compact)/i.test(s);
- if(specific||negated)return {kind:'unsupported' as const};
+ const unspecified=/\b(?:mobilenet|efficientnet)\b/i.test(s)&&!requested.length;
+ if(specific||negated||unspecified||/\b(?:do not|don.t|avoid|exclude|without)\s+(?:use |test |run |a )?(?:mobilenet|efficientnet)/.test(s))return {kind:'unsupported' as const};
  if(/\b(?:low[ -]?power|low[ -]?compute|lightweight(?: model)?|compact model|edge inference|smaller model|energy[ -]?efficient)\b/i.test(s))variants.push('compact-image');
  if(/\b(?:gr[ae]yscale|monochrome|without colou?r|black and white)\b/i.test(s))variants.push('grayscale-image');
  if(/\b(?:low(?:er)?[ -]resolution|reduced resolution|resize smaller|smaller images)\b/i.test(s))variants.push('low-resolution-image');
- if(variants.length)return {kind:'experiment' as const,variants};
+ if(variants.length||requested.length)return {kind:'experiment' as const,variants:[...requested,...variants].slice(0,3)};
  if(/\b(?:repair|clean|fix|re[ -]?download|refetch|retry the|reimport)\b.{0,65}\b(?:data(?:set)?|labels?|archive|duplicates?|images?|download)\b/i.test(s))return {kind:'repair' as const};
  if(/^(?:please )?(?:retry|rerun|repeat)(?: the)? (?:baseline|same analysis|same experiment)(?: unchanged)?[.!]?$/i.test(s.trim()))return {kind:'baseline' as const};
  return {kind:'unsupported' as const};
+}
+
+
+// Called only after the importer verified and normalized labelled images.
+// Choose from fixed implementations, never generated code or remote model weights.
+export function autoselectMentorImageExperiments(idea:string):MentorExperimentType[]{
+ const s=idea.normalize('NFKC').toLowerCase();
+ const queue:MentorExperimentType[]= /\b(?:edge|lightweight|low[ -]?(?:compute|power)|latency|mobile)\b/.test(s)
+  ? ['mobilenet-v3-small','mobilenet-v2','compact-image']
+  : ['mobilenet-v3-small','efficientnet-b0','compact-image'];
+ const requested=mentorImageRevision(s);
+ const preferred=requested.kind==='experiment'?requested.variants:[];
+ const negation=/\b(?:no|do not|don.t|avoid|exclude|without)\s+(?:use |test |run |a )?(.{0,28})/g;
+ const forbidden=[...s.matchAll(negation)].map(m=>m[1]);
+ const names:Record<MentorExperimentType,RegExp>={
+  'mobilenet-v2':/mobilenet|neural|pretrain/,
+  'mobilenet-v3-small':/mobilenet|neural|pretrain/,
+  'efficientnet-b0':/efficientnet|neural|pretrain/,
+  'compact-image':/compact|low[ -]?(?:power|compute)|lightweight/,
+  'grayscale-image':/gr[ae]y|mono/,
+  'low-resolution-image':/resolution|resiz/,
+ };
+ return [...new Set([...preferred,...queue])].filter(v=>!forbidden.some(f=>names[v].test(f))).slice(0,3);
 }

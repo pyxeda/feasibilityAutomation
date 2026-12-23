@@ -109,7 +109,7 @@ workspace.post('/mentor-ideas',bodyLimit({maxSize:16*1024,onError:c=>c.json({err
  if(c.env.TRAINING_ENABLED!=='true')return fail('Compute runtime is not configured.',503);
  const body=z.object({url:z.string().trim().url().max(2048),proposal:mentorProposal}).strict().parse(await c.req.json());
  const {proposal,url}=body;
- const options={url,subjectArea:'Needs classification',controls:{fetchLimits:{maxDownloadBytes:2147483648,maxImages:2000,maxSeconds:1800}}};
+ const options={url,subjectArea:'Needs classification',controls:{fetchLimits:{maxDownloadBytes:2147483648,maxImages:1600,maxSeconds:1800,maxSnapshotBytes:2147483648,maxExtractedBytes:2147483648,maxFiles:100000}}};
  const service=new WorkspaceService(c.env);
  return c.json(await service.idempotent(identity.email,c.req.header('Idempotency-Key'),'mentor-ideas',body,async id=>{
   const existing=await service.repo.dataset('import-'+id);
