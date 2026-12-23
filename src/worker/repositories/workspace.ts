@@ -1,3 +1,4 @@
+import {mentorDeferred} from '../../shared/mentor-ideas';
 import {effectiveStaffQuality} from './staff-quality';
 import {tieExpiry,tieMonths} from './tie-calendar';
 import {automatorProjectCode,projectIdFromAutomatorCode} from '../../shared/automator-project-code';
@@ -230,6 +231,35 @@ export class WorkspaceRepository {
  this.statement('SELECT * FROM feasibility_runs WHERE project_id=? ORDER BY created_at DESC,id LIMIT 25 OFFSET ?',id,(page-1)*25),
  this.statement('SELECT COUNT(*) n FROM feasibility_runs WHERE project_id=?',id)
  ]);const x=extensions.results[0],idea=ideas.results[0];return {dataset:p,extensionIdeas:x?parseJSON(x.ideas):null,projectIdeas:idea?{...idea,ideas:parseJSON(idea.ideas,[])}:null,snapshots:snapshots.results,runs:runs.results,runCount:count.results[0]?.n??0};}
+ async mentorTimeline(id:string,privateNotes:boolean){
+  const runs=await this.all(`SELECT r.id,r.parent_run_id,r.status,r.job_kind,r.created_at,r.trainer_claimed_at,r.finished_at,substr(r.error,1,1000) AS error,
+   json_extract(r.config,'$.mentorExperiments') AS experiments,
+   json_extract(r.input_spec,'$.mentorScope.deferred') AS deferred,
+   json_extract(r.input_spec,'$.mentorStartedAt') AS recorded_start,
+   (SELECT min(json_extract(e.payload,'$.timestamp')) FROM feasibility_events e WHERE e.run_id=r.id AND
+    json_extract(e.payload,'$.event') IN ('sampling_started','fetch_started','dataset_inspected','features_extracted')) AS observed_start,
+   json_extract(r.result,'$.mentorExperiment') AS image_results,
+   json_extract(r.result,'$.holdoutMetrics.accuracy') AS holdout_accuracy,
+   json_extract(r.result,'$.evidence.model.balancedAccuracy') AS table_accuracy,
+   json_extract(r.result,'$.evidence.holdout.mae') AS forecast_mae,
+   json_extract(r.result,'$.evidence.holdout.persistenceMAE') AS persistence_mae,
+   json_extract(r.result,'$.evidence.holdout.driftMAE') AS drift_mae,
+   json_extract(r.result,'$.evidence.holdout.autoregressiveMAE') AS ar_mae,
+   json_extract(r.result,'$.evidence.testedVariant.model.balancedAccuracy') AS table_variant_accuracy,
+   json_extract(r.result,'$.reason') AS result_reason,w.status AS review_status
+   FROM feasibility_runs r LEFT JOIN workshop_publication_reviews w ON w.project_id=r.project_id AND w.run_id=r.id
+   WHERE r.project_id=? ORDER BY r.created_at DESC,r.id DESC LIMIT 125`,id);
+  const saved=await this.all('SELECT run_id,previous_run_id,created_at,comment FROM mentor_idea_revisions WHERE project_id=? ORDER BY created_at DESC,run_id DESC LIMIT 25',id);
+  const revisions=saved.map(({comment,...revision})=>({...revision,deferred:mentorDeferred(String(comment??'')),...(privateNotes?{comment}:{})}));
+  return {runs:runs.map(({image_results,...r})=>{
+   const image=parseJSON<Row|null>(image_results,null);
+   return {...r, image:image?{
+    baseline:image.baseline,
+    variants:Array.isArray(image.variants)?image.variants.map(({id,accuracy,timing,modelBytes,deltaAccuracyCI95}:Row)=>({id,accuracy,timing,modelBytes,deltaAccuracyCI95})):[],
+    unmeasuredVariants:image.unmeasuredVariants,holdoutImages:image.holdoutImages,
+   }:null};
+  }),revisions};
+ }
  async archive(id:string,actor:string,archived:boolean){const p=await this.dataset(id);if(!p)return false;if(!!p.archived_at===archived)return true;await this.env.DB.batch([this.statement('UPDATE dataset_projects SET archived_at=?,archived_by=?,updated_at=? WHERE id=?',archived?timestamp():null,archived?actor:null,timestamp(),id),this.audit(id,actor,archived?'archived':'restored',{})]);return true;}
  async setQualityOverride(p:Row,override:Row|null,actor:string,operationId:string){
  const now=timestamp(),guard="id=? AND current_run_id=? AND updated_at=? AND stage='completed' AND feasibility=? AND archived_at IS NULL AND dataset_key IS NOT NULL AND EXISTS(SELECT 1 FROM feasibility_runs reviewed WHERE reviewed.id=dataset_projects.current_run_id AND reviewed.status='completed' AND reviewed.job_kind='analysis') AND NOT EXISTS(SELECT 1 FROM feasibility_runs active WHERE active.project_id=dataset_projects.id AND active.status IN ('queued','running'))";
@@ -355,12 +385,12 @@ export class WorkspaceRepository {
  AND p.idea_proposer IS NOT NULL AND p.archived_at IS NULL LIMIT 10`,new Date(Date.now()-10*60*1000).toISOString());}
  async abandonedClaims(){return this.all("SELECT id FROM feasibility_runs WHERE status='queued' AND trainer_slot IS NOT NULL AND trainer_claimed_at<?",new Date(Date.now()-10*60*1000).toISOString());}
  async dispatchFailed(id:string){await this.run('UPDATE feasibility_runs SET dispatch_attempts=dispatch_attempts+1 WHERE id=? AND status=\'queued\'',id);return this.first('SELECT * FROM feasibility_runs WHERE id=?',id);}
- async enqueue(p:Row,kind:'fetch'|'analysis',actor:string,id:string,controls:Controls={},parent:string|null=null,mode:'pool'|'dedicated'='pool',revision?:{comment:string;previousRunId:string}){
+ async enqueue(p:Row,kind:'fetch'|'analysis',actor:string,id:string,controls:Controls={},parent:string|null=null,mode:'pool'|'dedicated'='pool',revision?:{comment:string;previousRunId:string;deferred?:string[]}){
  const prior=await this.first('SELECT * FROM feasibility_runs WHERE id=?',id);if(prior)return prior;
  const time=timestamp(),config=runConfig.parse(controls.analysisConfig??parseJSON(p.analysis_config)),limits=controls.fetchLimits??parseJSON(p.fetch_limits);
  const input=kind==='fetch'?{source:parseJSON(p.source_spec),limits,qualityThreshold:controls.qualityThreshold??p.quality_threshold}:{datasetKey:p.dataset_key,limits,qualityThreshold:controls.qualityThreshold??p.quality_threshold};
  const revisionGuard=revision?" AND created_by=? AND current_run_id=? AND archived_at IS NULL AND mentor_accepted_run_id IS NULL AND NOT EXISTS(SELECT 1 FROM publication_catalog_decisions ed WHERE ed.project_id=dataset_projects.id)":"";
- const statements=[this.statement("UPDATE dataset_projects SET stage=?,feasibility='unknown',quality_override=NULL,current_run_id=?,error=NULL,updated_at=?"+(revision?",mentor_workflow=1":"")+" WHERE id=? AND updated_at=? AND stage NOT IN ('fetch_queued','fetching','analysis_queued','analyzing')"+revisionGuard,kind==='fetch'?'fetch_queued':'analysis_queued',id,time,p.id,p.updated_at,...(revision?[actor,revision.previousRunId]:[])),this.statement("INSERT OR IGNORE INTO feasibility_runs(id,owner,name,status,config,created_at,updated_at,project_id,job_kind,input_spec,auto_analyze,parent_run_id,execution_mode) SELECT ?,?,name,'queued',?,?,?,id,?,?,?,?,? FROM dataset_projects WHERE id=? AND current_run_id=?",id,actor,JSON.stringify(config),time,time,kind,JSON.stringify(input),kind==='fetch'?1:0,parent,mode,p.id,id),this.statement('INSERT OR IGNORE INTO project_audit(id,project_id,actor,action,details,created_at) SELECT ?,?,?,?,?,? FROM dataset_projects WHERE id=? AND current_run_id=?',id+'-queued',p.id,actor,kind+'_queued',JSON.stringify({runId:id}),time,p.id,id)];
+ const statements=[this.statement("UPDATE dataset_projects SET stage=?,feasibility='unknown',quality_override=NULL,current_run_id=?,error=NULL,updated_at=?"+(revision?",mentor_workflow=1":"")+" WHERE id=? AND updated_at=? AND stage NOT IN ('fetch_queued','fetching','analysis_queued','analyzing')"+revisionGuard,kind==='fetch'?'fetch_queued':'analysis_queued',id,time,p.id,p.updated_at,...(revision?[actor,revision.previousRunId]:[])),this.statement("INSERT OR IGNORE INTO feasibility_runs(id,owner,name,status,config,created_at,updated_at,project_id,job_kind,input_spec,auto_analyze,parent_run_id,execution_mode) SELECT ?,?,name,'queued',?,?,?,id,?,?,?,?,? FROM dataset_projects WHERE id=? AND current_run_id=?",id,actor,JSON.stringify(config),time,time,kind,JSON.stringify(revision?{...input,mentorScope:{deferred:revision.deferred??[]}}:input),kind==='fetch'?1:0,parent,mode,p.id,id),this.statement('INSERT OR IGNORE INTO project_audit(id,project_id,actor,action,details,created_at) SELECT ?,?,?,?,?,? FROM dataset_projects WHERE id=? AND current_run_id=?',id+'-queued',p.id,actor,kind+'_queued',JSON.stringify({runId:id}),time,p.id,id)];
  if(revision)statements.push(this.statement("INSERT INTO mentor_idea_revisions(run_id,project_id,previous_run_id,comment,actor,created_at) SELECT ?,id,?,?,?,? FROM dataset_projects WHERE id=? AND current_run_id=?",
   id,revision.previousRunId,revision.comment,actor,time,p.id,id));
  const results=await this.env.DB.batch(statements);if(!results[0].meta.changes)throw new AppError(409,'conflict','The dataset changed or already has active work. Refresh and retry.');return this.first('SELECT * FROM feasibility_runs WHERE id=?',id);

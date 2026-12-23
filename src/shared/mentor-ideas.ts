@@ -21,6 +21,22 @@ export const mentorFeedback=z.object({
 }).strict().refine(v=>v.action==='revisit'?!!v.comment:!v.comment,'Add a comment only when requesting another round.');
 
 
+export const mentorDeferredLabels={
+ cascade:'Confidence-based routing / cascade',
+ distillation:'Knowledge distillation',
+ power:'Electrical power or energy measurement',
+ spectrum:'The full model spectrum beyond the supported comparison',
+} as const;
+export type MentorDeferred=keyof typeof mentorDeferredLabels;
+export function mentorDeferred(text:string):MentorDeferred[]{
+ const ideas:MentorDeferred[]=[];
+ if(/\b(?:cascades?|hierarch\w*|rout\w*\s+.{0,35}\b(?:heav|larg)\w*|confidence[- ]based routing)\b/i.test(text))ideas.push('cascade');
+ if(/\b(?:distill\w*|teacher[- ]student)\b/i.test(text))ideas.push('distillation');
+ if(/\b(?:power[- ]aware|(?:measure\w*|test\w*)\s+(?:(?:electrical|actual)\s+)?(?:energy|power)|joules?|watts?)\b/i.test(text))ideas.push('power');
+ if(/\b(?:full spectrum|heavy and cheap|heavy and light|heavy models and cheap|heavy models and light)\b/i.test(text))ideas.push('spectrum');
+ return ideas;
+}
+
 // Convert supported mentor objectives to finite, locally implemented experiments.
 export function mentorImageRevision(text:string){
  const s=text.normalize('NFKC').toLowerCase(),variants:MentorExperimentType[]=[];
@@ -35,7 +51,11 @@ export function mentorImageRevision(text:string){
  if(/\b(?:low[ -]?power|low[ -]?compute|lightweight(?: model)?|compact model|edge inference|smaller model|energy[ -]?efficient)\b/i.test(s))variants.push('compact-image');
  if(/\b(?:gr[ae]yscale|monochrome|without colou?r|black and white)\b/i.test(s))variants.push('grayscale-image');
  if(/\b(?:low(?:er)?[ -]resolution|reduced resolution|resize smaller|smaller images)\b/i.test(s))variants.push('low-resolution-image');
- if(variants.length||requested.length)return {kind:'experiment' as const,variants:[...requested,...variants].slice(0,3)};
+ if(mentorDeferred(s).includes('spectrum'))variants.push('mobilenet-v3-small','efficientnet-b0','compact-image');
+ const deferred=mentorDeferred(s);
+ if(deferred.some(x=>x!=='spectrum')&&!deferred.includes('spectrum')&&!requested.length&&!/\b(?:gr[ae]yscale|monochrome|compact model|compact rgb|lower[ -]resolution|smaller images)\b/i.test(s))
+  return {kind:'unsupported' as const};
+ if(variants.length||requested.length)return {kind:'experiment' as const,variants:[...new Set([...requested,...variants])].slice(0,3)};
  if(/\b(?:repair|clean|fix|re[ -]?download|refetch|retry the|reimport)\b.{0,65}\b(?:data(?:set)?|labels?|archive|duplicates?|images?|download)\b/i.test(s))return {kind:'repair' as const};
  if(/^(?:please )?(?:retry|rerun|repeat)(?: the)? (?:baseline|same analysis|same experiment)(?: unchanged)?[.!]?$/i.test(s.trim()))return {kind:'baseline' as const};
  return {kind:'unsupported' as const};

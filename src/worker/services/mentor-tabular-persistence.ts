@@ -55,13 +55,13 @@ function columnPlanner(env:Env):MentorColumnPlanner{
 }
 export async function dispatchMentorTabular(env:Env){
  const now=new Date().toISOString(),stale=new Date(Date.now()-4*60_000).toISOString();
- const run=await env.DB.prepare(`UPDATE feasibility_runs SET status='running',updated_at=?
+ const run=await env.DB.prepare(`UPDATE feasibility_runs SET status='running',updated_at=?,input_spec=json_set(COALESCE(input_spec,'{}'),'$.mentorStartedAt',?)
  WHERE id=(SELECT r.id FROM feasibility_runs r JOIN dataset_projects p ON p.id=r.project_id AND p.current_run_id=r.id
  WHERE r.job_kind=? AND (r.status='queued' OR (r.status='running' AND r.updated_at<?)) AND p.idea_proposer IS NOT NULL
  AND p.archived_at IS NULL AND p.mentor_accepted_run_id IS NULL
  AND NOT EXISTS(SELECT 1 FROM feasibility_runs active WHERE active.job_kind=? AND active.status='running' AND active.updated_at>=?)
  ORDER BY r.created_at,r.id LIMIT 1)
- RETURNING id,project_id,input_spec`).bind(now,kind,stale,kind,stale).first<{id:string;project_id:string;input_spec:string}>();
+ RETURNING id,project_id,input_spec`).bind(now,now,kind,stale,kind,stale).first<{id:string;project_id:string;input_spec:string}>();
  if(!run)return null;
  let result:Awaited<ReturnType<typeof runMentorTabular>>;
  try{

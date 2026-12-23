@@ -1,12 +1,13 @@
 import {retryAttempt,retryTiming,RETRY_LIMIT} from '../../shared/run-retry';
 import {useRef,useState} from 'react';
-import {mentorResult} from '../../shared/mentor-ideas';
+import {mentorDeferredLabels,mentorResult,type MentorDeferred} from '../../shared/mentor-ideas';
 import {RequestError,date,request,title,useData,read,type RecordData} from './api';
 import {Notice} from './common';
+import {mentorModelLabels} from './MentorRounds';
 
 export function MentorIdea({project,currentRun,history,onChange}:{project:RecordData;currentRun?:RecordData;history:RecordData[];onChange:()=>void}){
  const {data:me}=useData('/me',0,false);
- const [comment,setComment]=useState(''),[show,setShow]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const [comment,setComment]=useState(''),[show,setShow]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[receipt,setReceipt]=useState<RecordData|null>(null);
  const key=useRef<{body:string;id:string}|null>(null);
  const percentage=(value:unknown)=>typeof value==='number'?`${(100*value).toFixed(1)}%`:'Not measured';
  const errorValue=(value:unknown)=>typeof value==='number'?value.toPrecision(4):'Not measured';
@@ -22,7 +23,7 @@ export function MentorIdea({project,currentRun,history,onChange}:{project:Record
   const fingerprint=JSON.stringify(body);
   if(key.current?.body!==fingerprint)key.current={body:fingerprint,id:crypto.randomUUID()};
   setBusy(true);setError('');
-  try{await request('/datasets/'+encodeURIComponent(project.id)+'/mentor-feedback','POST',body,undefined,key.current.id);setShow(false);setComment('');onChange();}
+  try{const response=await request('/datasets/'+encodeURIComponent(project.id)+'/mentor-feedback','POST',body,undefined,key.current.id);setReceipt(response);setShow(false);setComment('');onChange();}
   catch(e){setError(e instanceof RequestError&&e.code==='mentor_scope_review'?e.message+' If that concern does not apply, clarify what this next round would do and resubmit.':e instanceof Error?e.message:'Could not save your feedback.');}
   finally{setBusy(false);}
  }
@@ -46,7 +47,7 @@ export function MentorIdea({project,currentRun,history,onChange}:{project:Record
   {retry&&<p>The Automator will retry without your input (attempt {retry.attempt} of {RETRY_LIMIT}){retry.repair==='smaller-snapshot'?' with a smaller balanced sample':''}.</p>}
   {!retry&&attempt>0&&<p className="muted">Automatic retry {attempt} of {RETRY_LIMIT}{currentRun?.status==='failed'?' ended without a result.':'.'}</p>}
   {verdict&&!final&&!retry&&<p className="muted">Add feedback to run a supported experiment, or accept this verdict. A proposal is not a measured result.</p>}
-  {history.length>0&&<details><summary>Revision history ({history.length})</summary>{history.map(round=><div key={round.run_id}><p><strong>{date(round.created_at)}</strong></p><p style={{whiteSpace:'pre-wrap'}}>{round.comment}</p></div>)}</details>}
+  {receipt?.status==='queued'&&currentRun?.id!==receipt.runId&&<p role="status"><strong>Round queued, not yet started.</strong>{Array.isArray(receipt.experiments)?' Scheduled: '+receipt.experiments.map((x:string)=>mentorModelLabels[x]??x).join(', ')+'.':''}{Array.isArray(receipt.deferred)&&receipt.deferred.length?' Not scheduled: '+receipt.deferred.map((x:MentorDeferred)=>mentorDeferredLabels[x]).join('; ')+'.':''} See Mentor rounds for live progress.</p>}
   <Notice error={error}/>
   {canReview&&<div className="workspace-actions">
    {!show&&<button type="button" className="primary" disabled={busy} onClick={()=>setShow(true)}>Add feedback and revisit</button>}

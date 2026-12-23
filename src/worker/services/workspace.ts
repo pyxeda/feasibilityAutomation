@@ -16,7 +16,7 @@ import {AppError} from '../lib/errors';
 import {relevanceReason} from './dataset-preflight';
 import {discoverProjects} from './project-discovery';
 import {findRun,updateRun} from '../repositories/runs';
-import {autoselectMentorImageExperiments,mentorFeedback,mentorImageRevision,mentorResult,type MentorProposal} from '../../shared/mentor-ideas';
+import {mentorDeferred,autoselectMentorImageExperiments,mentorFeedback,mentorImageRevision,mentorResult,type MentorProposal} from '../../shared/mentor-ideas';
 import {assessMentorScope,MentorScopeError} from './mentor-ideas';
 export const fail=(message:string,status:400|401|403|404|409|413|503=409):never=>{throw new AppError(status,'workspace_error',message);};
 export function sourceKey(source:Row){return JSON.stringify([source.provider,source.provider==='zip'?new URL(source.repository).href:source.repository,source.revision??'main',source.subset??'']);}
@@ -115,7 +115,7 @@ export class WorkspaceService {
  const runId=(p.current_run_kind==='mentor_tabular'?'mentor-tabular-':'mentor-revision-')+operationId;
  if(body.action==='revisit'){
   const prior=await this.repo.first('SELECT run_id FROM mentor_idea_revisions WHERE run_id=? AND project_id=? AND actor=?',runId,id,actor);
-  if(prior)return {id,runId,status:'queued'};
+  if(prior){const recorded=await findRun(this.env,runId);return {id,runId,status:recorded?.status??'queued',experiments:parseJSON<Row>(recorded?.config??'{}').mentorExperiments,deferred:parseJSON<Row>(recorded?.input_spec??'{}').mentorScope?.deferred??[]};}
  }else if(p.mentor_accepted_run_id===body.runId)return {id,runId:body.runId,status:'accepted'};
  const verdict=mentorResult(p);
  if(!verdict||p.current_run_id!==body.runId||p.archived_at||p.mentor_accepted_run_id||p.catalog_decision||p.assigned_to)
@@ -150,7 +150,7 @@ export class WorkspaceService {
   return queued;
  }
  const plan=mentorImageRevision(comment);
- if(plan.kind==='unsupported')return fail('This image suggestion has no implemented experiment yet. No baseline was rerun. Supported comparisons: lower compute, grayscale, or lower resolution. You can also request data cleanup or explicitly repeat the baseline.',400);
+ if(plan.kind==='unsupported')return fail('No round queued. The requested experiment is not available. Try a named MobileNet or EfficientNet comparison, compact RGB, grayscale, lower resolution, or request data cleanup.',400);
  const sourceAvailable=p.dataset_key&&!p.invalid_result&&await this.env.ARTIFACTS.head(p.dataset_key);
  if(plan.kind==='experiment'&&!sourceAvailable)return fail('A usable dataset snapshot is required for this experiment. Request dataset cleanup or a new download first.',400);
  const kind=plan.kind==='repair'||!sourceAvailable?'fetch':'analysis';
@@ -163,8 +163,9 @@ export class WorkspaceService {
  const overrides=plan.kind==='experiment'
   ?{analysisConfig:{...baseWithoutVariants,trainingProtocol:'feature-screen-v1' as const,mentorExperiments:plan.variants,maxRunSeconds:Math.min(base.maxRunSeconds,1800)},fetchLimits:snapshotLimits??previousInput.limits,qualityThreshold:previousInput.qualityThreshold}
   :{analysisConfig:baseWithoutVariants,fetchLimits:snapshotLimits??previousInput.limits,qualityThreshold:previousInput.qualityThreshold};
- await this.repo.enqueue(p,kind,actor,runId,overrides,null,'dedicated',{comment,previousRunId:body.runId});
- return {id,runId,status:'queued',plan:plan.kind,...(plan.kind==='experiment'?{experiments:plan.variants}:{})};
+ const deferred=mentorDeferred(comment);
+ await this.repo.enqueue(p,kind,actor,runId,overrides,null,'dedicated',{comment,previousRunId:body.runId,deferred});
+ return {id,runId,status:'queued',plan:plan.kind,deferred,...(plan.kind==='experiment'?{experiments:plan.variants}:{})};
  }
  async importURL(input:unknown,actor:string,id:string,proposal?:MentorProposal){return this.locked('orchestration',async()=>{
  const config=urlImport.parse(input),url=new URL(config.url);

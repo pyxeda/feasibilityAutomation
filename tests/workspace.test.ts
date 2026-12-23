@@ -1,3 +1,5 @@
+import {mentorRounds} from '../src/client/workspace/MentorRounds';
+import {mentorDeferred,mentorImageRevision} from '../src/shared/mentor-ideas';
 import {requeueRecoverableRuns} from '../src/worker/services/run-retry';
 import {dispatchMentorTabular} from '../src/worker/services/mentor-tabular-persistence';
 import {automatorProjectCode,projectIdFromAutomatorCode} from '../src/shared/automator-project-code';
@@ -1200,6 +1202,35 @@ describe('mentor idea feasibility',()=>{
   expect((await f.request(path,'POST',{...draft,runId:next.runId})).status).toBe(409);
   expect(await f.service.repo.dataset(id)).toMatchObject({catalog_decision:'failed',mentor_accepted_run_id:next.runId});
   expect((await (await f.request('/dashboard/datasets?q=Mentor')).json() as any).datasets[0].dashboard_state).toBe('failed');
+ });
+ it('records requested but unscheduled work in a queued mentor round and used metrics after it finishes',async()=>{
+  const f=fixture();f.env.AI={run:vi.fn(async()=>({response:{eligible:true}}))} as any;
+  const {datasetId,runId}=await (await f.request('/mentor-ideas','POST',idea,'scope-trace')).json() as any;
+  const url='/datasets/'+datasetId, revision=url+'/mentor-feedback';
+  await updateRun(f.env,runId,'completed',null,{});
+  f.objects.set('runs/'+runId+'/dataset.zip','PK');
+  await f.service.followups();
+  const original='analysis-'+runId;
+  await updateRun(f.env,original,'failed','Static test failure');
+  const unsched='Evaluate a low-power cascade with confidence routing.';
+  expect(mentorImageRevision(unsched).kind).toBe('unsupported');
+  expect((await f.request(revision,'POST',{runId:original,action:'revisit',comment:unsched},'cascade-alone')).status).toBe(400);
+  const comment='Rerun MobileNetV3, compare a full spectrum of heavy and cheap models, and evaluate confidence-based routing and knowledge distillation.';
+  const queued=await f.request(revision,'POST',{runId:original,action:'revisit',comment},'split-scope');
+  expect(queued.status).toBe(202);
+  const result=await queued.json() as any;
+  expect(result).toMatchObject({status:'queued',experiments:['mobilenet-v3-small','efficientnet-b0','compact-image'],deferred:['cascade','distillation','spectrum']});
+  expect(mentorDeferred(comment)).toEqual(result.deferred);
+  let detail=await (await f.request(url)).json() as any;
+  const rounds=mentorRounds(detail.mentorTimeline);
+  expect(rounds).toMatchObject([{initial:true,runs:[{id:runId},{id:original}]},{number:1,comment,runs:[{id:result.runId,status:'queued',recorded_start:null}]}]);
+  await updateRun(f.env,result.runId,'running');
+  await updateRun(f.env,result.runId,'completed',null,{mentorExperiment:{holdoutImages:40,baseline:{accuracy:.625},variants:[{id:'mobilenet-v3-small',accuracy:.675}],unmeasuredVariants:[{id:'efficientnet-b0',reason:'time_budget'}]}});
+  detail=await (await f.request(url)).json() as any;
+  expect(mentorRounds(detail.mentorTimeline)[1].runs[0]).toMatchObject({status:'completed',recorded_start:expect.any(String),finished_at:expect.any(String),image:{holdoutImages:40,variants:[{id:'mobilenet-v3-small',accuracy:.675}]}});
+  const shared=await f.service.repo.mentorTimeline(datasetId,false);
+  expect(shared.revisions).toEqual([expect.objectContaining({run_id:result.runId,deferred:['cascade','distillation','spectrum']})]);
+  expect(JSON.stringify(shared.revisions)).not.toContain(comment);
  });
  it('queues supported non-image CSV input without routing it to the image trainer',async()=>{
   const f=fixture();f.env.AI={run:vi.fn(async()=>({response:{eligible:true}}))} as any;

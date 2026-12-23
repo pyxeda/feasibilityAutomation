@@ -120,3 +120,11 @@ manifests with exact relative paths, canonical labels, split roles and SHA-256
 can recover an exploratory study on authored training images. Other splits
 remain reserved; report any study narrowing or duplicate exclusions. Do not
 describe an internal result as a replication of the author's external benchmark.
+
+### Mentor rounds
+The dataset page lists submitted rounds independently of later reruns. Use the
+queued, started and ended times, the scheduled comparison, tests not scheduled,
+and each run's actual evidence. A later round does not erase earlier results.
+CPU timing is a compute proxy, not measured electrical power. Unsupported ideas
+such as a cascade or distillation are reported as not scheduled; an unavailable
+plan never silently becomes a different experiment.

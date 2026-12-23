@@ -169,3 +169,11 @@ a.evidence-source { color: var(--blue); }
 .study-filter-tags {display:flex;flex-wrap:wrap;gap:6px;list-style:none;padding:0;margin:10px 0 0}
 .study-filters .study-filter-tags li {margin:0;padding:2px 8px;border-radius:12px;background:var(--blue-soft)}
 @media (max-width:560px) {.study-filter-grid {grid-template-columns:minmax(0,1fr)}}
+
+.mentor-rounds{display:grid;gap:.75rem}
+.mentor-rounds h2,.mentor-rounds h3,.mentor-rounds p{margin-block:.25rem}
+.mentor-round{border-top:1px solid var(--line,#dde3e9);padding-block:1rem .5rem}
+.mentor-round h3{display:flex;align-items:center;flex-wrap:wrap;gap:.55rem}
+.mentor-round-step{padding:.5rem 0}
+.mentor-rounds td small{display:block}
+.mentor-rounds caption{text-align:left;font-weight:600;padding:.4rem 0}

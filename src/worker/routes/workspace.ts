@@ -63,9 +63,10 @@ workspace.get('/datasets/:id',async c=>{
  const id=c.req.param('id'),repo=new WorkspaceService(c.env).repo;
  const detail=await repo.detail(id,z.coerce.number().int().min(1).default(1).parse(c.req.query('page')));
  if(!detail)return fail('Dataset not found',404);
- if(!detail.dataset.idea_proposer||detail.dataset.created_by!==c.get('identity').email||c.get('identity').kind==='service')return c.json(detail);
- const mentorHistory=await repo.all('SELECT run_id,previous_run_id,comment,created_at FROM mentor_idea_revisions WHERE project_id=? ORDER BY created_at DESC,run_id DESC LIMIT 25',id);
- return c.json({...detail,mentorHistory});
+ if(!detail.dataset.idea_proposer||c.get('identity').kind==='service')return c.json(detail);
+ const owner=detail.dataset.created_by===c.get('identity').email;
+ const mentorTimeline=await repo.mentorTimeline(id,owner);
+ return c.json({...detail,mentorTimeline,...(owner?{mentorHistory:mentorTimeline.revisions}:{})});
 });
 workspace.get('/datasets/:id/download',async c=>{const p=await new WorkspaceService(c.env).repo.dataset(c.req.param('id'));if(!p?.dataset_key)return fail('Dataset not available',404);const object=await c.env.ARTIFACTS.get(p.dataset_key);if(!object)return fail('Stored dataset is missing',404);return new Response(object.body,{headers:{'Content-Type':'application/zip','Content-Disposition':'attachment; filename="dataset.zip"','Cache-Control':'no-store'}});});
 workspace.get('/datasets/:id/local-runner',async c=>{const detail=await new WorkspaceService(c.env).repo.detail(c.req.param('id'));if(!detail?.dataset.dataset_key)return fail('Dataset not available',404);const snapshot=detail.snapshots.find(s=>s.dataset_key===detail.dataset.dataset_key);return new Response(localKit(detail.dataset,snapshot,c.env.APP_RELEASE_VERSION,detail.runs.find(r=>r.id===detail.dataset.current_run_id)?.config,parseJSON<any>(detail.runs.find(r=>r.id===detail.dataset.current_run_id)?.input_spec).qualityThreshold??detail.dataset.quality_threshold) as Uint8Array<ArrayBuffer>,{headers:{'Content-Type':'application/zip','Content-Disposition':'attachment; filename="feasibility-local-runner.zip"','Cache-Control':'no-store'}});});
