@@ -33,6 +33,29 @@ class ArchiveSamplingTests(unittest.TestCase):
                 self.assertFalse((root/str(n)/'irrelevant.bin').exists())
                 identities.append([(r['category'],Path(r['path']).read_bytes()) for r in rows])
             self.assertEqual(*identities)
+    def test_csv_budget_counts_only_manifests_and_streams_above_old_cap(self):
+        from archive_sample import csv_labels
+        with tempfile.TemporaryDirectory() as temp:
+            archive_path=Path(temp)/'metadata.zip'
+            with zipfile.ZipFile(archive_path,'w') as z:
+                z.writestr('report.csv','metric,text\n'+('stage,'+'x'*1000+'\n')*33000)
+                z.writestr('labels.csv','filename,label,notes\n'+('a.png,ripe,'+'n'*1000+'\n')*9000)
+            with zipfile.ZipFile(archive_path) as z:
+                labels,manifests=csv_labels(z,{i.filename:i for i in z.infolist()},['a.png'])
+            self.assertEqual((labels,manifests),({'a.png':'ripe'},['labels.csv']))
+
+    def test_recognized_manifests_share_an_explicit_budget(self):
+        from archive_sample import csv_labels
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temp:
+            archive_path=Path(temp)/'metadata.zip'
+            with zipfile.ZipFile(archive_path,'w') as z:
+                z.writestr('first.csv','filename,label\na.png,ripe\n')
+                z.writestr('second.csv','filename,label\na.png,ripe\n')
+            with patch('archive_sample.MANIFEST_BYTES',40),zipfile.ZipFile(archive_path) as z:
+                with self.assertRaisesRegex(ValueError,'CSV label metadata exceeds'):
+                    csv_labels(z,{i.filename:i for i in z.infolist()},['a.png'])
+
     def test_csv_labels_skip_unlabeled_files_and_survive_snapshot(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);src=self.fixture(root,True)

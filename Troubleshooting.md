@@ -108,3 +108,8 @@ Mentor studies automatically retry eligible infrastructure failures twice (after
 
 ### When a mentor idea needs scope review
 Ordinary observational crop studies (including research on existing public images of crop symptoms) are not sensitive just because of the subject. The form distinguishes a real scope concern from a proposal that needs clarification. The mentor can revise the description and resubmit repeatedly, or accept the decision and close. Each edit is reviewed again before any project or compute job is created. Review does not override a genuine safety restriction or imply a dataset format is executable.
+
+Image ZIP imports allow 32 MiB combined uncompressed CSV label manifests. The
+importer checks bounded headers and reads recognized manifests incrementally.
+Unrelated CSV data does not consume the label budget. Archive size, file count,
+compression ratio, image path validation and extraction limits remain separate.

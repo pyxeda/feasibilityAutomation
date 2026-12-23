@@ -4,7 +4,9 @@ from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
 from engine import IMAGE_EXTENSIONS, SPLIT, validate_data_limits, wrapped_source_split
 
-MANIFEST_BYTES=8*1024**2
+MANIFEST_BYTES=32*1024**2
+CSV_HEADER_BYTES=64*1024
+CSV_HEADER_SCAN_BYTES=8*1024**2
 PATH_FIELDS=('filename','file_name','filepath','file_path','path','image','image_path')
 LABEL_FIELDS=('label','class','category','class_id')
 
@@ -31,32 +33,42 @@ def folder_labels(names):
 def csv_labels(archive, members, images):
     labels={};manifests=[];known=set(images);basenames=defaultdict(list)
     for name in images:basenames[PurePosixPath(name).name].append(name)
-    total=0
+    total=0;header_bytes=0
     for name,info in members.items():
-        if not name.lower().endswith('.csv'):continue
-        # Large data CSVs aren't label manifests. Never decompress them speculatively.
-        if info.file_size>MANIFEST_BYTES:continue
-        total+=info.file_size
-        if total>MANIFEST_BYTES:raise ValueError('CSV label metadata exceeds 8 MiB budget')
+        if not name.lower().endswith('.csv') or info.is_dir():continue
+        # Inspect only a bounded header before charging the label-manifest budget.
+        # Unrelated CSV data is not decompressed or parsed in full.
+        with archive.open(info) as stream:
+            header=stream.readline(CSV_HEADER_BYTES+1)
+        header_bytes+=len(header)
+        if header_bytes>CSV_HEADER_SCAN_BYTES:raise ValueError('Archive CSV header scan exceeds 8 MiB budget')
+        if len(header)>CSV_HEADER_BYTES:continue
         try:
-            reader=csv.DictReader(io.StringIO(archive.read(info).decode('utf-8-sig')))
-            fields={f.strip().lower():f for f in reader.fieldnames or []}
-            path_col=next((fields[k] for k in PATH_FIELDS if k in fields),None)
-            label_col=next((fields[k] for k in LABEL_FIELDS if k in fields),None)
-            if not path_col or not label_col:continue
-            manifests.append(name)
-            for row in reader:
-                raw=row.get(path_col);label=row.get(label_col)
-                if not isinstance(raw,str) or not isinstance(label,str):raise ValueError('Incomplete CSV classification label')
-                path=clean_path(raw.strip());label=label.strip()
-                if not label or len(label)>200:raise ValueError('Invalid CSV classification label')
-                candidates={p for p in (path,str(PurePosixPath(name).parent/path)) if p in known}
-                if not candidates and '/' not in path:candidates=set(basenames.get(path,[]))
-                if len(candidates)!=1:raise ValueError('CSV image path is missing or ambiguous; use exact relative paths')
-                matched=candidates.pop()
-                if matched in labels and labels[matched]!=label:raise ValueError('Conflicting CSV labels for the same image')
-                labels[matched]=label
-        except UnicodeError:continue
+            fields={f.strip().lower():f for f in next(csv.reader([header.decode('utf-8-sig')]),[])}
+        except (UnicodeError,csv.Error):
+            continue
+        path_col=next((fields[k] for k in PATH_FIELDS if k in fields),None)
+        label_col=next((fields[k] for k in LABEL_FIELDS if k in fields),None)
+        if not path_col or not label_col:continue
+        total+=info.file_size
+        if total>MANIFEST_BYTES:
+            raise ValueError(f'CSV label metadata exceeds {MANIFEST_BYTES//1024**2} MiB budget')
+        manifests.append(name)
+        try:
+            with archive.open(info) as stream,io.TextIOWrapper(stream,encoding='utf-8-sig',newline='') as text:
+                for row in csv.DictReader(text):
+                    raw=row.get(path_col);label=row.get(label_col)
+                    if not isinstance(raw,str) or not isinstance(label,str):raise ValueError('Incomplete CSV classification label')
+                    path=clean_path(raw.strip());label=label.strip()
+                    if not label or len(label)>200:raise ValueError('Invalid CSV classification label')
+                    candidates={p for p in (path,str(PurePosixPath(name).parent/path)) if p in known}
+                    if not candidates and '/' not in path:candidates=set(basenames.get(path,[]))
+                    if len(candidates)!=1:raise ValueError('CSV image path is missing or ambiguous; use exact relative paths')
+                    matched=candidates.pop()
+                    if matched in labels and labels[matched]!=label:raise ValueError('Conflicting CSV labels for the same image')
+                    labels[matched]=label
+        except (UnicodeError,csv.Error) as error:
+            raise ValueError('Malformed CSV classification label manifest') from error
     return labels,manifests
 
 
