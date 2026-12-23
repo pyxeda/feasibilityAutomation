@@ -1233,6 +1233,38 @@ describe('mentor idea feasibility',()=>{
   expect(shared.revisions).toEqual([expect.objectContaining({run_id:result.runId,deferred:['cascade','distillation','spectrum']})]);
   expect(JSON.stringify(shared.revisions)).not.toContain(comment);
  });
+ it('queues all requested tests before an initial mentor idea can reach a verdict',async()=>{
+  const f=fixture();f.env.AI={run:vi.fn(async()=>({response:{eligible:true}}))} as any;
+  const description='Compare a full spectrum of heavy and cheap image models, confidence-based routing, knowledge distillation and compute-aware selection.';
+  const {datasetId,runId}=await (await f.request('/mentor-ideas','POST',{...idea,proposal:{...idea.proposal,description}},'initial-multi-test')).json() as any;
+  await updateRun(f.env,runId,'completed',null,{});
+  f.objects.set('runs/'+runId+'/dataset.zip','PK');
+  await f.service.followups();
+  const current='analysis-'+runId;
+  const row=await f.service.repo.dataset(datasetId);
+  expect(row).toMatchObject({stage:'analysis_queued',current_run_id:current});
+  const detail=await (await f.request('/datasets/'+datasetId)).json() as any;
+  const timeline=detail.mentorTimeline.runs.find((r:any)=>r.id===current);
+  const expected=['mobilenet-v3-small','mobilenet-v2','efficientnet-b0','compact-image','confidence-cascade','distilled-compact','compute-frontier'];
+  expect(JSON.parse(timeline.experiments)).toEqual(expected);
+  expect(JSON.parse(timeline.required)).toEqual(expected);
+  await updateRun(f.env,current,'completed',null,{mentorExperiment:{variants:[{id:'mobilenet-v3-small'}]}});
+  expect(await f.service.repo.dataset(datasetId)).toMatchObject({stage:'failed',error:expect.stringContaining('incomplete')});
+  expect((await f.request('/datasets/'+datasetId+'/mentor-feedback','POST',{runId:current,action:'accept'})).status).toBe(409);
+ });
+ it('does not let an exploratory baseline stand in for an unavailable initial test',async()=>{
+  const f=fixture();f.env.AI={run:vi.fn(async()=>({response:{eligible:true}}))} as any;
+  const description='Measure actual electrical power in watts on a Raspberry Pi.';
+  const {datasetId,runId}=await (await f.request('/mentor-ideas','POST',{...idea,proposal:{...idea.proposal,description}},'unavailable-initial')).json() as any;
+  await updateRun(f.env,runId,'completed',null,{});
+  f.objects.set('runs/'+runId+'/dataset.zip','PK');
+  await f.service.followups();
+  const current='analysis-'+runId;
+  const detail=await (await f.request('/datasets/'+datasetId)).json() as any;
+  expect(JSON.parse(detail.mentorTimeline.runs.find((r:any)=>r.id===current).deferred)).toEqual(['power','unmapped']);
+  await updateRun(f.env,current,'failed','Exploratory baseline did not complete.');
+  expect((await f.request('/datasets/'+datasetId+'/mentor-feedback','POST',{runId:current,action:'accept'})).status).toBe(409);
+ });
  it('queues supported non-image CSV input without routing it to the image trainer',async()=>{
   const f=fixture();f.env.AI={run:vi.fn(async()=>({response:{eligible:true}}))} as any;
   const r=await f.request('/mentor-ideas','POST',{url:'https://github.com/sample/project/blob/main/data.csv',proposal:{proposer:'CSV Mentor',description:'Compare classification of non-sensitive sample labels.\nTarget: category\nFeatures: magnitude\nIndependent rows: yes'}},'csv');

@@ -70,7 +70,7 @@ export function MentorRounds({id,timeline,currentId,archived,final}:{id:string;t
   const measured=[...new Set(runs.flatMap(r=>(r.image?.variants??[]).map((v:RecordData)=>String(v.id))))];
   const repeated=measured.filter(m=>earlier.has(m));
   const plan=[...new Set(runs.flatMap(r=>read(r.experiments,[]) as string[]))];
-  const saved=runs.find(r=>r.id===round.run_id);const deferred=(read(saved?.deferred,round.deferred??[]) as MentorDeferred[]).filter(x=>x in mentorDeferredLabels);
+  const saved=runs.find(r=>r.id===round.run_id);const deferred=(read(latest?.deferred??saved?.deferred,round.deferred??[]) as MentorDeferred[]).filter(x=>x in mentorDeferredLabels);
   const required=read(latest?.required,[]) as string[];
   const missing=required.filter(x=>!latest?.image?.variants?.some((v:RecordData)=>v.id===x));
   const partial=(latest?.status==='completed'||latest?.status==='failed')&&(deferred.length>0||missing.length>0);

@@ -27,6 +27,7 @@ export const mentorDeferredLabels={
  power:'Electrical power or energy measurement',
  compute:'CPU/accuracy trade-off analysis',
  spectrum:'The full model spectrum beyond the supported comparison',
+ unmapped:'The original mentor hypothesis has no mapped test; any baseline below is exploratory',
 } as const;
 export type MentorDeferred=keyof typeof mentorDeferredLabels;
 export function mentorDeferred(text:string):MentorDeferred[]{
@@ -34,7 +35,7 @@ export function mentorDeferred(text:string):MentorDeferred[]{
  if(/\b(?:cascades?|hierarch\w*|rout\w*\s+.{0,35}\b(?:heav|larg)\w*|confidence[- ]based routing)\b/i.test(text))ideas.push('cascade');
  if(/\b(?:distill\w*|teacher[- ]student)\b/i.test(text))ideas.push('distillation');
  if(/\b(?:(?:measure\w*|test\w*)\s+(?:(?:electrical|actual)\s+)?(?:energy|power)|joules?|watts?)\b/i.test(text))ideas.push('power');
- if(/\b(?:power[- ]aware|latency[- ]accuracy|compute frontier|accuracy[- ]latency)\b/i.test(text))ideas.push('compute');
+ if(/\b(?:power[- ]aware|latency[- ]accuracy|compute frontier|accuracy[- ]latency|compute[- ]aware)\b/i.test(text))ideas.push('compute');
  if(/\b(?:full spectrum|heavy and cheap|heavy and light|heavy models and cheap|heavy models and light)\b/i.test(text))ideas.push('spectrum');
  return ideas;
 }
@@ -59,7 +60,7 @@ export function mentorImageRevision(text:string){
  const composed:MentorExperimentType[]=[];
  if(goals.includes('cascade'))composed.push('confidence-cascade');
  if(goals.includes('distillation'))composed.push('distilled-compact');
- if(/\b(?:power[- ]aware|latency[- ]accuracy|compute frontier|accuracy[- ]latency)\b/i.test(s)){
+ if(/\b(?:power[- ]aware|latency[- ]accuracy|compute frontier|accuracy[- ]latency|compute[- ]aware)\b/i.test(s)){
   variants.push('mobilenet-v3-small','efficientnet-b0','compact-image');
   composed.push('compute-frontier');
  }
@@ -84,7 +85,8 @@ export function autoselectMentorImageExperiments(idea:string):MentorExperimentTy
   ? ['mobilenet-v3-small','mobilenet-v2','compact-image']
   : ['mobilenet-v3-small','efficientnet-b0','compact-image'];
  const requested=mentorImageRevision(s);
- const preferred=requested.kind==='experiment'?requested.variants.filter(v=>!['confidence-cascade','distilled-compact','compute-frontier'].includes(v)):[];
+ if(requested.kind==='experiment')return requested.variants;
+ const preferred:MentorExperimentType[]=[];
  const negation=/\b(?:no|do not|don.t|avoid|exclude|without)\s+(?:use |test |run |a )?(.{0,28})/g;
  const forbidden=[...s.matchAll(negation)].map(m=>m[1]);
  const names:Record<MentorExperimentType,RegExp>={

@@ -29,7 +29,7 @@ export class WorkspaceService {
  async idempotent(actor:string,key:string|undefined,scope:string,payload:unknown,fn:(id:string)=>Promise<unknown>){if(!key)return fn(crypto.randomUUID());if(key.length>200)return fail('Idempotency-Key is too long',400);const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(actor+'\n'+scope+'\n'+key));const id=Array.from(new Uint8Array(digest)).map(n=>n.toString(16).padStart(2,'0')).join('');const fingerprint=JSON.stringify(payload);return this.locked('request:'+id,async()=>{const prior=await this.repo.request(id);if(prior){if(prior.fingerprint!==fingerprint)return fail('Idempotency key was already used for a different request');return parseJSON(prior.result);}const result=await fn(id);await this.repo.saveRequest(id,fingerprint,result);return result;});}
  async save(kind:string,id:string,input:unknown,actor:string){const config=kind==='source'?sourceConfig.parse(input):kind==='interest'?interestConfig.parse(input):ruleConfig.parse(input);if('sourceIds' in config)for(const sourceId of config.sourceIds)if(!await this.repo.setting(sourceId,'source'))return fail('A selected source no longer exists',400);if('interestId' in config&&!await this.repo.setting(config.interestId,'interest'))return fail('Choose an existing interest',400);return this.repo.saveSetting(id,kind,config,actor);}
  async wake(){try{await this.env.JOBS.send({runId:'workspace-dispatch'});}catch(error){console.error(JSON.stringify({event:'dispatch_wake_deferred',error:error instanceof Error?error.name:'unknown'}));}}
- async queue(id:string,kind:'fetch'|'analysis',actor:string,operationId:string=crypto.randomUUID(),overrides:Controls={},parent:string|null=null,mode:'pool'|'dedicated'='pool',expectedRunId?:string){
+ async queue(id:string,kind:'fetch'|'analysis',actor:string,operationId:string=crypto.randomUUID(),overrides:Controls={},parent:string|null=null,mode:'pool'|'dedicated'='pool',expectedRunId?:string,initialMentorScope?:{required:string[];deferred:string[]}){
  const prior=await findRun(this.env,operationId);if(prior)return {runId:operationId,status:prior.status,statusUrl:`/api/feasibility/runs/${operationId}`};
  const p=await this.repo.dataset(id);if(!p)return fail('Dataset not found',404);
  if(expectedRunId&&(p.current_run_id!==expectedRunId||p.stage!=='failed'))return fail('This attempt has newer work. Open the dataset for its current state.');
@@ -40,7 +40,7 @@ export class WorkspaceService {
  if(kind==='analysis'&&p.invalid_result)return fail('This analysis was withdrawn. Fetch a fresh source to correct the labels.');
  if(kind==='analysis'&&(!p.dataset_key||!await this.env.ARTIFACTS.head(p.dataset_key)))return fail('Download or upload a dataset successfully before analysis');
  if(kind==='analysis'&&!overrides.fetchLimits&&String(p.dataset_key).startsWith('runs/')){const snapshotRun=await findRun(this.env,String(p.dataset_key).split('/')[1]);if(snapshotRun&&snapshotRun.project_id===p.id)overrides={...overrides,fetchLimits:parseJSON<Row>(snapshotRun.input_spec).limits};}
- await this.repo.enqueue(p,kind,actor,operationId,overrides,parent,mode);await this.wake();return {runId:operationId,status:'queued',statusUrl:`/api/feasibility/runs/${operationId}`};
+ await this.repo.enqueue(p,kind,actor,operationId,overrides,parent,mode,undefined,initialMentorScope);await this.wake();return {runId:operationId,status:'queued',statusUrl:`/api/feasibility/runs/${operationId}`};
  }
  async overrideQuality(id:string,input:unknown,actor:string,operationId:string,undo=false){
  const body=qualityOverrideInput.parse(input),p=await this.repo.dataset(id);if(!p)return fail('Dataset not found',404);
@@ -75,9 +75,12 @@ export class WorkspaceService {
  async followups(mentorOnly=false){for(const run of await this.repo.followups(mentorOnly)){const p=await this.repo.dataset(run.project_id);if(!p||p.current_run_id!==run.id||p.stage!=='fetched')continue;const obj=await this.env.ARTIFACTS.head(p.dataset_key);if(!obj)continue;await this.repo.snapshot(p,run,obj,parseJSON(run.result));
  const input=parseJSON<Row>(run.input_spec),base=runConfig.parse(parseJSON(run.config));
  const initial=!!p.idea_proposer&&String(run.id).replace(/^auto-retry-[12]-/,'').startsWith('import-fetch-');
- const variants=initial?autoselectMentorImageExperiments(String(p.mentor_idea??'')):[];
+ const idea=String(p.mentor_idea??'');
+ const plan=initial?mentorImageRevision(idea):null;
+ const variants=initial?autoselectMentorImageExperiments(idea):[];
+ const scope=initial?{required:plan?.kind==='experiment'?plan.variants:[],deferred:plan?.kind==='unsupported'?[...(mentorDeferred(idea).includes('power')?['power']:[]),'unmapped']:[]}:undefined;
  const analysisConfig=variants.length?{...base,trainingProtocol:'feature-screen-v1' as const,mentorExperiments:variants,maxRunSeconds:Math.min(base.maxRunSeconds,2400)}:base;
- await this.queue(p.id,'analysis',run.owner,'analysis-'+run.id,{fetchLimits:input.limits,analysisConfig,qualityThreshold:input.qualityThreshold},run.id,run.execution_mode??'pool');}}
+ await this.queue(p.id,'analysis',run.owner,'analysis-'+run.id,{fetchLimits:input.limits,analysisConfig,qualityThreshold:input.qualityThreshold},run.id,run.execution_mode??'pool',undefined,scope);}}
  async dispatch(){
  // Keep the original slot name so an in-flight singleton job survives rollout.
  for(const run of await this.repo.abandonedClaims())await updateRun(this.env,run.id,'failed','Trainer startup was interrupted. Retry manually.');
@@ -126,7 +129,7 @@ export class WorkspaceService {
   const scope=parseJSON<Row>(current?.input_spec).mentorScope;
   const experiment=parseJSON<Row>(current?.result).mentorExperiment;
   const legacy=scope?null:await this.repo.first('SELECT comment FROM mentor_idea_revisions WHERE project_id=? AND run_id=?',id,body.runId.replace(/^auto-retry-[12]-/,''));
-  if((scope?.required?.length&&scope.required.some((id:string)=>!experiment?.variants?.some((v:Row)=>v.id===id)))||(legacy&&mentorDeferred(String(legacy.comment??'')).length))
+  if(scope?.deferred?.length||(scope?.required?.length&&scope.required.some((id:string)=>!experiment?.variants?.some((v:Row)=>v.id===id)))||(legacy&&mentorDeferred(String(legacy.comment??'')).length))
    return fail('The requested tests do not all have measured results. Retry or narrow the scope before accepting a verdict.');
   const now=timestamp(), reason=verdict==='failed'?'The submitter accepted the failed feasibility verdict. See the latest run for the reason.':'The submitter accepted the weak feasibility verdict. See the latest run and publication review for the evidence.';
   const guard=`id=? AND created_by=? AND current_run_id=? AND updated_at=? AND archived_at IS NULL AND mentor_accepted_run_id IS NULL

@@ -19,7 +19,7 @@ export function MentorIdea({project,currentRun,history,onChange}:{project:Record
  const retry=!final&&!project.archived_at&&!project.assigned_to?retryTiming(currentRun??{},Date.now(),true):null,attempt=retryAttempt(currentRun?.id);
  const scope=read(currentRun?.input_spec).mentorScope;
  const oldRevision=history.find(r=>r.run_id===currentRun?.id?.replace(/^auto-retry-[12]-/,''));
- const missingRequested=scope?.required?.some((id:string)=>!measured?.variants?.some((v:RecordData)=>v.id===id))??Boolean(oldRevision?.deferred?.length);
+ const missingRequested=scope?Boolean(scope.deferred?.length||scope.required?.some((id:string)=>!measured?.variants?.some((v:RecordData)=>v.id===id))):Boolean(oldRevision?.deferred?.length);
  const canReview=!retry&&!!verdict&&!final&&!project.archived_at&&me?.email===project.created_by;
  async function send(action:'accept'|'revisit'){
   const body={runId:project.current_run_id,action,...(action==='revisit'?{comment:comment.trim()}:{})};
@@ -34,7 +34,7 @@ export function MentorIdea({project,currentRun,history,onChange}:{project:Record
   <h2>Mentor idea</h2>
   <p>Suggested by <strong>{project.idea_proposer}</strong> · <strong>{retry?'Automatic retry pending':missingRequested?'Requested tests not yet complete':verdict?(final?'Final: ':'Provisional: ')+title(verdict):'In progress'}</strong></p>
   <p style={{whiteSpace:'pre-wrap'}}>{project.mentor_idea}</p>
-  {Array.isArray(plan)&&plan.length>0&&<p><strong>Experiment:</strong> {plan.map(x=>labels[x]??x).join(', ')} versus the standard ResNet-18 baseline on the same images.</p>}
+  {Array.isArray(plan)&&plan.length>0&&<p><strong>Experiment:</strong> {plan.map(x=>mentorModelLabels[x]??x).join(', ')} versus the standard ResNet-18 baseline on the same images.</p>}
   {measured&&Array.isArray(measured.variants)&&<div className="table-wrap"><table><thead><tr><th>Model</th><th>Holdout accuracy</th><th>Median CPU time per image</th><th>Saved model</th></tr></thead><tbody>
   {[{...measured.baseline,id:'Baseline'},...measured.variants.filter((v:RecordData)=>typeof v.accuracy==='number')].map((v:RecordData)=><tr key={v.id}><th>{labels[v.id]??v.id}</th><td>{(v.accuracy*100).toFixed(1)}%</td><td>{v.timing.medianMs.toFixed(2)} ms</td><td>{(v.modelBytes/1024).toFixed(1)} KiB</td></tr>)}</tbody></table><p className="muted">{measured.measurement} {measured.splitCaveat}</p></div>}
   {Array.isArray(measured?.unmeasuredVariants)&&measured.unmeasuredVariants.length>0&&<p role="status">Not measured: {measured.unmeasuredVariants.map((v:RecordData)=>[labels[v.id]??v.id,(v.reason==='time_budget'?'time budget reached':v.reason==='model_or_input_unavailable'?'model or input unavailable':v.reason)].filter(Boolean).join(' — ')).join('; ')}. A partial comparison is not a completed test.</p>}
