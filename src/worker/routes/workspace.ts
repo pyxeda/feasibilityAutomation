@@ -1,6 +1,6 @@
 import {queueMentorTabular} from '../services/mentor-tabular-persistence';
 import {mentorPublicCsv} from '../services/mentor-tabular';
-import {assessMentorScope} from '../services/mentor-ideas';
+import {assessMentorScope,MentorScopeError} from '../services/mentor-ideas';
 import {mentorFeedback,mentorProposal} from '../../shared/mentor-ideas';
 import {effectiveStaffQuality} from '../repositories/staff-quality';
 import {sourceCitations} from '../adapters/dataset-citations';
@@ -19,7 +19,7 @@ import {WorkspaceService,fail,nextRun} from '../services/workspace';
 import {localKit} from '../services/local-kit';
 import {listQuery,bulkAction,controls,parseJSON,ruleConfig} from '../../shared/workspace';
 export const workspace=new Hono<AppBindings>();
-workspace.onError((error,c)=>{if(error instanceof z.ZodError)return c.json({error:error.issues.map(issue=>(issue.path.length?issue.path.join('.')+': ':'')+issue.message).join('; '),requestId:c.get('requestId')},400);if(error instanceof SyntaxError)return c.json({error:'Invalid JSON request',requestId:c.get('requestId')},400);if('status' in error)return c.json({error:error.message,requestId:c.get('requestId')},(error as {status:400}).status);console.error(JSON.stringify({event:'workspace_failed',requestId:c.get('requestId'),type:error.name,overloaded:/overload|7429/i.test(error.message)}));return c.json({error:'Operation failed. Retry or check Activity.',requestId:c.get('requestId')},500);});
+workspace.onError((error,c)=>{if(error instanceof MentorScopeError)return c.json({error:error.message,code:error.code,concern:error.concern,requestId:c.get('requestId')},400);if(error instanceof z.ZodError)return c.json({error:error.issues.map(issue=>(issue.path.length?issue.path.join('.')+': ':'')+issue.message).join('; '),requestId:c.get('requestId')},400);if(error instanceof SyntaxError)return c.json({error:'Invalid JSON request',requestId:c.get('requestId')},400);if('status' in error)return c.json({error:error.message,requestId:c.get('requestId')},(error as {status:400}).status);console.error(JSON.stringify({event:'workspace_failed',requestId:c.get('requestId'),type:error.name,overloaded:/overload|7429/i.test(error.message)}));return c.json({error:'Operation failed. Retry or check Activity.',requestId:c.get('requestId')},500);});
 const cursor=z.coerce.number().int().min(0).default(0);
 workspace.get('/datasets/:id/source-citations',async c=>{
  if(c.get('identity').kind==='service')return c.json({error:'User sign-in required.'},403);
@@ -119,7 +119,7 @@ workspace.post('/mentor-ideas',bodyLimit({maxSize:16*1024,onError:c=>c.json({err
     return fail('Use a public HTTPS dataset URL without credentials or a fragment.',400);
    const eligible=await assessMentorScope(c.env,proposal.description,source.hostname+source.pathname);
    if(eligible===null)return fail('The idea eligibility check is unavailable. No run was started; please retry.',503);
-   if(!eligible||!eligible.eligible)return fail('This idea is outside the supported non-sensitive research scope. No run was started.',400);
+   if(!eligible.eligible)throw new MentorScopeError(eligible.reason??'unclear');
    options.subjectArea=eligible.category??options.subjectArea;
   }
   if(mentorPublicCsv(url))return queueMentorTabular(c.env,{id,url,actor:identity.email,proposal,subjectArea:options.subjectArea});

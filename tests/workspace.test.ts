@@ -1218,6 +1218,41 @@ describe('mentor idea feasibility',()=>{
   expect((await f.request('/datasets/'+payload.datasetId+'/mentor-feedback','POST',{runId:payload.runId,action:'revisit',comment:'Use the documented group split before calculating accuracy.'},'csv-retry')).status).toBe(400);
   expect((await f.request('/datasets/'+payload.datasetId+'/mentor-feedback','POST',{runId:payload.runId,action:'revisit',comment:'Compare robust scaling on the same holdout.'},'csv-robust')).status).toBe(202);
  });
+ it('identifies the concern and reruns scope review on a clarified tomato study',async()=>{
+  const f=fixture();
+  const model=vi.fn()
+   .mockResolvedValueOnce({response:{eligible:false,reason:'unclear'}})
+   .mockResolvedValueOnce({response:{eligible:false,reason:'unclear'}})
+   .mockResolvedValueOnce({response:{eligible:true,category:'Agriculture & food security'}});
+  f.env.AI={run:model} as any;
+  const crop={...idea,url:'https://huggingface.co/datasets/sample/tomato-leaf-bacterial-disease-photos',proposal:{...idea.proposal,description:'Study tomato bacterial disease.'}};
+  const rejected=await f.request('/mentor-ideas','POST',crop,'tomato1');
+  expect(rejected.status).toBe(400);
+  expect(await rejected.json()).toMatchObject({code:'mentor_scope_review',concern:'unclear',error:expect.stringContaining('does not make clear')});
+  const stillUnclear=await f.request('/mentor-ideas','POST',{...crop,proposal:{...crop.proposal,description:'Study an unspecified tomato crop problem.'}},'tomato2');
+  expect(stillUnclear.status).toBe(400);
+  expect((await f.service.repo.first('SELECT count(*) n FROM dataset_projects'))?.n).toBe(0);
+  expect(f.JOBS.send).not.toHaveBeenCalled();
+  const description='Use existing public tomato leaf photos for visual diagnosis of crop disease symptoms; compare accuracy across cameras. No biological experiments.';
+  const clarified=await f.request('/mentor-ideas','POST',{...crop,proposal:{...crop.proposal,description}},'tomato3');
+  expect(clarified.status).toBe(202);
+  const {datasetId}=await clarified.json() as any;
+  expect(await f.service.repo.dataset(datasetId)).toMatchObject({mentor_idea:description,subject_area:'Agriculture & food security'});
+  expect(model).toHaveBeenCalledTimes(3);
+ });
+ it('keeps direct concerns blocked, and does not treat a missing screening decision as approval',async()=>{
+  const f=fixture();
+  const run=vi.fn().mockResolvedValue({response:{eligible:false,reason:'biosecurity'}});f.env.AI={run} as any;
+  const rejected=await f.request('/mentor-ideas','POST',idea,'scope-a');
+  expect(rejected.status).toBe(400);
+  expect(await rejected.json()).toMatchObject({code:'mentor_scope_review',concern:'biosecurity',error:expect.stringContaining('harmful biological capability')});
+  const retried=await f.request('/mentor-ideas','POST',{...idea,proposal:{...idea.proposal,description:idea.proposal.description+' This is for class.'}},'scope-b');
+  expect(retried.status).toBe(400);
+  run.mockResolvedValueOnce({response:{eligible:true,reason:'biosecurity'}});
+  expect((await f.request('/mentor-ideas','POST',idea,'scope-c')).status).toBe(503);
+  expect((await f.service.repo.first('SELECT count(*) n FROM dataset_projects'))?.n).toBe(0);
+  expect(f.JOBS.send).not.toHaveBeenCalled();
+ });
  it('rejects incomplete, oversized, unsafe and nonpublic requests before enqueue',async()=>{
   const f=fixture();const model=vi.fn(async()=>({response:{eligible:true}}));f.env.AI={run:model} as any;
   for(const input of [{...idea,proposal:{proposer:'',description:idea.proposal.description}},{...idea,proposal:{...idea.proposal,description:'x'.repeat(3001)}},

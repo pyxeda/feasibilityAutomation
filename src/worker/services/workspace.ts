@@ -17,7 +17,7 @@ import {relevanceReason} from './dataset-preflight';
 import {discoverProjects} from './project-discovery';
 import {findRun,updateRun} from '../repositories/runs';
 import {autoselectMentorImageExperiments,mentorFeedback,mentorImageRevision,mentorResult,type MentorProposal} from '../../shared/mentor-ideas';
-import {assessMentorScope} from './mentor-ideas';
+import {assessMentorScope,MentorScopeError} from './mentor-ideas';
 export const fail=(message:string,status:400|401|403|404|409|413|503=409):never=>{throw new AppError(status,'workspace_error',message);};
 export function sourceKey(source:Row){return JSON.stringify([source.provider,source.provider==='zip'?new URL(source.repository).href:source.repository,source.revision??'main',source.subset??'']);}
 export function localClock(date:Date,timezone:string){const parts=new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(date);const get=(name:string)=>parts.find(p=>p.type===name)!.value;return {date:`${get('year')}-${get('month')}-${get('day')}`,time:`${get('hour')}:${get('minute')}`};}
@@ -140,7 +140,7 @@ export class WorkspaceService {
  const comment=body.comment!;
  const scope=await assessMentorScope(this.env,String(p.mentor_idea)+'\nRevision comment: '+comment,String(p.source_repository));
  if(scope===null)return fail('The idea eligibility check is temporarily unavailable. No run was started.',503);
- if(!scope||!scope.eligible)return fail('The revised idea is outside the supported research scope. No run was started.',400);
+ if(!scope.eligible)throw new MentorScopeError(scope.reason??'unclear');
  if(p.current_run_kind==='mentor_tabular'){
   const explicitComparison=/^\s*(?:Target|Features|Independent rows|Timestamp|Time column)\s*:\s*\S/gim.test(comment)||/\b(?:robust scaling|median.?iqr|standard scal(?:ing|er)|gaussian|forward split|chronological|time[ -]series|forecast\w*|rolling origin|repeat the baseline|rerun the baseline)\b/i.test(comment);
   if(!explicitComparison||/\b(?:group(?:ed)? split|geographic|patient|multimodal)\b/i.test(comment))

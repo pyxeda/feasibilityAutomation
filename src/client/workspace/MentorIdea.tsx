@@ -1,7 +1,7 @@
 import {retryAttempt,retryTiming,RETRY_LIMIT} from '../../shared/run-retry';
 import {useRef,useState} from 'react';
 import {mentorResult} from '../../shared/mentor-ideas';
-import {date,request,title,useData,read,type RecordData} from './api';
+import {RequestError,date,request,title,useData,read,type RecordData} from './api';
 import {Notice} from './common';
 
 export function MentorIdea({project,currentRun,history,onChange}:{project:RecordData;currentRun?:RecordData;history:RecordData[];onChange:()=>void}){
@@ -23,7 +23,7 @@ export function MentorIdea({project,currentRun,history,onChange}:{project:Record
   if(key.current?.body!==fingerprint)key.current={body:fingerprint,id:crypto.randomUUID()};
   setBusy(true);setError('');
   try{await request('/datasets/'+encodeURIComponent(project.id)+'/mentor-feedback','POST',body,undefined,key.current.id);setShow(false);setComment('');onChange();}
-  catch(e){setError(e instanceof Error?e.message:'Could not save your feedback.');}
+  catch(e){setError(e instanceof RequestError&&e.code==='mentor_scope_review'?e.message+' If that concern does not apply, clarify what this next round would do and resubmit.':e instanceof Error?e.message:'Could not save your feedback.');}
   finally{setBusy(false);}
  }
  return <section className="panel" aria-label="Mentor idea">

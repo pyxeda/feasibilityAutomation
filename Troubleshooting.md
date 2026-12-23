@@ -105,3 +105,6 @@ Mentor studies automatically retry eligible infrastructure failures twice (after
 
 ## Mentor checks: recoveries and unsupported cases
 \nTransient failures have bounded automatic retry. Oversize normalized mentor snapshots retry with a smaller balanced sample, never higher network limits. Missing or unsafe sources, ambiguous labels, unimplemented grouped or multimodal studies, and unverified evidence can still prevent a verdict of Good. An incomplete model comparison is shown as unmeasured rather than failed evidence.
+
+### When a mentor idea needs scope review
+Ordinary observational crop studies (including research on existing public images of crop symptoms) are not sensitive just because of the subject. The form distinguishes a real scope concern from a proposal that needs clarification. The mentor can revise the description and resubmit repeatedly, or accept the decision and close. Each edit is reviewed again before any project or compute job is created. Review does not override a genuine safety restriction or imply a dataset format is executable.
