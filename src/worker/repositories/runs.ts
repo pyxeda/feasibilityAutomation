@@ -17,6 +17,15 @@ export function wrapperLabels(result:unknown):string[]{
  return aliases.filter(x=>/^(?:resized (?:dataset|testing data(?:set)?)|(?:train(?:ing)?|test(?:ing)?|validation|val) (?:set|data|dataset|split))$/.test(x)||splitPair&&/^(train|training|test|testing|validation|val)$/.test(x));
 }
 export async function updateRun(env:Env,id:string,status:string,error:string|null=null,result:unknown=null){
+ if(status==='completed'&&result&&typeof result==='object'){
+  const row=await findRun(env,id);
+  const spec=JSON.parse(row?.input_spec??'{}');
+  const needed=spec?.mentorScope?.required;
+  const exp=(result as {mentorExperiment?:{variants?:{id:string}[];unmeasuredVariants?:{id:string;reason:string}[]}}).mentorExperiment;
+  if(Array.isArray(needed)&&needed.length&&needed.some(x=>!exp?.variants?.some(v=>v.id===x))){
+   status='failed';error=exp?.unmeasuredVariants?.some(v=>v.reason==='time_budget')?'Requested mentor test timed out before all measurements were available. Partial results retained.':'Requested tests are incomplete. Available measurements are retained; the mentor round is not concluded.';
+  }
+ }
  const labels=status==='completed'?wrapperLabels(result):[];
  let invalid=false;
  if(labels.length){

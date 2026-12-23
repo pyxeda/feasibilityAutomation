@@ -122,6 +122,11 @@ export class WorkspaceService {
   return fail('There is no current provisional verdict to review. Refresh the project.');
  if(p.stage==='failed'&&retryTiming(await findRun(this.env,body.runId)??{},Date.now(),true))return fail('The Automator will retry this recovery automatically.');
  if(body.action==='accept'){
+  const current=await findRun(this.env,body.runId);
+  const scope=parseJSON<Row>(current?.input_spec).mentorScope;
+  const experiment=parseJSON<Row>(current?.result).mentorExperiment;
+  if(scope?.required?.length&&scope.required.some((id:string)=>!experiment?.variants?.some((v:Row)=>v.id===id)))
+   return fail('The requested tests do not all have measured results. Retry or narrow the scope before accepting a verdict.');
   const now=timestamp(), reason=verdict==='failed'?'The submitter accepted the failed feasibility verdict. See the latest run for the reason.':'The submitter accepted the weak feasibility verdict. See the latest run and publication review for the evidence.';
   const guard=`id=? AND created_by=? AND current_run_id=? AND updated_at=? AND archived_at IS NULL AND mentor_accepted_run_id IS NULL
     AND NOT EXISTS(SELECT 1 FROM publication_catalog_decisions d WHERE d.project_id=dataset_projects.id)`;
@@ -150,7 +155,7 @@ export class WorkspaceService {
   return queued;
  }
  const plan=mentorImageRevision(comment);
- if(plan.kind==='unsupported')return fail('No round queued. The requested experiment is not available. Try a named MobileNet or EfficientNet comparison, compact RGB, grayscale, lower resolution, or request data cleanup.',400);
+ if(plan.kind==='unsupported')return fail('No round queued. The requested experiment is not available. Use a supported model, cascade, compact distillation, CPU trade-off comparison, or data cleanup. Actual device power requires a separate hardware measurement.',400);
  const sourceAvailable=p.dataset_key&&!p.invalid_result&&await this.env.ARTIFACTS.head(p.dataset_key);
  if(plan.kind==='experiment'&&!sourceAvailable)return fail('A usable dataset snapshot is required for this experiment. Request dataset cleanup or a new download first.',400);
  const kind=plan.kind==='repair'||!sourceAvailable?'fetch':'analysis';
@@ -163,8 +168,8 @@ export class WorkspaceService {
  const overrides=plan.kind==='experiment'
   ?{analysisConfig:{...baseWithoutVariants,trainingProtocol:'feature-screen-v1' as const,mentorExperiments:plan.variants,maxRunSeconds:Math.min(base.maxRunSeconds,1800)},fetchLimits:snapshotLimits??previousInput.limits,qualityThreshold:previousInput.qualityThreshold}
   :{analysisConfig:baseWithoutVariants,fetchLimits:snapshotLimits??previousInput.limits,qualityThreshold:previousInput.qualityThreshold};
- const deferred=mentorDeferred(comment);
- await this.repo.enqueue(p,kind,actor,runId,overrides,null,'dedicated',{comment,previousRunId:body.runId,deferred});
+ const deferred=mentorDeferred(comment).filter(x=>x==='spectrum'&&plan.kind!=='experiment');
+ await this.repo.enqueue(p,kind,actor,runId,overrides,null,'dedicated',{comment,previousRunId:body.runId,deferred,required:plan.kind==='experiment'?plan.variants:[]});
  return {id,runId,status:'queued',plan:plan.kind,deferred,...(plan.kind==='experiment'?{experiments:plan.variants}:{})};
  }
  async importURL(input:unknown,actor:string,id:string,proposal?:MentorProposal){return this.locked('orchestration',async()=>{

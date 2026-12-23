@@ -125,6 +125,8 @@ describe an internal result as a replication of the author's external benchmark.
 The dataset page lists submitted rounds independently of later reruns. Use the
 queued, started and ended times, the scheduled comparison, tests not scheduled,
 and each run's actual evidence. A later round does not erase earlier results.
-CPU timing is a compute proxy, not measured electrical power. Unsupported ideas
-such as a cascade or distillation are reported as not scheduled; an unavailable
-plan never silently becomes a different experiment.
+CPU timing is a compute proxy, not measured electrical power. The runner supports frozen-feature model comparisons, confidence routing,
+compact-model distillation, and a descriptive CPU-latency/accuracy frontier.
+A round with an unmeasured requested test is incomplete, and temporary
+failures can retry. An unavailable test never silently becomes a different
+experiment. Actual electrical measurements require hardware, not a CPU proxy.

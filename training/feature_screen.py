@@ -85,7 +85,7 @@ def run_screen(output,config,inspection,train,expanded_train,holdout,balance,sam
     if config.get('mentorExperiments'):
         def baseline_predict(im):
             with torch.inference_mode():return int(final.predict(extractor(transform(im).unsqueeze(0)).numpy())[0])
-        experiment=run_mentor_experiments(output,config,train,holdout,categories,score,final.predict(test_x),baseline_predict,budget,emit)
+        experiment=run_mentor_experiments(output,config,train,holdout,categories,score,final.predict(test_x),baseline_predict,budget,emit,teacher_train=x,teacher_alpha=best['regularizationAlpha'])
     sampling.update(finalTrainImages=len(train),holdoutImages=len(holdout))
     balance.update(availableBalancedImageCount=balance['balancedImageCount'],balancedImageCount=len(train)+len(holdout),trainCount=len(train),holdoutFraction=len(holdout)/(len(train)+len(holdout)))
     manifest={'seed':config['seed'],'sampling':sampling,'train':[dict(r,path=r['relativePath']) for r in train],'holdout':[dict(r,path=r['relativePath']) for r in holdout]}
@@ -129,11 +129,11 @@ def mentor_image_backbone(name):
     return extractor,weights.transforms(),str(weights)
 
 
-def run_mentor_experiments(output,config,train,holdout,categories,baseline_score,baseline_predictions,baseline_predict,budget,emit):
+def run_mentor_experiments(output,config,train,holdout,categories,baseline_score,baseline_predictions,baseline_predict,budget,emit,teacher_train=None,teacher_alpha=1.):
     import io
     import torch
     from PIL import Image,ImageOps
-    from sklearn.linear_model import RidgeClassifier
+    from sklearn.linear_model import Ridge,RidgeClassifier
     from sklearn.model_selection import StratifiedKFold
     from engine import metrics
     lookup={c:i for i,c in enumerate(categories)}
@@ -156,7 +156,84 @@ def run_mentor_experiments(output,config,train,holdout,categories,baseline_score
     base_correct=np.asarray(baseline_predictions)==yh
     variants=[];model_variants={};unmeasured=[]
     shape={'compact-image':(16,'RGB'),'grayscale-image':(32,'L'),'low-resolution-image':(32,'RGB')}
-    requested=config['mentorExperiments']
+    composed={'confidence-cascade','distilled-compact','compute-frontier'}
+    requested=sorted(config['mentorExperiments'],key=lambda n:n in composed)
+    teachers={}
+    def ridge(x,y,a):return RidgeClassifier(alpha=a,solver='lsqr',max_iter=200,tol=1e-4).fit(x,y)
+    def logits(m,x):
+        values=m.decision_function(x)
+        return np.column_stack((-values,values)) if values.ndim==1 else values
+    def margin(scores):
+        top=np.sort(scores,axis=1)
+        return top[:,-1]-top[:,-2]
+    def compact(im):
+        return np.asarray(im.resize((16,16),Image.Resampling.BILINEAR),dtype=np.float32).ravel()/255
+    def cached_composed_inputs(check):
+        if teachers:return teachers
+        if teacher_train is None or len(teacher_train)!=len(yt):
+            raise FileNotFoundError('Matched teacher features are unavailable')
+        train_small=[];test_small=[]
+        for rows,out in ((train,train_small),(holdout,test_small)):
+            for row in rows:check();out.append(from_path(row,compact))
+        train_small,test_small=np.stack(train_small),np.stack(test_small)
+        cheap_oof=np.empty((len(train),len(categories)));teacher_oof=np.empty_like(cheap_oof)
+        for fit,val in folds:
+            check();cheap_oof[val]=logits(ridge(train_small[fit],yt[fit],10.),train_small[val])
+            teacher_oof[val]=logits(ridge(teacher_train[fit],yt[fit],teacher_alpha),teacher_train[val])
+        teachers.update(train=train_small,test=test_small,cheap_oof=cheap_oof,teacher_oof=teacher_oof)
+        return teachers
+    def derived_variant(name,check):
+        if name=='compute-frontier':
+            if unmeasured or not variants:raise FileNotFoundError('A dependency of the compute comparison has no measured result')
+            candidates=[{'id':'resnet-18','accuracy':baseline_score['accuracy'],'ms':baseline_timing['medianMs']},
+                        *[{'id':v['id'],'accuracy':v['accuracy'],'ms':v['timing']['medianMs']} for v in variants]]
+            frontier=[v for v in candidates if not any((w['accuracy']>=v['accuracy'] and w['ms']<=v['ms']) and
+                      (w['accuracy']>v['accuracy'] or w['ms']<v['ms']) for w in candidates)]
+            eligible=[v for v in candidates if v['accuracy']>=baseline_score['accuracy']-.025-1e-12]
+            chosen=min(eligible,key=lambda v:(v['ms'],-v['accuracy'],v['id']))
+            return {'id':name,'experimentDetail':{'method':'Observed accuracy/CPU-latency frontier; the 2.5 pp tolerance is fixed, but this descriptive holdout ranking is not independent model-selection validation. No wattage or energy measured.',
+                     'selected':chosen,'frontier':sorted(frontier,key=lambda v:v['ms'])}},None
+        c=cached_composed_inputs(check)
+        if name=='confidence-cascade':
+            cheap=ridge(c['train'],yt,10.)
+            cheap_oof=c['cheap_oof'];heavy_oof=c['teacher_oof'];cm=margin(cheap_oof)
+            cp=cheap_oof.argmax(1);hp=heavy_oof.argmax(1);target=float(np.mean(hp==yt))-.025
+            # Calibrate and freeze exclusively on training-fold predictions. The full teacher
+            # is the fallback when no threshold meets the accuracy tolerance in this study.
+            candidates=np.unique(np.quantile(cm,np.linspace(0,1,21)))
+            choices=[]
+            for value in candidates:
+                route=cm<value
+                score=float(np.mean(np.where(route,hp,cp)==yt))
+                if score>=target-1e-12:choices.append((float(route.mean()),-score,float(value)))
+            threshold=min(choices)[2] if choices else None
+            cheap_test=logits(cheap,c['test'])
+            routing=np.ones(len(yh),dtype=bool) if threshold is None else margin(cheap_test)<threshold
+            predictions=np.where(routing,baseline_predictions,cheap_test.argmax(1))
+            def predict(im):
+                check();scores=logits(cheap,compact(im)[None,:])
+                return baseline_predict(im) if threshold is None or margin(scores)[0]<threshold else int(scores.argmax(1)[0])
+            detail={'method':'Compact RGB first; low-confidence frames go to ResNet-18. Routing threshold frozen from five training folds with a 2.5 pp tolerance versus the teacher.','routed':int(routing.sum()),'total':len(yh),'threshold':threshold,'cheapOnlyAccuracy':float(np.mean(cheap_test.argmax(1)==yh))}
+            weights={'protocol':'compact-ridge-cascade','coef':torch.tensor(cheap.coef_),'intercept':torch.tensor(cheap.intercept_),'threshold':threshold,'fallback':'baseline-model','imageSide':16}
+        else:
+            teacher=c['teacher_oof']/2.
+            soft=np.exp(teacher-teacher.max(axis=1,keepdims=True));soft/=soft.sum(axis=1,keepdims=True)
+            targets=.5*np.eye(len(categories))[yt]+.5*soft
+            student=Ridge(alpha=10.,solver='lsqr',max_iter=200,tol=1e-4).fit(c['train'],targets)
+            hard=Ridge(alpha=10.,solver='lsqr',max_iter=200,tol=1e-4).fit(c['train'],np.eye(len(categories))[yt])
+            predictions=student.predict(c['test']).argmax(1)
+            def predict(im):
+                check();return int(student.predict(compact(im)[None,:]).argmax(1)[0])
+            detail={'method':'Compact RGB student, fixed ridge strength. Training mixes hard labels equally with temperature-2 probabilities from out-of-fold teacher predictions. Same-architecture hard-label control on the same holdout.',
+                    'hardLabelControlAccuracy':float(np.mean(hard.predict(c['test']).argmax(1)==yh))}
+            weights={'protocol':'distilled-compact-ridge','coef':torch.tensor(student.coef_),'intercept':torch.tensor(student.intercept_),'imageSide':16}
+        score=metrics(yh,predictions,categories);difference=(predictions==yh).astype(np.int8)-base_correct.astype(np.int8)
+        rng=np.random.default_rng(config['seed'])
+        sampled=sum(np.sum(rng.choice(difference[yh==i],size=(1000,int((yh==i).sum())),replace=True),axis=1) for i in range(len(categories)))/len(yh)
+        buf=io.BytesIO();torch.save(weights,buf)
+        return {'id':name,'accuracy':score['accuracy'],'macroF1':score['macro']['f1'],'deltaAccuracy':float(np.mean(difference)),
+                'deltaAccuracyCI95':[float(i) for i in np.percentile(sampled,[2.5,97.5])],
+                'timing':timing(predict),'modelBytes':buf.tell(),'experimentDetail':detail},weights
     for index,name in enumerate(requested):
         # Share the remaining clock across attempts; leave room for persistence rather than
         # risking all completed results by spending the hard deadline on the last alternative.
@@ -168,6 +245,11 @@ def run_mentor_experiments(output,config,train,holdout,categories,baseline_score
                 budget.check(True)
                 if budget.clock()>=stop:raise TimeoutError('Allocated time for this variant expired')
             check_variant()
+            if name in composed:
+                variant,weights=derived_variant(name,check_variant)
+                if weights is not None:model_variants[name]=weights
+                variants.append(variant);emit('mentor_variant_measured',variant=name,accuracy=variant.get('accuracy'),detail=variant.get('experimentDetail'))
+                continue
             pretrained=None
             if name in shape:
                 side,mode=shape[name]

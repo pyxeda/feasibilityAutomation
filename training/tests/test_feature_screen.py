@@ -50,6 +50,22 @@ class ScreenTests(unittest.TestCase):
             self.assertEqual(set(torch.load(out/'model.pt',weights_only=True)['mentorVariants']),set(cfg['mentorExperiments']))
             with self.assertRaises(ValueError):validate_config({**cfg,'mentorExperiments':['shell']})
 
+    def test_composed_mentor_requests_return_real_measurements_and_scope(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);info,train,hold,balance=self.data(root/'data');out=root/'out';out.mkdir()
+            cfg=validate_config({'seed':42,'maxRunSeconds':85,'trainingProtocol':'feature-screen-v1','expandSample':False,
+                'mentorExperiments':['compact-image','confidence-cascade','distilled-compact','compute-frontier']})
+            result=run_screen(out,cfg,info,train,train,hold,balance,{},['a','b'],lambda *a,**k:None,.8,feature_factory=Features)
+            exp=result['mentorExperiment']
+            self.assertTrue(exp['allVariantsMeasured'])
+            values={v['id']:v for v in exp['variants']}
+            self.assertEqual(set(values),set(cfg['mentorExperiments']))
+            self.assertEqual(values['confidence-cascade']['experimentDetail']['total'],len(hold))
+            self.assertLessEqual(values['confidence-cascade']['experimentDetail']['routed'],len(hold))
+            self.assertIn('hardLabelControlAccuracy',values['distilled-compact']['experimentDetail'])
+            self.assertTrue(values['compute-frontier']['experimentDetail']['frontier'])
+            self.assertNotIn('accuracy',values['compute-frontier'])
+
     def test_learned_mentor_models_use_identical_splits_and_explicit_missing_results(self):
         from torchvision.transforms import ToTensor
         with tempfile.TemporaryDirectory() as d:

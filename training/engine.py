@@ -178,8 +178,8 @@ def validate_config(config):
     if 'trainingProtocol' in config:result['trainingProtocol']=protocol
     if 'mentorExperiments' in config:
         variants=config['mentorExperiments']
-        allowed=('compact-image','grayscale-image','low-resolution-image','mobilenet-v2','mobilenet-v3-small','efficientnet-b0')
-        if protocol!='feature-screen-v1' or not isinstance(variants,list) or not 1<=len(variants)<=3 or any(v not in allowed for v in variants) or len(set(variants))!=len(variants):
+        allowed=('compact-image','grayscale-image','low-resolution-image','mobilenet-v2','mobilenet-v3-small','efficientnet-b0','confidence-cascade','distilled-compact','compute-frontier')
+        if protocol!='feature-screen-v1' or not isinstance(variants,list) or not 1<=len(variants)<=7 or any(v not in allowed for v in variants) or len(set(variants))!=len(variants):
             raise ValueError('Invalid mentor image experiment list')
         result['mentorExperiments']=variants
 

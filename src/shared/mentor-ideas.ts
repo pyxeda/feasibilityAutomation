@@ -32,7 +32,7 @@ export function mentorDeferred(text:string):MentorDeferred[]{
  const ideas:MentorDeferred[]=[];
  if(/\b(?:cascades?|hierarch\w*|rout\w*\s+.{0,35}\b(?:heav|larg)\w*|confidence[- ]based routing)\b/i.test(text))ideas.push('cascade');
  if(/\b(?:distill\w*|teacher[- ]student)\b/i.test(text))ideas.push('distillation');
- if(/\b(?:power[- ]aware|(?:measure\w*|test\w*)\s+(?:(?:electrical|actual)\s+)?(?:energy|power)|joules?|watts?)\b/i.test(text))ideas.push('power');
+ if(/\b(?:(?:measure\w*|test\w*)\s+(?:(?:electrical|actual)\s+)?(?:energy|power)|joules?|watts?)\b/i.test(text))ideas.push('power');
  if(/\b(?:full spectrum|heavy and cheap|heavy and light|heavy models and cheap|heavy models and light)\b/i.test(text))ideas.push('spectrum');
  return ideas;
 }
@@ -51,11 +51,23 @@ export function mentorImageRevision(text:string){
  if(/\b(?:low[ -]?power|low[ -]?compute|lightweight(?: model)?|compact model|edge inference|smaller model|energy[ -]?efficient)\b/i.test(s))variants.push('compact-image');
  if(/\b(?:gr[ae]yscale|monochrome|without colou?r|black and white)\b/i.test(s))variants.push('grayscale-image');
  if(/\b(?:low(?:er)?[ -]resolution|reduced resolution|resize smaller|smaller images)\b/i.test(s))variants.push('low-resolution-image');
- if(mentorDeferred(s).includes('spectrum'))variants.push('mobilenet-v3-small','efficientnet-b0','compact-image');
- const deferred=mentorDeferred(s);
- if(deferred.some(x=>x!=='spectrum')&&!deferred.includes('spectrum')&&!requested.length&&!/\b(?:gr[ae]yscale|monochrome|compact model|compact rgb|lower[ -]resolution|smaller images)\b/i.test(s))
-  return {kind:'unsupported' as const};
- if(variants.length||requested.length)return {kind:'experiment' as const,variants:[...new Set([...requested,...variants])].slice(0,3)};
+ if(mentorDeferred(s).includes('spectrum'))variants.push('mobilenet-v3-small','mobilenet-v2','efficientnet-b0','compact-image');
+ const goals=mentorDeferred(s);
+ if(goals.includes('power'))return {kind:'unsupported' as const};
+ const composed:MentorExperimentType[]=[];
+ if(goals.includes('cascade'))composed.push('confidence-cascade');
+ if(goals.includes('distillation'))composed.push('distilled-compact');
+ if(/\b(?:power[- ]aware|latency[- ]accuracy|compute frontier|accuracy[- ]latency)\b/i.test(s)){
+  variants.push('mobilenet-v3-small','efficientnet-b0','compact-image');
+  composed.push('compute-frontier');
+ }
+ if(!goals.includes('spectrum')&&!composed.includes('compute-frontier')&&composed.length&&!requested.length)
+  variants.splice(0,variants.length,...variants.filter(v=>v!=='compact-image'||/\bcompact (?:rgb|model)\b/i.test(s)));
+ if(variants.length||requested.length||composed.length){
+  const base=[...new Set([...requested,...variants])];
+  if(base.length+composed.length>7)return {kind:'unsupported' as const};
+  return {kind:'experiment' as const,variants:[...base,...composed]};
+ }
  if(/\b(?:repair|clean|fix|re[ -]?download|refetch|retry the|reimport)\b.{0,65}\b(?:data(?:set)?|labels?|archive|duplicates?|images?|download)\b/i.test(s))return {kind:'repair' as const};
  if(/^(?:please )?(?:retry|rerun|repeat)(?: the)? (?:baseline|same analysis|same experiment)(?: unchanged)?[.!]?$/i.test(s.trim()))return {kind:'baseline' as const};
  return {kind:'unsupported' as const};
@@ -70,7 +82,7 @@ export function autoselectMentorImageExperiments(idea:string):MentorExperimentTy
   ? ['mobilenet-v3-small','mobilenet-v2','compact-image']
   : ['mobilenet-v3-small','efficientnet-b0','compact-image'];
  const requested=mentorImageRevision(s);
- const preferred=requested.kind==='experiment'?requested.variants:[];
+ const preferred=requested.kind==='experiment'?requested.variants.filter(v=>!['confidence-cascade','distilled-compact','compute-frontier'].includes(v)):[];
  const negation=/\b(?:no|do not|don.t|avoid|exclude|without)\s+(?:use |test |run |a )?(.{0,28})/g;
  const forbidden=[...s.matchAll(negation)].map(m=>m[1]);
  const names:Record<MentorExperimentType,RegExp>={
@@ -80,6 +92,9 @@ export function autoselectMentorImageExperiments(idea:string):MentorExperimentTy
   'compact-image':/compact|low[ -]?(?:power|compute)|lightweight/,
   'grayscale-image':/gr[ae]y|mono/,
   'low-resolution-image':/resolution|resiz/,
+  'confidence-cascade':/./,
+  'distilled-compact':/./,
+  'compute-frontier':/./,
  };
  return [...new Set([...preferred,...queue])].filter(v=>!forbidden.some(f=>names[v].test(f))).slice(0,3);
 }

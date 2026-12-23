@@ -8,7 +8,7 @@ export function retryAttempt(id:unknown):number {
 
 export function recoverableRunError(error:unknown,experiment=false):boolean {
  if(typeof error!=='string')return false;
- if(experiment&&error==="No module named 'time_budget'")return true;
+ if(experiment&&(error==="No module named 'time_budget'"||error.startsWith('Requested mentor test timed out')))return true;
  return /^(?:Container readiness timeout: |Job container stopped unexpectedly$|Dataset upload failed$|Job start failed \((?:408|429|5\d\d)\):|(?:Mentor job|Trainer) startup was interrupted\.|Could not dispatch (?:the dedicated job|the job) after five attempts\.|Provider returned HTTP (?:408|429|5\d\d)$|The public CSV (?:download timed out|provider is temporarily unavailable)\.$|The queued tabular evaluation could not be executed\.$)/.test(error);
 }
 

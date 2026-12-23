@@ -20,6 +20,9 @@ export async function requeueRecoverableRuns(env:Env,mentorOnly:boolean,now=Date
   const id='auto-retry-'+retry.attempt+'-'+String(old.id).replace(/^auto-retry-[12]-/,'');
   const at=new Date(now).toISOString(),stage=old.job_kind==='fetch'?'fetch_queued':'analysis_queued';
   let input=old.input_spec;
+  if(input){
+   const spec=JSON.parse(String(input));delete spec.mentorStartedAt;input=JSON.stringify(spec);
+  }
   let recoveryLimits:ReturnType<typeof fetchLimits.parse>|undefined;
   if(retry.repair==='smaller-snapshot'){
    const spec=JSON.parse(String(old.input_spec)),limits=fetchLimits.parse(spec.limits);
