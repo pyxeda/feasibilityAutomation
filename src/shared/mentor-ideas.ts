@@ -25,6 +25,7 @@ export const mentorDeferredLabels={
  cascade:'Confidence-based routing / cascade',
  distillation:'Knowledge distillation',
  power:'Electrical power or energy measurement',
+ compute:'CPU/accuracy trade-off analysis',
  spectrum:'The full model spectrum beyond the supported comparison',
 } as const;
 export type MentorDeferred=keyof typeof mentorDeferredLabels;
@@ -33,6 +34,7 @@ export function mentorDeferred(text:string):MentorDeferred[]{
  if(/\b(?:cascades?|hierarch\w*|rout\w*\s+.{0,35}\b(?:heav|larg)\w*|confidence[- ]based routing)\b/i.test(text))ideas.push('cascade');
  if(/\b(?:distill\w*|teacher[- ]student)\b/i.test(text))ideas.push('distillation');
  if(/\b(?:(?:measure\w*|test\w*)\s+(?:(?:electrical|actual)\s+)?(?:energy|power)|joules?|watts?)\b/i.test(text))ideas.push('power');
+ if(/\b(?:power[- ]aware|latency[- ]accuracy|compute frontier|accuracy[- ]latency)\b/i.test(text))ideas.push('compute');
  if(/\b(?:full spectrum|heavy and cheap|heavy and light|heavy models and cheap|heavy models and light)\b/i.test(text))ideas.push('spectrum');
  return ideas;
 }

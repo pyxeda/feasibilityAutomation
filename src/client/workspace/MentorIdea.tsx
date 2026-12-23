@@ -17,7 +17,9 @@ export function MentorIdea({project,currentRun,history,onChange}:{project:Record
  const inspection=result.evidence?.inspection??result.inspection,tableEvidence=result.evidence;
  const labels:Record<string,string>={'compact-image':'Compact RGB model','grayscale-image':'Grayscale model','low-resolution-image':'Lower-resolution RGB model','mobilenet-v2':'MobileNetV2','mobilenet-v3-small':'MobileNetV3 Small','efficientnet-b0':'EfficientNet-B0'};
  const retry=!final&&!project.archived_at&&!project.assigned_to?retryTiming(currentRun??{},Date.now(),true):null,attempt=retryAttempt(currentRun?.id);
- const missingRequested=(read(currentRun?.input_spec).mentorScope?.required??[]).some((id:string)=>!measured?.variants?.some((v:RecordData)=>v.id===id));
+ const scope=read(currentRun?.input_spec).mentorScope;
+ const oldRevision=history.find(r=>r.run_id===currentRun?.id?.replace(/^auto-retry-[12]-/,''));
+ const missingRequested=scope?.required?.some((id:string)=>!measured?.variants?.some((v:RecordData)=>v.id===id))??Boolean(oldRevision?.deferred?.length);
  const canReview=!retry&&!!verdict&&!final&&!project.archived_at&&me?.email===project.created_by;
  async function send(action:'accept'|'revisit'){
   const body={runId:project.current_run_id,action,...(action==='revisit'?{comment:comment.trim()}:{})};
@@ -47,11 +49,11 @@ export function MentorIdea({project,currentRun,history,onChange}:{project:Record
   {project.mentor_measured_reason&&<p>{project.mentor_measured_reason}</p>}
   {retry&&<p>The Automator will retry without your input (attempt {retry.attempt} of {RETRY_LIMIT}){retry.repair==='smaller-snapshot'?' with a smaller balanced sample':''}.</p>}
   {!retry&&attempt>0&&<p className="muted">Automatic retry {attempt} of {RETRY_LIMIT}{currentRun?.status==='failed'?' ended without a result.':'.'}</p>}
-  {verdict&&!final&&!retry&&<p className="muted">Add feedback to run a supported experiment, or accept this verdict. A proposal is not a measured result.</p>}
+  {verdict&&!final&&!retry&&<p className="muted">{missingRequested?'This round is incomplete. Use the original suggestion or specify a narrower test to continue.':'Add feedback to run a supported experiment, or accept this verdict. A proposal is not a measured result.'}</p>}
   {receipt?.status==='queued'&&currentRun?.id!==receipt.runId&&<p role="status"><strong>Round queued, not yet started.</strong>{Array.isArray(receipt.experiments)?' Scheduled: '+receipt.experiments.map((x:string)=>mentorModelLabels[x]??x).join(', ')+'.':''}{Array.isArray(receipt.deferred)&&receipt.deferred.length?' Not scheduled: '+receipt.deferred.map((x:MentorDeferred)=>mentorDeferredLabels[x]).join('; ')+'.':''} See Mentor rounds for live progress.</p>}
   <Notice error={error}/>
   {canReview&&<div className="workspace-actions">
-   {!show&&<button type="button" className="primary" disabled={busy} onClick={()=>setShow(true)}>Add feedback and revisit</button>}
+   {!show&&<button type="button" className="primary" disabled={busy} onClick={()=>{if(missingRequested&&oldRevision?.comment)setComment(oldRevision.comment);setShow(true);}}>Add feedback and revisit</button>}
    <button type="button" className="secondary" disabled={busy||missingRequested} onClick={()=>void send('accept')}>Accept {title(verdict!)} verdict</button>
   </div>}
   {canReview&&show&&<form onSubmit={e=>{e.preventDefault();void send('revisit');}}>

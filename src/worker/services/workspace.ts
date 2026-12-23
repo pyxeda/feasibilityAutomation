@@ -125,7 +125,8 @@ export class WorkspaceService {
   const current=await findRun(this.env,body.runId);
   const scope=parseJSON<Row>(current?.input_spec).mentorScope;
   const experiment=parseJSON<Row>(current?.result).mentorExperiment;
-  if(scope?.required?.length&&scope.required.some((id:string)=>!experiment?.variants?.some((v:Row)=>v.id===id)))
+  const legacy=scope?null:await this.repo.first('SELECT comment FROM mentor_idea_revisions WHERE project_id=? AND run_id=?',id,body.runId.replace(/^auto-retry-[12]-/,''));
+  if((scope?.required?.length&&scope.required.some((id:string)=>!experiment?.variants?.some((v:Row)=>v.id===id)))||(legacy&&mentorDeferred(String(legacy.comment??'')).length))
    return fail('The requested tests do not all have measured results. Retry or narrow the scope before accepting a verdict.');
   const now=timestamp(), reason=verdict==='failed'?'The submitter accepted the failed feasibility verdict. See the latest run for the reason.':'The submitter accepted the weak feasibility verdict. See the latest run and publication review for the evidence.';
   const guard=`id=? AND created_by=? AND current_run_id=? AND updated_at=? AND archived_at IS NULL AND mentor_accepted_run_id IS NULL
