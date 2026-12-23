@@ -60,7 +60,7 @@
           "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-mentor-experiment@sha256:4ae70385b06e3445035ecf2c7fdb0bea23ab3a0e22ae1ff32199c62f4dfff796"
         },
         "importer": {
-          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-public-image-importer@sha256:69fd74db30b3cc2b79dbe8effd8e9aca8713186f616a64563174248ab6369e84"
+          "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-public-image-importer@sha256:3c3da06b7730238a22312d7ff7231394076d282bb551eab6d718be0e82a07c23"
         },
         "base": {
           "image": "registry.cloudflare.com/e6509cce4a31d37176be9884f4598aca/feasibility-automation-trainer-base@sha256:878762c2f3840af2229070da755c7cf58e58637eec91eb7349e2af36dba05690"
@@ -137,7 +137,7 @@
   },
   "vars": {
     "APP_URL": "https://feasibility.schovia.work",
-    "APP_RELEASE_VERSION": "0.4.65",
+    "APP_RELEASE_VERSION": "0.4.66",
     "WORKSHOP_SOURCING_UI": "true",
     "WORKSHOP_EXPERIMENT_UI": "true",
     "WORKSHOP_REVIEW_ENABLED": "true",

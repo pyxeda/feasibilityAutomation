@@ -113,3 +113,10 @@ Image ZIP imports allow 32 MiB combined uncompressed CSV label manifests. The
 importer checks bounded headers and reads recognized manifests incrementally.
 Unrelated CSV data does not consume the label budget. Archive size, file count,
 compression ratio, image path validation and extraction limits remain separate.
+
+When a public archive is organized by storage shard, look for an authoritative
+split-aware image manifest before treating folders as classes. Recognized root
+manifests with exact relative paths, canonical labels, split roles and SHA-256
+can recover an exploratory study on authored training images. Other splits
+remain reserved; report any study narrowing or duplicate exclusions. Do not
+describe an internal result as a replication of the author's external benchmark.

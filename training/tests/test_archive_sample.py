@@ -1,4 +1,4 @@
-import io,json,sys,tempfile,unittest,zipfile
+import hashlib,io,json,sys,tempfile,unittest,zipfile
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from PIL import Image
@@ -33,6 +33,49 @@ class ArchiveSamplingTests(unittest.TestCase):
                 self.assertFalse((root/str(n)/'irrelevant.bin').exists())
                 identities.append([(r['category'],Path(r['path']).read_bytes()) for r in rows])
             self.assertEqual(*identities)
+    def build_split_manifest(self,root, *, bad_hash=False, narrow=False, no_train=False):
+        archive=root/'wrapped.zip'
+        manifest=['relative_path,canonical_label,split,sha256']
+        with zipfile.ZipFile(archive,'w') as z:
+            def add(path,label,split,data,checksum=None):
+                z.writestr(path,data)
+                manifest.append(f'{path},{label},{split},{checksum or hashlib.sha256(data).hexdigest()}')
+            for c in range(2):
+                for i in range(12):
+                    add(f'images_target_part{(i%2)+1}/{c}-{i}.png',f'leaf_{c}',
+                        'external_primary' if no_train else 'target_train',png(120*c+i),'0'*64 if bad_hash and c==0 else None)
+            add('images_e1_part1/repeated.png','leaf_0','external_primary',png(0))
+            add('images_e1_part1/test.png','leaf_0','external_primary',png(850))
+            add('images_target_part1/dev.png','leaf_0','target_development',png(851))
+            add('samples/figure.png','leaf_1','sample',png(852))
+            if narrow:add('images_target_part1/rare.png','rare','target_train',png(999))
+            z.writestr('samples/unlisted_preview.png',png(900))
+            z.writestr('image_manifest.csv','\n'.join(manifest))
+            z.writestr('results/historical.csv','filename,label\nnot-in-the-archive.png,irrelevant\n')
+        return archive
+
+    def test_author_manifest_recovers_classes_and_preserves_partitions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);p=self.build_split_manifest(root,narrow=True);data={}
+            rows,splits=sample_zip(p,root/'sample',{'maxImages':24},data,lambda *a,**k:None)
+            self.assertEqual(splits,[])
+            self.assertEqual(len(rows),22)
+            self.assertEqual({r['category'] for r in rows},{'leaf_0','leaf_1'})
+            scope=data['sourcePartition']
+            self.assertEqual(scope['crossSplitHashRowsQuarantined'],1)
+            self.assertEqual(scope['excludedSmallClasses'],{'rare':1})
+            self.assertEqual(scope['excludedTestImages'],4)
+            self.assertEqual(scope['unlistedImagesExcluded'],1)
+            self.assertNotIn(png(0),[Path(r['path']).read_bytes() for r in rows])
+
+    def test_manifest_checksum_or_missing_train_never_falls_back_to_folders(self):
+        for options,error in [({'bad_hash':True},'does not match the author manifest checksum'),
+                              ({'no_train':True},'evaluation-only audit')]:
+            with tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp);p=self.build_split_manifest(root,**options)
+                with self.assertRaisesRegex(ValueError,error):
+                    sample_zip(p,root/'sample',{'maxImages':24},{},lambda *a,**k:None)
+
     def test_csv_budget_counts_only_manifests_and_streams_above_old_cap(self):
         from archive_sample import csv_labels
         with tempfile.TemporaryDirectory() as temp:

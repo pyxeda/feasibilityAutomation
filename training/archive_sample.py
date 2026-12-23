@@ -1,5 +1,5 @@
 """Bounded ZIP sampling with explicit CSV labels or class folders; never executes source code."""
-import csv, hashlib, io, random, shutil, stat, zipfile
+import csv, hashlib, io, random, re, shutil, stat, zipfile
 from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
 from engine import IMAGE_EXTENSIONS, SPLIT, validate_data_limits, wrapped_source_split
@@ -72,6 +72,71 @@ def csv_labels(archive, members, images):
     return labels,manifests
 
 
+TRAIN_SPLITS={'train','training','target_train','target_training'}
+CANONICAL_FIELDS={'relative_path','canonical_label','split','sha256'}
+CANONICAL_NAMES={'image_manifest.csv','dataset_manifest.csv','annotation_manifest.csv','manifest.csv'}
+
+
+def canonical_archive_labels(archive,members,images):
+    # A root manifest (or one outer packaging directory) is authoritative only
+    # with the full split-aware schema and exact archive-relative image paths.
+    found=[]
+    candidates=[(name,info) for name,info in members.items()
+                if len(PurePosixPath(name).parts)<=2 and PurePosixPath(name).name.casefold() in CANONICAL_NAMES]
+    if len(candidates)>32:raise ValueError('Too many candidate image manifests; select one documented image collection')
+    for name,info in candidates:
+        with archive.open(info) as stream:header=stream.readline(CSV_HEADER_BYTES+1)
+        if len(header)>CSV_HEADER_BYTES:raise ValueError('Author image manifest header exceeds 64 KiB budget')
+        try:fields=set(next(csv.reader([header.decode('utf-8-sig')]),[]))
+        except (UnicodeError,csv.Error):continue
+        if CANONICAL_FIELDS<=fields:found.append((name,info))
+    if not found:return None
+    if len(found)!=1:raise ValueError('Multiple split-aware image manifests are present; select one documented collection')
+    name,info=found[0]
+    if info.file_size>MANIFEST_BYTES:raise ValueError('Author image manifest exceeds 32 MiB budget')
+    known=set(images);records={};split_counts=Counter();heldout_hashes=set()
+    parent=PurePosixPath(name).parent
+    try:
+        with archive.open(info) as stream,io.TextIOWrapper(stream,encoding='utf-8-sig',newline='') as text:
+            for row in csv.DictReader(text):
+                path=clean_path(row.get('relative_path') or '')
+                label=(row.get('canonical_label') or '').strip()
+                split=(row.get('split') or '').strip().lower().replace('-','_').replace(' ','_')
+                digest=(row.get('sha256') or '').strip().lower()
+                if not label or len(label)>200 or not re.fullmatch(r'[a-z0-9_]{1,100}',split) or not re.fullmatch(r'[a-f0-9]{64}',digest):
+                    raise ValueError('Author image manifest contains an invalid label, split, or checksum')
+                matches={p for p in (path,str(parent/path)) if p in known}
+                if len(matches)!=1:raise ValueError('Author image manifest paths do not match the archive uniquely; no folder labels were guessed')
+                path=matches.pop()
+                if path in records:raise ValueError('Author image manifest repeats an archive path')
+                records[path]=(label,split,digest);split_counts[split]+=1
+                if split not in TRAIN_SPLITS:heldout_hashes.add(digest)
+    except (UnicodeError,csv.Error) as error:
+        raise ValueError('Malformed author image manifest') from error
+    label_by_hash=defaultdict(set)
+    for label,split,digest in records.values():
+        if split in TRAIN_SPLITS:label_by_hash[digest].add(label)
+    conflicts={digest for digest,labels in label_by_hash.items() if len(labels)>1}
+    train={path:(label,digest) for path,(label,split,digest) in records.items()
+           if split in TRAIN_SPLITS and digest not in heldout_hashes and digest not in conflicts}
+    excluded=sum(n for split,n in split_counts.items() if split not in TRAIN_SPLITS)
+    quarantined=sum(split in TRAIN_SPLITS and digest in heldout_hashes for _,split,digest in records.values())
+    ambiguous=sum(split in TRAIN_SPLITS and digest not in heldout_hashes and digest in conflicts for _,split,digest in records.values())
+    counts=Counter(label for label,_ in train.values())
+    eligible={label for label,n in counts.items() if n>=10}
+    if len(eligible)<2:
+        raise ValueError('Author manifest has fewer than two usable training classes after preserving reserved splits; an evaluation-only audit is needed')
+    selection={path:(label,digest) for path,(label,digest) in train.items() if label in eligible}
+    provenance={'method':'author manifest; exact image paths; selected file SHA-256 verified',
+                'manifest':name,'training':', '.join(sorted(TRAIN_SPLITS&set(split_counts))),
+                'excludedTest':'all non-training splits and unlisted images','excludedTestImages':excluded,
+                'splitCounts':dict(sorted(split_counts.items())),'trainingRowsBeforeCleanup':len(train)+quarantined+ambiguous,
+                'crossSplitHashRowsQuarantined':quarantined,'conflictingManifestHashRowsQuarantined':ambiguous,'unlistedImagesExcluded':len(images)-len(records),
+                'excludedSmallClasses':{label:counts[label] for label in sorted(counts.keys()-eligible)},
+                'evaluation':'Exploratory internal holdout within the author training split only; development, diagnostic, external and sample images are not evaluated here.'}
+    return selection,provenance
+
+
 def sample_zip(source, target, limits, provenance, emit):
     from PIL import Image, ImageOps
     safety=validate_data_limits(limits);target.mkdir(parents=True,exist_ok=True)
@@ -87,7 +152,15 @@ def sample_zip(source, target, limits, provenance, emit):
             members[name]=info
         images=sorted(n for n,i in members.items() if not i.is_dir() and PurePosixPath(n).suffix.lower() in IMAGE_EXTENSIONS and not any(p.startswith('.') or p=='__MACOSX' for p in PurePosixPath(n).parts))
         if not images:raise ValueError('No supported images found')
-        labels,manifests=csv_labels(archive,members,images)
+        expected={};canonical=canonical_archive_labels(archive,members,images)
+        if canonical is not None:
+            selection,scope=canonical
+            labels={p:label for p,(label,_) in selection.items()}
+            expected={p:digest for p,(_,digest) in selection.items()}
+            manifests=[scope['manifest']]
+            provenance['sourcePartition']=scope
+            emit('source_layout_recovered',**scope)
+        else:labels,manifests=csv_labels(archive,members,images)
         if not manifests:
             if any(n.lower().endswith(('.yaml','.yml')) for n in members) and any('/labels/' in '/'+n.lower() for n in members):
                 raise ValueError('Object-detection annotations require a classification label manifest')
@@ -98,6 +171,8 @@ def sample_zip(source, target, limits, provenance, emit):
                 emit('warning',message='Source test partition excluded and not scored; internal holdout only',**partition)
             else:labels=folder_labels(images)
             if partition is None and len(labels)!=len(images):raise ValueError('Images need class folders or a CSV filename,label manifest')
+            if partition is None and any(re.search(r'(?:^|[_ -])(?:part|shard)[_ -]?\d+$',label,re.I) for label in labels.values()):
+                raise ValueError('Archive appears split into storage parts, not class folders; no verified image-label manifest could be matched')
         # Explicit manifests may deliberately omit unlabeled test images or report graphics.
         groups=defaultdict(list)
         for name,label in labels.items():groups[label].append(name)
@@ -123,6 +198,8 @@ def sample_zip(source, target, limits, provenance, emit):
                     if read_bytes>safety['maxExtractedBytes']:raise ValueError('Selected images exceed extraction limit')
                     if info.file_size>max(0,shutil.disk_usage(target).free-512*1024**2):raise ValueError('Insufficient container disk for selected images')
                     data=archive.read(info)
+                    if name in expected and hashlib.sha256(data).hexdigest()!=expected[name]:
+                        raise ValueError('A selected training image does not match the author manifest checksum')
                     try:
                         with Image.open(io.BytesIO(data)) as im:
                             if im.width*im.height>40_000_000:raise ValueError('Image pixel limit exceeded')
@@ -144,14 +221,22 @@ def sample_zip(source, target, limits, provenance, emit):
                     rows[digest]={'path':str(path),'category':label}
                     if kept[label]>=quota:break
             if not progressed:break
-        rows=list(rows.values())
         if conflicts:
             repair={'policy':'exclude all observed copies of exact decoded images with inconsistent labels','groups':len(conflicts),'samplesExcluded':sum(conflict_samples.values()),'excludedByCategory':dict(sorted(conflict_samples.items()))}
             provenance['conflictingLabelRepair']=repair
             emit('warning',message='Excluded exact decoded-image groups with conflicting category labels; labels were not guessed',**repair)
-        for label in queues:
-            if kept[label]<10:
+        short={label:kept[label] for label in queues if kept[label]<10}
+        if short:
+            if canonical is None or len(queues)-len(short)<2:
+                label=next(iter(short))
                 raise ValueError(f'Each category needs ten unique decodable images after conflicting-label repair; {label} has {kept[label]}')
+            for row in rows.values():
+                if row['category'] in short:Path(row['path']).unlink()
+            rows={digest:row for digest,row in rows.items() if row['category'] not in short}
+            written=sum(Path(row['path']).stat().st_size for row in rows.values())
+            provenance['sourcePartition']['excludedAfterImageValidation']=short
+            emit('warning',message='Narrowed the study to verified classes with sufficient unique images',excludedClasses=short)
+        rows=list(rows.values())
         splits=[] if provenance.get("sourcePartition") else sorted({p for n in images for p in PurePosixPath(n).parts[:-1] if SPLIT.fullmatch(p)})
         provenance['archiveSampling']={'method':'seeded per-class sampling before extraction','seed':42,'sourceImageCount':len(images),'sourceCategoryCounts':{c:len(v) for c,v in groups.items()},'selectedImages':len(rows),'decodedCandidates':scanned,'extractedBytes':written,'labelManifests':manifests,'unlabeledImagesSkipped':len(images)-len(labels),'rejectedImages':rejected,'duplicatesRemoved':sum(sum(v.values())-1 for d,v in observed.items() if d not in conflicts),'validationScope':'Selected sample; unselected image pixels are not validated'}
         emit('archive_sampled',**provenance['archiveSampling'])
